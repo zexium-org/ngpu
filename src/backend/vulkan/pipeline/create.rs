@@ -135,6 +135,12 @@ pub(in crate::backend::vulkan) fn create(
         .devices
         .get(&bundle.device_handle)
         .context("Invalid device handle")?;
+    logical_device
+        .limits
+        .validate_color_targets(bundle.raster.targets)?;
+    logical_device
+        .limits
+        .validate_vertex_input(bundle.raster.vertex_layout)?;
     let layout = logical_device
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;
@@ -154,6 +160,12 @@ pub(in crate::backend::vulkan) fn create(
             binding_element_strides: Vec::new(),
             shader_debug_name: bundle.shader_debug_name,
             is_mesh: false,
+            has_task: false,
+            vertex_stride: if bundle.raster.vertex_layout.attributes.is_empty() {
+                0
+            } else {
+                bundle.raster.vertex_layout.stride
+            },
             depth_variants,
         },
     );
@@ -168,6 +180,12 @@ pub(in crate::backend::vulkan) fn create_with_depth(
         .devices
         .get(&bundle.device_handle)
         .context("Invalid device handle")?;
+    logical_device
+        .limits
+        .validate_color_targets(bundle.raster.targets)?;
+    logical_device
+        .limits
+        .validate_vertex_input(bundle.raster.vertex_layout)?;
     let layout = create_owned_bindless_layout(logical_device)?;
     let depth = bundle
         .raster
@@ -192,6 +210,12 @@ pub(in crate::backend::vulkan) fn create_with_depth(
             binding_element_strides: Vec::new(),
             shader_debug_name: bundle.shader_debug_name,
             is_mesh: false,
+            has_task: false,
+            vertex_stride: if bundle.raster.vertex_layout.attributes.is_empty() {
+                0
+            } else {
+                bundle.raster.vertex_layout.stride
+            },
             depth_variants: Vec::new(),
         },
     );

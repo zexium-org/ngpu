@@ -237,6 +237,11 @@ impl Device {
     }
 
     pub unsafe fn destroy_swapchain(&self, swapchain: Swapchain) -> Result<()> {
+        // Zero-extent surfaces publish a null swapchain; destroying it
+        // is a no-op rather than a WSI call.
+        if swapchain.is_null() {
+            return Ok(());
+        }
         let f = self
             .f()
             .destroy_swapchain

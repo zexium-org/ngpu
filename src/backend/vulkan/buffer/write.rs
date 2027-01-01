@@ -39,15 +39,25 @@ fn submit_copy(
                 .device
                 .cmd_copy_buffer(cmd, src, dst, std::slice::from_ref(&region));
 
+            // Synchronous path on the graphics queue (idle before the
+            // submit); the post-copy side names every buffer use so the
+            // write is visible to shader, uniform, vertex/index, and
+            // indirect reads in later submissions.
             let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
                 srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
                 srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-                dstStageMask: (sys::PipelineStageFlags2::COMPUTE_SHADER
-                    | sys::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT)
+                dstStageMask: (sys::PipelineStageFlags2::ALL_GRAPHICS
+                    | sys::PipelineStageFlags2::VERTEX_ATTRIBUTE_INPUT
+                    | sys::PipelineStageFlags2::COMPUTE_SHADER
+                    | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+                    | sys::PipelineStageFlags2::DRAW_INDIRECT)
                     .bits(),
                 dstAccessMask: (sys::AccessFlags2::SHADER_READ
                     | sys::AccessFlags2::SHADER_WRITE
-                    | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ)
+                    | sys::AccessFlags2::UNIFORM_READ
+                    | sys::AccessFlags2::VERTEX_ATTRIBUTE_READ
+                    | sys::AccessFlags2::INDEX_READ
+                    | sys::AccessFlags2::INDIRECT_COMMAND_READ)
                     .bits()
             });
             let dep_info = sys::vk_struct!(sys::VkDependencyInfo {

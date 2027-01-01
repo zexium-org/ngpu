@@ -154,6 +154,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
             color_ops,
             &lowered,
             cmd,
+            &mut self.layout_journal,
             |cb, cmds, ld, cur_pipe, depth_format| {
                 let pipelines_read = view.pipelines.read_unpoisoned();
                 let buffers_read = view.buffers.read_unpoisoned();
@@ -183,9 +184,12 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
     }
 
     /// On `vkEndCommandBuffer` failure the command buffer returns to its pool.
-    pub(in super::super) fn finish(self) -> Result<RecordedCommands<'a>> {
+    pub(in super::super) fn finish(mut self) -> Result<RecordedCommands<'a>> {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
+        // Moved out so it can travel with the pending work; on an
+        // end-command-buffer failure it drops here and rolls back.
+        let layout_journal = std::mem::take(&mut self.layout_journal);
         debug_assert_eq!(
             self.texture_upload_idx,
             self.texture_upload_scratch.len(),
@@ -221,6 +225,7 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
             belt_idx: self.belt_idx,
             row_guard: self.row_guard,
             accel_uploads: self.accel_uploads,
+            layout_journal,
         })
     }
 }

@@ -1,5 +1,5 @@
 use super::super::RayTracingPipelineHandle;
-use super::super::types::SharedLogicalDevice;
+use super::super::types::{LayoutJournal, SharedLogicalDevice, TextureState};
 use super::upload_staging::StagedUploads;
 use super::{
     ComputePipelineHandle, Context, GpuCommand, Result, SubmitSync, VulkanGpuProfilePool,
@@ -12,6 +12,9 @@ pub(super) struct RecordedCommands<'a> {
     pub(super) belt_idx: usize,
     pub(super) row_guard: super::super::frame_table::RowReservation<'a>,
     pub(super) accel_uploads: Vec<super::super::accel::AccelUpload>,
+    /// Layout transitions recorded into `cmd`; travels with the pending
+    /// work so a failed submit can roll back / invalidate them.
+    pub(super) layout_journal: LayoutJournal,
 }
 
 /// `'a` borrows the submit scope; `'u` borrows staged uploads and the profile
@@ -37,6 +40,9 @@ pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     /// this row afterwards so later compute binds read the right payload.
     compute_frame_table_row: Option<u32>,
     row_guard: super::super::frame_table::RowReservation<'a>,
+    /// Armed while recording: dropping the recorder on a recording error
+    /// rolls tracked layouts back to their pre-submission values.
+    layout_journal: LayoutJournal,
 }
 
 const COLOR_LAYERS: sys::VkImageSubresourceLayers = sys::VkImageSubresourceLayers {
@@ -73,18 +79,29 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
     /// layout the image is really in: without the transition a later barrier
     /// would start from the stale tracked layout (`UNDEFINED` discards).
     fn enter_layout(
-        &self,
-        state: &super::super::types::TextureState,
+        &mut self,
+        state: &TextureState,
         layout: sys::VkImageLayout,
     ) -> sys::VkImageLayout {
         let old = state.image_layout();
         if old == layout {
             return layout;
         }
+        // `ALL_COMMANDS` names graphics stages, invalid on an async-compute
+        // queue; mask to the stages that queue family supports.
+        let barrier_stage = if self.on_graphics_queue {
+            sys::PipelineStageFlags2::ALL_COMMANDS
+        } else {
+            sys::PipelineStageFlags2::COMPUTE_SHADER
+                | sys::PipelineStageFlags2::TRANSFER
+                | sys::PipelineStageFlags2::DRAW_INDIRECT
+                | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+                | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+        };
         let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-            srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            srcStageMask: barrier_stage.bits(),
             srcAccessMask: sys::AccessFlags2::MEMORY_WRITE.bits(),
-            dstStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+            dstStageMask: barrier_stage.bits(),
             dstAccessMask: (sys::AccessFlags2::MEMORY_READ | sys::AccessFlags2::MEMORY_WRITE)
                 .bits(),
             oldLayout: old,
@@ -96,6 +113,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
             pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
         }));
+        self.layout_journal.record(state, old, layout);
         state.set_image_layout(layout);
         layout
     }
@@ -163,6 +181,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             accel_uploads: Vec::new(),
             compute_frame_table_row: None,
             row_guard: super::super::frame_table::RowReservation::new(&scope.frame_table),
+            layout_journal: LayoutJournal::new(),
         })
     }
 

@@ -353,6 +353,9 @@ fn register_planes(
                     heap_slot: None,
                     external_owner: Some(std::sync::Arc::clone(owner)),
                     debug_name: std::sync::Mutex::new(desc.label.map(str::to_owned)),
+                    // External image usage is not plumbed here; empty
+                    // rejects copy-source use conservatively.
+                    flags: crate::types::TextureFlags::empty(),
                 },
             );
             handle

@@ -98,6 +98,7 @@ pub(super) fn enqueue_compute_submission(
         belt_idx,
         row_guard,
         accel_uploads,
+        layout_journal,
         ..
     } = recorded;
     let StagedUploads {
@@ -187,6 +188,7 @@ pub(super) fn enqueue_compute_submission(
         belt_session,
         texture_entries,
         gpu_profile_work,
+        layout_journal,
     )?;
 
     Ok(signal_value)
@@ -228,6 +230,7 @@ pub(super) fn enqueue_graph_submission(
         on_graphics_queue: route_device,
         row_guard,
         accel_uploads,
+        layout_journal,
         ..
     } = recorded;
     let StagedUploads {
@@ -314,6 +317,7 @@ pub(super) fn enqueue_graph_submission(
         belt_session,
         texture_entries,
         gpu_profile_work,
+        layout_journal,
     )?;
 
     Ok(signal_value)
@@ -345,7 +349,7 @@ fn retire_unsubmitted(
     let texture_entries: Vec<staging::TextureStagingEntry> =
         texture_scratch.into_iter().map(|s| s.entry).collect();
     let mut sc = scope.sc.lock_unpoisoned();
-    sc.staging_belt.release_session(belt_session);
+    sc.staging_belt.release_session(belt_session, ld);
     if !texture_entries.is_empty() {
         sc.texture_staging_pool
             .release(signal_value, texture_entries);

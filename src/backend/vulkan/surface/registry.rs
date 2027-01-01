@@ -108,6 +108,7 @@ pub(super) fn register_surface_texture(
             heap_slot: None,
             external_owner: None,
             debug_name: std::sync::Mutex::new(None),
+            flags: crate::types::TextureFlags::empty(),
         },
     );
 

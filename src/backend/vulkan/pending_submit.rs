@@ -364,6 +364,10 @@ pub(super) struct VulkanQueueSubmitPending {
     host_waits: Vec<HostWait>,
     deferred_host_writes: Vec<DeferredHostWrite>,
     buffers: SharedBufferTable,
+    /// Layout transitions recorded into `cmd`; settled in `execute`
+    /// (kept on success, invalidated when the submit itself fails,
+    /// rolled back when the work never reaches the submit).
+    layout_journal: types::LayoutJournal,
 }
 
 pub(super) struct VulkanGpuProfileWork {
@@ -373,7 +377,7 @@ pub(super) struct VulkanGpuProfileWork {
 }
 
 impl PendingSubmit for VulkanQueueSubmitPending {
-    fn execute(self: Box<Self>) -> Result<()> {
+    fn execute(mut self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit");
         let waits: Vec<_> = self
             .wait_semaphores
@@ -387,6 +391,8 @@ impl PendingSubmit for VulkanQueueSubmitPending {
             &self.deferred_host_writes,
         )
         .and_then(|()| {
+            // From here a failure leaves the real layouts unknown.
+            self.layout_journal.arm_invalidate();
             submit_batch(
                 &self.ld,
                 self.queue,
@@ -397,6 +403,10 @@ impl PendingSubmit for VulkanQueueSubmitPending {
             )
             .map_err(|e| anyhow::anyhow!("Failed queue_submit2 on submission worker: {e:?}"))
         });
+        match &result {
+            Ok(()) => self.layout_journal.disarm(),
+            Err(_) => self.layout_journal.settle_failed(),
+        }
         if result.is_err() {
             // The work was dropped; signal the timeline value in queue order
             // so waits, deletion, and row reservation do not stall forever.
@@ -425,6 +435,7 @@ pub(super) fn enqueue_vulkan_submit(
     cmd: Option<sys::CommandBuffer>,
     sync: Option<&SubmitSync>,
     after: Option<(sys::Semaphore, u64)>,
+    layout_journal: types::LayoutJournal,
 ) -> Result<()> {
     if ld.is_device_lost() {
         let waits = after
@@ -466,6 +477,7 @@ pub(super) fn enqueue_vulkan_submit(
         host_waits,
         deferred_host_writes,
         buffers: Arc::clone(buffers),
+        layout_journal,
     });
     let rejected = if inline {
         match ld

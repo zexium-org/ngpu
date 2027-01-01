@@ -1,4 +1,6 @@
-use super::super::types::{LogicalDevice, SharedRenderTargetTable, SharedTextureTable};
+use super::super::types::{
+    LayoutJournal, LogicalDevice, SharedRenderTargetTable, SharedTextureTable,
+};
 use super::super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
 use super::record::record_render_pass_to_buffer;
 use crate::backend::RenderCommand;
@@ -88,6 +90,9 @@ where
         row_guard.add(row);
     }
 
+    // Armed until the submit succeeds: a recording/end failure drops it
+    // (rollback), a submit failure invalidates the tracked layouts.
+    let mut journal = LayoutJournal::new();
     record_render_pass_to_buffer(
         resources.devices,
         render_targets,
@@ -97,6 +102,7 @@ where
         color_ops,
         &lowered,
         cmd,
+        &mut journal,
         record_commands_fn,
     )?;
 
@@ -112,9 +118,15 @@ where
         commandBufferCount: sys::slice_len(std::slice::from_ref(&cmd)),
         pCommandBuffers: sys::slice_ptr(std::slice::from_ref(&cmd)).cast()
     });
-    logical_device
+    journal.arm_invalidate();
+    if let Err(error) = logical_device
         .synchronized_queue_submit(std::slice::from_ref(&submit_info), sys::Fence::NULL)
-        .context("Failed to submit command buffer")?;
+        .context("Failed to submit command buffer")
+    {
+        journal.settle_failed();
+        return Err(error);
+    }
+    journal.disarm();
 
     logical_device
         .synchronized_queue_wait_idle()

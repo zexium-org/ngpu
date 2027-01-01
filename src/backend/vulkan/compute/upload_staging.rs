@@ -17,11 +17,11 @@ impl StagedUploads {
     /// enqueue: no submitted GPU work may read them.
     pub(super) fn release_belt_session(&mut self, scope: &VulkanSubmitScope<'_>) {
         let session = std::mem::take(&mut self.belt_session);
-        scope
-            .sc
-            .lock_unpoisoned()
-            .staging_belt
-            .release_session(session);
+        let mut sc = scope.sc.lock_unpoisoned();
+        match scope.view.devices.get(&scope.device_handle) {
+            Some(logical_device) => sc.staging_belt.release_session(session, logical_device),
+            None => sc.staging_belt.release_session_without_device(session),
+        }
     }
 
     /// Non-`WriteBuffer` commands are ignored.
@@ -132,11 +132,16 @@ pub(super) fn reclaim_upload_staging(
 ) -> Result<()> {
     let view = &scope.view;
     let completed_timeline = scope.completed_timeline_value();
+    let logical_device = view
+        .devices
+        .get(&scope.device_handle)
+        .context("Invalid device handle")?;
     if reclaim_belt {
         scope.sc.lock_unpoisoned().staging_belt.reclaim(
             view.compute_fence_pool,
             view.devices,
             completed_timeline,
+            logical_device,
         )?;
         reap_signaled_fences(view);
     }
@@ -145,7 +150,7 @@ pub(super) fn reclaim_upload_staging(
             .sc
             .lock_unpoisoned()
             .texture_staging_pool
-            .reclaim(completed_timeline);
+            .reclaim(completed_timeline, logical_device);
     }
     Ok(())
 }

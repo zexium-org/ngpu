@@ -151,6 +151,49 @@ fn query_swapchain_config(
     })
 }
 
+/// Present runs on the graphics queue; if its family cannot present to
+/// this surface, fail explicitly at creation (the caller's guard destroys
+/// the surface) instead of at the first queue-present. A dedicated
+/// present queue family is the next step if such devices must work.
+fn check_present_support(
+    instance: &sys::Instance,
+    logical_device: &types::LogicalDevice,
+    surface: sys::Surface,
+) -> Result<()> {
+    let present_supported = unsafe {
+        instance.get_physical_device_surface_support(
+            logical_device.physical_device,
+            logical_device.queue_family,
+            surface,
+        )
+    }
+    .context("Failed to query surface present support")?;
+    anyhow::ensure!(
+        present_supported,
+        "graphics queue family {} cannot present to this surface; \
+         a dedicated present queue is not yet supported",
+        logical_device.queue_family
+    );
+    Ok(())
+}
+
+/// Creates the swapchain and its image views under the partial guard.
+fn create_initial_swapchain(
+    partial: &mut PartialSurface<'_>,
+    logical_device: &types::LogicalDevice,
+    swapchain_info: &sys::VkSwapchainCreateInfoKHR,
+    format: sys::VkFormat,
+) -> Result<Vec<sys::Image>> {
+    let swapchain_loader = logical_device.device.clone();
+    partial.swapchain = unsafe { swapchain_loader.create_swapchain(swapchain_info) }
+        .context("Failed to create swapchain")?;
+    let swapchain_images = unsafe { swapchain_loader.get_swapchain_images(partial.swapchain) }
+        .context("Failed to get swapchain images")?;
+    partial.image_views =
+        create_swapchain_image_views(&logical_device.device, &swapchain_images, format)?;
+    Ok(swapchain_images)
+}
+
 #[expect(clippy::too_many_arguments)]
 pub(in crate::backend::vulkan) fn create(
     instance: &sys::Instance,
@@ -172,6 +215,8 @@ pub(in crate::backend::vulkan) fn create(
     let surface = create_platform_surface(instance, window, display)?;
     let mut partial = PartialSurface::new(instance, logical_device, textures, surface);
 
+    check_present_support(instance, logical_device, surface)?;
+
     let resolved = query_swapchain_config(instance, physical_device, surface, config)?;
     let (format, extent) = (resolved.format, resolved.extent);
     let swapchain_info = swapchain_create_info(
@@ -185,33 +230,39 @@ pub(in crate::backend::vulkan) fn create(
         sys::Swapchain::NULL,
     );
 
-    let swapchain_loader = logical_device.device.clone();
-    partial.swapchain = unsafe { swapchain_loader.create_swapchain(&swapchain_info) }
-        .context("Failed to create swapchain")?;
-    let swapchain_images = unsafe { swapchain_loader.get_swapchain_images(partial.swapchain) }
-        .context("Failed to get swapchain images")?;
-    partial.image_views =
-        create_swapchain_image_views(&logical_device.device, &swapchain_images, format.format)?;
+    // A zero extent (minimized / not yet sized) publishes the surface
+    // without a swapchain: `vkCreateSwapchainKHR` rejects zero extents.
+    // `surface_size` reports the zero extent, so the API starts occluded;
+    // the first non-zero resize creates the swapchain (`oldSwapchain`
+    // null). Only frame sync exists until then.
+    let occluded = extent.width == 0 || extent.height == 0;
+    let swapchain_images = if occluded {
+        Vec::new()
+    } else {
+        create_initial_swapchain(&mut partial, logical_device, &swapchain_info, format.format)?
+    };
 
     partial.frame_sync = create_frame_sync(logical_device)?;
-    partial.depth = depth_format
-        .map(|df| create_depth_attachment(instance, logical_device, df, extent))
-        .transpose()?;
+    if !occluded {
+        partial.depth = depth_format
+            .map(|df| create_depth_attachment(instance, logical_device, df, extent))
+            .transpose()?;
 
-    let command_buffers = alloc_present_command_buffers(logical_device, &swapchain_images)?;
-    partial.prep_command_buffers = command_buffers.prep;
-    partial.compute_present_command_buffers = command_buffers.compute_present;
-    partial.render_present_command_buffers = command_buffers.render_present;
-    partial.texture_handles = register_swapchain_textures(
-        devices,
-        textures,
-        device_handle,
-        &swapchain_images,
-        format.format,
-        resolved.texture_format,
-        extent,
-        resolved.usage,
-    )?;
+        let command_buffers = alloc_present_command_buffers(logical_device, &swapchain_images)?;
+        partial.prep_command_buffers = command_buffers.prep;
+        partial.compute_present_command_buffers = command_buffers.compute_present;
+        partial.render_present_command_buffers = command_buffers.render_present;
+        partial.texture_handles = register_swapchain_textures(
+            devices,
+            textures,
+            device_handle,
+            &swapchain_images,
+            format.format,
+            resolved.texture_format,
+            extent,
+            resolved.usage,
+        )?;
+    }
 
     // Nothing fallible remains; move ownership into the published state.
     let handle = *next_surface_handle;
@@ -241,6 +292,7 @@ pub(in crate::backend::vulkan) fn create(
         alpha_mode: config.alpha_mode,
         requested_present_mode: config.present_mode,
         suboptimal: false,
+        needs_recreate: occluded,
         present_mode: resolved.present_mode,
         current_frame: 0,
         current_image_index: None,

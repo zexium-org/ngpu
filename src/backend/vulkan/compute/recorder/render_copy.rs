@@ -1,4 +1,4 @@
-use super::super::super::types::TextureState;
+use super::super::super::types::{TextureState, layout_stage_access};
 use super::super::super::{BufferHandle, RenderTargetHandle, TextureHandle};
 use super::super::{
     Context, Result, RwLockExt, record_transfer_write_visible_barrier, sys, tracy_zone,
@@ -7,8 +7,14 @@ use super::{COLOR_LAYERS, GpuCommandRecorder, copy_dst_layout};
 
 struct RenderTargetCopy {
     src_image: sys::Image,
-    /// Layout the source rests in outside the copy; restored afterwards.
+    /// Tracked layout before the copy.
     src_layout: sys::VkImageLayout,
+    /// Layout restored after the copy: `src_layout`, or the settled
+    /// shader-read layout when the source was never initialized
+    /// (restoring to `UNDEFINED` would discard it and is not a legal
+    /// barrier `newLayout`).
+    restore_layout: sys::VkImageLayout,
+    src_range: sys::VkImageSubresourceRange,
     dst_image: sys::Image,
     dst_layout: sys::VkImageLayout,
     extent: sys::VkExtent3D,
@@ -19,17 +25,19 @@ impl RenderTargetCopy {
         &self,
         old: sys::VkImageLayout,
         new: sys::VkImageLayout,
+        on_graphics_queue: bool,
     ) -> sys::VkImageMemoryBarrier2 {
+        let (src_stage, src_access) = layout_stage_access(old, on_graphics_queue);
+        let (dst_stage, dst_access) = layout_stage_access(new, on_graphics_queue);
         sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-            srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
-            srcAccessMask: sys::AccessFlags2::MEMORY_WRITE.bits(),
-            dstStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
-            dstAccessMask: (sys::AccessFlags2::MEMORY_READ | sys::AccessFlags2::MEMORY_WRITE)
-                .bits(),
+            srcStageMask: src_stage.bits(),
+            srcAccessMask: src_access.bits(),
+            dstStageMask: dst_stage.bits(),
+            dstAccessMask: dst_access.bits(),
             oldLayout: old,
             newLayout: new,
             image: self.src_image.raw(),
-            subresourceRange: TextureState::full_range()
+            subresourceRange: self.src_range
         })
     }
 
@@ -46,7 +54,7 @@ impl RenderTargetCopy {
 
 impl GpuCommandRecorder<'_, '_, '_> {
     pub(super) fn copy_render_target(
-        &self,
+        &mut self,
         (src, dst): (&RenderTargetHandle, &TextureHandle),
     ) -> Result<()> {
         let _tz = tracy_zone!("vk.copy_render_target");
@@ -56,11 +64,12 @@ impl GpuCommandRecorder<'_, '_, '_> {
     }
 
     fn resolve_render_target_copy(
-        &self,
+        &mut self,
         src: RenderTargetHandle,
         dst: TextureHandle,
     ) -> Result<RenderTargetCopy> {
-        let view = &self.scope.view;
+        let scope = self.scope;
+        let view = &scope.view;
 
         let render_targets = view.render_targets.read_unpoisoned();
         let rt = render_targets
@@ -87,9 +96,22 @@ impl GpuCommandRecorder<'_, '_, '_> {
             .entries
             .get(&dst)
             .context("CopyRenderTarget: dst texture not found")?;
+        let src_layout = src_state.image_layout();
+        let restore_layout = if src_layout == sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED {
+            src_state.settled_shader_read_layout()
+        } else {
+            src_layout
+        };
+        if restore_layout != src_layout {
+            self.layout_journal
+                .record(src_state, src_layout, restore_layout);
+            src_state.set_image_layout(restore_layout);
+        }
         let copy = RenderTargetCopy {
             src_image: src_state.image,
-            src_layout: src_state.image_layout(),
+            src_layout,
+            restore_layout,
+            src_range: src_state.range(),
             dst_image: dst_state.image,
             dst_layout: self.enter_layout(dst_state, copy_dst_layout(dst_state.image_layout())),
             extent,
@@ -102,10 +124,12 @@ impl GpuCommandRecorder<'_, '_, '_> {
         let to_src = copy.src_barrier(
             copy.src_layout,
             sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            self.on_graphics_queue,
         );
         let from_src = copy.src_barrier(
             sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            copy.src_layout,
+            copy.restore_layout,
+            self.on_graphics_queue,
         );
         let read_before_write = sys::vk_struct!(sys::VkMemoryBarrier2 {
             srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),

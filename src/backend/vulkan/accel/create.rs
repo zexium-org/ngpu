@@ -1,12 +1,38 @@
 use super::super::types::{self, AccelState, VulkanState};
 use super::super::{AccelerationStructureHandle, DeviceHandle};
 use super::common::{
-    AccelUpload, create_geometry, create_gpu_buffer, query_build_sizes, write_accel_descriptor,
+    AccelUpload, CreatedGeometry, create_geometry, create_gpu_buffer, query_build_sizes,
+    write_accel_descriptor,
 };
 use crate::backend::GpuAccelCreate;
 use crate::backend::vulkan::sys;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
+
+/// Validated `(acceleration structure size, padded scratch size)`: the
+/// count is checked against the device primitive/instance ceiling
+/// before the build-size query, and the scratch size carries alignment
+/// padding so the build can align the scratch address up to
+/// `minAccelerationStructureScratchOffsetAlignment` (record side adds
+/// the offset) without running past the buffer.
+fn validated_sizes(
+    ld: &types::LogicalDevice,
+    accel_khr: &sys::ext::AccelerationStructure,
+    desc: &GpuAccelCreate,
+) -> Result<(CreatedGeometry, u64, u64)> {
+    let created = create_geometry(desc);
+    let top_level = created.ty
+        == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    ld.limits
+        .validate_accel_count(top_level, created.max_primitives)?;
+    let size_info = query_build_sizes(accel_khr, created.ty, created.geom, created.max_primitives)?;
+    Ok((
+        created,
+        size_info.accelerationStructureSize.max(256),
+        ld.limits
+            .padded_scratch_size(size_info.buildScratchSize.max(256)),
+    ))
+}
 
 pub(in crate::backend::vulkan) fn create(
     state: &VulkanState,
@@ -24,11 +50,8 @@ pub(in crate::backend::vulkan) fn create(
         .as_ref()
         .context("Vulkan device has no acceleration structures")?;
 
-    let (ty, geom, max_primitives) = create_geometry(desc);
-    let size_info = query_build_sizes(accel_khr, ty, geom, max_primitives)?;
-
-    let as_size = size_info.accelerationStructureSize.max(256);
-    let scratch_size = size_info.buildScratchSize.max(256);
+    let (created, as_size, scratch_size) = validated_sizes(&ld, accel_khr, desc)?;
+    let ty = created.ty;
     let (buffer, memory) = create_gpu_buffer(
         &state.instance,
         &ld,
@@ -115,7 +138,9 @@ pub(in crate::backend::vulkan) fn create(
             bindless_index,
             scratch,
             scratch_memory,
-            max_primitives,
+            max_primitives: created.max_primitives,
+            max_vertices: created.max_vertices,
+            vertex_stride: created.vertex_stride,
         },
     );
     Ok(handle)

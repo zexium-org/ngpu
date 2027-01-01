@@ -44,11 +44,28 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
             == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         "build_blas destination is not a BLAS"
     );
+    anyhow::ensure!(
+        *vertex_count <= dest_as.max_vertices,
+        "BLAS build vertex_count {vertex_count} exceeds create-time max_vertices {}",
+        dest_as.max_vertices
+    );
+    anyhow::ensure!(
+        *vertex_stride == dest_as.vertex_stride,
+        "BLAS build vertex_stride {vertex_stride} does not match create-time \
+         vertex_stride {}",
+        dest_as.vertex_stride
+    );
     let vb = c
         .buffers
         .entries
         .get(vertex_buffer)
         .context("invalid vertex buffer")?;
+    // Without ACCEL_INPUT the buffer has neither build-input usage
+    // nor a device address; taking one anyway is invalid.
+    anyhow::ensure!(
+        vb.flags.contains(crate::types::BufferFlags::ACCEL_INPUT),
+        "BLAS vertex buffer was not created with BufferFlags::ACCEL_INPUT"
+    );
     let vaddr = buffer_device_address(&c.ld.device, vb.buffer) + vertex_offset;
     let mut triangles = sys::vk_struct!(sys::VkAccelerationStructureGeometryTrianglesDataKHR {
         vertexFormat: sys::VkFormat::FORMAT_R32G32B32_SFLOAT,
@@ -60,6 +77,10 @@ fn record_blas_triangles(c: &BuildCtx<'_>, input: &BlasInput<'_>) -> Result<()> 
     });
     if let Some(ib) = index_buffer {
         let idx = c.buffers.entries.get(ib).context("invalid index buffer")?;
+        anyhow::ensure!(
+            idx.flags.contains(crate::types::BufferFlags::ACCEL_INPUT),
+            "BLAS index buffer was not created with BufferFlags::ACCEL_INPUT"
+        );
         let iaddr = buffer_device_address(&c.ld.device, idx.buffer) + index_offset;
         triangles.indexType = sys::VkIndexType::INDEX_TYPE_UINT32;
         triangles.indexData = sys::VkDeviceOrHostAddressConstKHR {
@@ -242,7 +263,14 @@ fn record_build_inner(
         ld.rt_mesh.mesh.mesh_shaders,
         ld.rt_mesh.mesh.amplification_shaders,
     );
-    let scratch_addr = buffer_device_address(&ld.device, dest.scratch);
+    let scratch_base = buffer_device_address(&ld.device, dest.scratch);
+    let scratch_addr = scratch_base
+        + types::scratch_address_offset(
+            scratch_base,
+            ld.limits
+                .accel
+                .map_or(1, |accel| accel.scratch_offset_alignment),
+        );
     let pre = sys::vk_struct!(sys::VkMemoryBarrier2 {
         // Prior input writes (any shader stage) and prior AS reads
         // (rebuild WAR, TLAS reading BLAS) must complete first.

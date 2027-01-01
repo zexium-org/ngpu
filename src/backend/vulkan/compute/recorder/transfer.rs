@@ -7,8 +7,9 @@ use super::{COLOR_LAYERS, GpuCommandRecorder, copy_dst_layout, copy_src_layout};
 use crate::backend::{TextureCopyFootprint, TextureRegion};
 
 impl GpuCommandRecorder<'_, '_, '_> {
-    pub(super) fn resource_barrier(&self, barriers: &[ResourceBarrier]) {
-        let view = &self.scope.view;
+    pub(super) fn resource_barrier(&mut self, barriers: &[ResourceBarrier]) {
+        let scope = self.scope;
+        let view = &scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         let _tz = tracy_zone!("vk.resource_barrier");
@@ -18,6 +19,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
             view,
             barriers,
             self.on_graphics_queue,
+            &mut self.layout_journal,
         );
     }
 
@@ -64,9 +66,20 @@ impl GpuCommandRecorder<'_, '_, '_> {
     fn barrier_before_transfer(&self) {
         let logical_device = self.logical_device;
         let cmd = self.cmd;
+        // `ALL_COMMANDS` names graphics stages, invalid on an
+        // async-compute queue; mask to that queue family's stages.
+        let src_stage = if self.on_graphics_queue {
+            sys::PipelineStageFlags2::ALL_COMMANDS
+        } else {
+            sys::PipelineStageFlags2::COMPUTE_SHADER
+                | sys::PipelineStageFlags2::TRANSFER
+                | sys::PipelineStageFlags2::DRAW_INDIRECT
+                | sys::PipelineStageFlags2::RAY_TRACING_SHADER_KHR
+                | sys::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR
+        };
         unsafe {
             let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
+                srcStageMask: src_stage.bits(),
                 srcAccessMask: (sys::AccessFlags2::SHADER_WRITE
                     | sys::AccessFlags2::TRANSFER_WRITE)
                     .bits(),
@@ -138,7 +151,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
     /// submission (a dispatch writing `src` is visible); no CPU readback
     /// and no `CPU_WRITABLE` requirement on the source.
     pub(super) fn copy_buffer_to_texture(
-        &self,
+        &mut self,
         (src, src_offset, src_row_pitch, dst, region): (
             &BufferHandle,
             &u64,
@@ -147,7 +160,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             &TextureRegion,
         ),
     ) -> Result<()> {
-        let view = &self.scope.view;
+        let scope = self.scope;
+        let view = &scope.view;
         let _tz = tracy_zone!("vk.copy_buffer_to_texture");
         let (src_buf, src_size) = view
             .buffers
@@ -225,11 +239,14 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 .context("CopyBufferToTexture: row pitch overflow")?,
             *dst,
             *region,
+            self.on_graphics_queue,
+            &mut self.layout_journal,
         )
     }
 
     pub(super) fn write_texture(&mut self) -> Result<()> {
-        let view = &self.scope.view;
+        let scope = self.scope;
+        let view = &scope.view;
         let cmd = self.cmd;
         let texture_upload_scratch = self.texture_upload_scratch;
         let _tz = tracy_zone!("vk.write_texture");
@@ -237,17 +254,24 @@ impl GpuCommandRecorder<'_, '_, '_> {
             .get(self.texture_upload_idx)
             .context("WriteTexture: scratch missing (internal)")?;
         self.texture_upload_idx += 1;
+        self.barrier_before_transfer();
         super::super::super::texture::record_compute_texture_upload(
             view.devices,
             view.textures,
             cmd,
             scratch,
+            self.on_graphics_queue,
+            &mut self.layout_journal,
         )?;
         Ok(())
     }
 
-    pub(super) fn copy_texture(&self, (src, dst): (&TextureHandle, &TextureHandle)) -> Result<()> {
-        let view = &self.scope.view;
+    pub(super) fn copy_texture(
+        &mut self,
+        (src, dst): (&TextureHandle, &TextureHandle),
+    ) -> Result<()> {
+        let scope = self.scope;
+        let view = &scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         let _tz = tracy_zone!("vk.copy_texture");
@@ -257,6 +281,10 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 .entries
                 .get(src)
                 .context("CopyTexture: src texture not found")?;
+            anyhow::ensure!(
+                ts.flags.contains(crate::types::TextureFlags::COPY_SRC),
+                "CopyTexture: src texture was not created with COPY_SRC"
+            );
             let dst_state = textures_read
                 .entries
                 .get(dst)
@@ -276,23 +304,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             copied
         };
 
+        self.barrier_before_transfer();
         unsafe {
-            let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
-                srcAccessMask: (sys::AccessFlags2::SHADER_WRITE
-                    | sys::AccessFlags2::TRANSFER_WRITE)
-                    .bits(),
-                dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                dstAccessMask: (sys::AccessFlags2::TRANSFER_READ
-                    | sys::AccessFlags2::TRANSFER_WRITE)
-                    .bits()
-            });
-            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
-                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
-            });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-
             let region = sys::VkImageCopy {
                 srcSubresource: sys::VkImageSubresourceLayers {
                     aspectMask: sys::ImageAspect::COLOR.bits(),
@@ -333,7 +346,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
     }
 
     pub(super) fn copy_texture_region(
-        &self,
+        &mut self,
         (src, src_region, dst, dst_region): (
             &TextureHandle,
             &TextureRegion,
@@ -341,7 +354,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             &TextureRegion,
         ),
     ) -> Result<()> {
-        let view = &self.scope.view;
+        let scope = self.scope;
+        let view = &scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         let _tz = tracy_zone!("vk.copy_texture_region");
@@ -355,6 +369,10 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 .entries
                 .get(src)
                 .context("CopyTextureRegion: src texture not found")?;
+            anyhow::ensure!(
+                ts.flags.contains(crate::types::TextureFlags::COPY_SRC),
+                "CopyTextureRegion: src texture was not created with COPY_SRC"
+            );
             ts.mip_extent(src_region.mip_level)
                 .context("CopyTextureRegion: src mip_level out of range")?;
             let dst_state = textures_read
@@ -374,23 +392,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             copied
         };
 
+        self.barrier_before_transfer();
         unsafe {
-            let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
-                srcAccessMask: (sys::AccessFlags2::SHADER_WRITE
-                    | sys::AccessFlags2::TRANSFER_WRITE)
-                    .bits(),
-                dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                dstAccessMask: (sys::AccessFlags2::TRANSFER_READ
-                    | sys::AccessFlags2::TRANSFER_WRITE)
-                    .bits()
-            });
-            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
-                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
-            });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-
             let region = sys::VkImageCopy {
                 srcSubresource: sys::VkImageSubresourceLayers {
                     mipLevel: src_region.mip_level,
@@ -461,22 +464,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             drop(buffers_read);
             copied
         };
+        self.barrier_before_transfer();
         unsafe {
-            let mem_barrier = sys::vk_struct!(sys::VkMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits(),
-                srcAccessMask: (sys::AccessFlags2::SHADER_WRITE
-                    | sys::AccessFlags2::TRANSFER_WRITE)
-                    .bits(),
-                dstStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
-                dstAccessMask: (sys::AccessFlags2::TRANSFER_READ
-                    | sys::AccessFlags2::TRANSFER_WRITE)
-                    .bits()
-            });
-            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-                memoryBarrierCount: sys::slice_len(std::slice::from_ref(&mem_barrier)),
-                pMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&mem_barrier))
-            });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
             let region = sys::vk_plain!(sys::VkBufferCopy {
                 srcOffset: *src_offset,
                 dstOffset: *dst_offset,
@@ -501,13 +490,27 @@ impl GpuCommandRecorder<'_, '_, '_> {
     }
 
     pub(super) fn copy_texture_to_readback(
-        &self,
+        &mut self,
         (src, dst, layout): (&TextureHandle, &BufferHandle, &TextureCopyFootprint),
     ) -> Result<()> {
-        let view = &self.scope.view;
+        let scope = self.scope;
+        let view = &scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         let _tz = tracy_zone!("vk.copy_texture_to_readback");
+        let src_is_copy_src = {
+            let textures_read = view.textures.read_unpoisoned();
+            textures_read
+                .entries
+                .get(src)
+                .context("CopyTextureToReadback: src texture not found")?
+                .flags
+                .contains(crate::types::TextureFlags::COPY_SRC)
+        };
+        anyhow::ensure!(
+            src_is_copy_src,
+            "CopyTextureToReadback: src texture was not created with COPY_SRC"
+        );
         let staging_buffer = {
             let buffers_read = view.buffers.read_unpoisoned();
             buffers_read
@@ -516,6 +519,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 .context("CopyTextureToReadback: invalid dst")?
                 .buffer
         };
+        self.barrier_before_transfer();
         super::super::super::texture::record_copy_texture_to_readback(
             cmd,
             logical_device,
@@ -523,6 +527,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             staging_buffer,
             *src,
             *layout,
+            self.on_graphics_queue,
+            &mut self.layout_journal,
         )?;
         Ok(())
     }

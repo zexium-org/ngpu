@@ -112,6 +112,23 @@ fn clear_acquired_record(state: &mut VulkanState, surface_handle: SurfaceHandle,
     }
 }
 
+/// A suboptimal/out-of-date present leaves the swapchain stale; the next
+/// resize recreates it even at an unchanged extent.
+fn note_present_outcome(
+    state: &mut VulkanState,
+    surface_handle: SurfaceHandle,
+    finish: &crate::backend::PresentFinishState,
+) {
+    if (finish.suboptimal || finish.outdated)
+        && let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle)
+    {
+        surface_state.needs_recreate = true;
+        if finish.suboptimal {
+            surface_state.suboptimal = true;
+        }
+    }
+}
+
 pub(super) fn finish_present(
     state: &mut VulkanState,
     finish: &crate::backend::PresentFinishState,
@@ -180,6 +197,8 @@ pub(super) fn finish_present(
             .get(&surface_handle)
             .and_then(|s| s.frame_sync.at(present_slot).ok()?.copy_timeline_value)
     });
+
+    note_present_outcome(state, surface_handle, finish);
 
     clear_acquired_record(state, surface_handle, image_index);
     if let Some(tv) = copy_tv {
@@ -489,7 +508,12 @@ impl crate::backend::PresentGpuWork for VulkanPresentGpuWork {
         };
 
         let result = self.queue_present();
+        // Present success handling is unchanged (out-of-date still counts
+        // as presented); suboptimal/outdated additionally travel to
+        // `finish_present` so the surface recreates its swapchain.
         let present_ok = matches!(result, Ok(_) | Err(sys::Error::ERROR_OUT_OF_DATE_KHR));
+        let suboptimal = matches!(result, Ok(true) | Err(sys::Error::SUBOPTIMAL_KHR));
+        let outdated = matches!(result, Err(sys::Error::ERROR_OUT_OF_DATE_KHR));
         if let Err(e) = result {
             self.log_present_failure(e);
         }
@@ -506,6 +530,8 @@ impl crate::backend::PresentGpuWork for VulkanPresentGpuWork {
             signal_timeline: copy_timeline,
             render_pass_submitted: self.render_pass_submitted,
             present_ok,
+            suboptimal,
+            outdated,
         })
     }
 }

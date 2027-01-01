@@ -238,6 +238,30 @@ impl Instance {
         Ok(raw.into_iter().map(Reported::from_raw).collect())
     }
 
+    /// Whether `queue_family` can present to `surface`
+    /// (`vkGetPhysicalDeviceSurfaceSupportKHR`).
+    pub unsafe fn get_physical_device_surface_support(
+        &self,
+        physical_device: PhysicalDevice,
+        queue_family: u32,
+        surface: Surface,
+    ) -> Result<bool> {
+        let f = self
+            .f()
+            .get_physical_device_surface_support
+            .ok_or(Error::ERROR_EXTENSION_NOT_PRESENT)?;
+        let mut supported = 0u32;
+        check(unsafe {
+            f(
+                physical_device.raw(),
+                queue_family,
+                surface.raw(),
+                &raw mut supported,
+            )
+        })?;
+        Ok(supported != 0)
+    }
+
     #[cfg(target_os = "windows")]
     pub unsafe fn create_win32_surface(
         &self,

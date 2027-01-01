@@ -252,6 +252,33 @@ fn commit_or_abandon(
     Ok(())
 }
 
+/// Sliced acquire: a lost device surfaces instead of blocking in the WSI
+/// call forever; a merely busy swapchain keeps waiting.
+fn acquire_next_image_sliced(
+    logical_device: &super::super::types::LogicalDevice,
+    frame: &AcquireFrame,
+) -> sys::Result<(u32, bool)> {
+    loop {
+        let result = unsafe {
+            logical_device.device.acquire_next_image(
+                frame.swapchain,
+                5_000_000_000,
+                frame.image_available_semaphore,
+                sys::Fence::NULL,
+            )
+        };
+        match result {
+            Err(sys::Error::TIMEOUT) if !logical_device.is_device_lost() => {}
+            other => {
+                if let Err(e) = &other {
+                    logical_device.note_sys_result(&Err::<(), _>(*e));
+                }
+                return other;
+            }
+        }
+    }
+}
+
 /// Semaphore-only acquire (no CPU fence); the caller writes the returned
 /// per-slot scratch texture, copied to the swapchain at present.
 pub(in crate::backend::vulkan) fn acquire(
@@ -272,6 +299,11 @@ pub(in crate::backend::vulkan) fn acquire(
         "surface already has an acquired image; present or abandon it first"
     );
     let frame = read_acquire_frame(state, surface_handle)?;
+    // Zero-extent surfaces publish no swapchain; acquire is occluded
+    // until a non-zero resize creates one.
+    if frame.swapchain.is_null() {
+        anyhow::bail!(SurfaceError::Occluded);
+    }
     let device_handle = frame.device_handle;
     let current_frame = frame.current_frame;
 
@@ -304,29 +336,7 @@ pub(in crate::backend::vulkan) fn acquire(
         let _dz = crate::tracy_zone!("vk.surface.deferred_deletions");
         logical_device.process_deletion_queue_for_device(&state.contexts.map, device_handle);
     }
-    let acquire_result = {
-        // Sliced acquire: a lost device surfaces instead of blocking in
-        // the WSI call forever; a merely busy swapchain keeps waiting.
-        loop {
-            let result = unsafe {
-                logical_device.device.acquire_next_image(
-                    frame.swapchain,
-                    5_000_000_000,
-                    frame.image_available_semaphore,
-                    sys::Fence::NULL,
-                )
-            };
-            match result {
-                Err(sys::Error::TIMEOUT) if !logical_device.is_device_lost() => {}
-                other => {
-                    if let Err(e) = &other {
-                        logical_device.note_sys_result(&Err::<(), _>(*e));
-                    }
-                    break other;
-                }
-            }
-        }
-    };
+    let acquire_result = acquire_next_image_sliced(logical_device, &frame);
 
     match acquire_result {
         Ok((image_index, suboptimal)) => {
@@ -341,15 +351,18 @@ pub(in crate::backend::vulkan) fn acquire(
                 image_index,
                 scratch_handle,
             )?;
-            state
-                .resources
-                .surfaces
-                .require_mut(&surface_handle)?
-                .suboptimal = suboptimal;
+            let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
+            surface_state.suboptimal = suboptimal;
+            if suboptimal {
+                surface_state.needs_recreate = true;
+            }
             Ok((image_index as SwapchainImageHandle, sat_u32(current_frame)))
         }
         Err(sys::Error::ERROR_OUT_OF_DATE_KHR) => {
             tracing::info!("Swapchain out of date - resize required");
+            if let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle) {
+                surface_state.needs_recreate = true;
+            }
             anyhow::bail!(SurfaceError::Outdated)
         }
         Err(sys::Error::ERROR_SURFACE_LOST_KHR) => {

@@ -176,6 +176,7 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
     belt_session: super::super::staging::BeltSession,
     texture_staging_entries: Vec<super::super::staging::TextureStagingEntry>,
     gpu_profile: Option<super::super::pending_submit::VulkanGpuProfileWork>,
+    layout_journal: super::super::types::LayoutJournal,
 ) -> Result<()> {
     let view = &scope.view;
     let ld = view
@@ -217,13 +218,14 @@ pub(in super::super) fn enqueue_vulkan_compute_with_housekeeping(
         cmd,
         sync,
         after,
+        layout_journal,
     ) {
         // Not submitted (or dropped with its value retired): no GPU work
         // reads the session's chunks. Texture staging is released against
         // the retired value so the pool reclaims it instead of leaking.
         {
             let mut sc_guard = scope.sc.lock_unpoisoned();
-            sc_guard.staging_belt.release_session(belt_session);
+            sc_guard.staging_belt.release_session(belt_session, ld);
             if !texture_staging_entries.is_empty() {
                 sc_guard
                     .texture_staging_pool

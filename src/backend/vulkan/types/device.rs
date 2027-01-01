@@ -23,6 +23,8 @@ pub struct PhysicalDeviceInfo {
     pub external_texture: bool,
     pub subgroup_width: Option<u32>,
     pub sample_support: crate::types::SampleSupport,
+    /// Queried once at enumeration; copied into the logical device.
+    pub limits: super::limits::DeviceLimits,
 }
 
 pub const MAX_CONTEXT_COMPUTE_QUEUES: u32 = 8;
@@ -115,8 +117,9 @@ pub struct LogicalDevice {
     pub accel_khr: Option<sys::ext::AccelerationStructure>,
     pub rtp_khr: Option<sys::ext::RayTracingPipeline>,
     pub mesh_ext: Option<sys::ext::MeshShader>,
-    /// Device anisotropy limit; 1.0 when `samplerAnisotropy` is unavailable.
-    pub max_sampler_anisotropy: f32,
+    /// Enumeration-time device limits (including the anisotropy ceiling
+    /// and `independentBlend`); creation entry points check against these.
+    pub limits: super::limits::DeviceLimits,
     pub rt_shader_group_handle_size: u32,
     pub rt_shader_group_handle_alignment: u32,
     pub rt_shader_group_base_alignment: u32,

@@ -74,6 +74,10 @@ impl ContextDeferredDeletionFlush for NoOpDeferredDeletionFlush {
 
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(windows), expect(dead_code))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent present outcome flags reported by the WSI"
+)]
 pub struct PresentFinishState {
     pub frame: FrameToken,
     /// Fence/timeline guarding swapchain image return (0 = immediate).
@@ -86,6 +90,10 @@ pub struct PresentFinishState {
     pub signal_timeline: Option<crate::timeline::TimelineValue>,
     pub render_pass_submitted: bool,
     pub present_ok: bool,
+    /// Present reported the swapchain suboptimal; recreate before reuse.
+    pub suboptimal: bool,
+    /// Present reported the swapchain out of date; recreate before reuse.
+    pub outdated: bool,
 }
 
 /// Cloned out under the global lock so present can drop it during execution.

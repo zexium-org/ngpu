@@ -240,12 +240,40 @@ impl GpuCommandRecorder<'_, '_, '_> {
         let vk_gpu_profile = self.vk_gpu_profile;
         let buffers = &view.buffers;
         let _tz = tracy_zone!("vk.dispatch_indirect");
-        let vk_buf = buffers
-            .read_unpoisoned()
+        anyhow::ensure!(
+            self.current_pipeline.is_some(),
+            "DispatchIndirect before SetPipeline"
+        );
+        let buffers_read = buffers.read_unpoisoned();
+        let buf_state = buffers_read
             .entries
             .get(buffer)
-            .context("DispatchIndirect: invalid buffer handle")?
-            .buffer;
+            .context("DispatchIndirect: invalid buffer handle")?;
+        // Only Scattered (storage) buffers carry INDIRECT_BUFFER
+        // usage, and only from 12 bytes up; the range check below
+        // covers the size half.
+        anyhow::ensure!(
+            buf_state
+                .state
+                .contains(super::super::super::types::BufferStateFlags::STORAGE),
+            "DispatchIndirect: buffer is a Broadcast (uniform) buffer without \
+             indirect usage; a Scattered (storage) buffer is required"
+        );
+        anyhow::ensure!(
+            offset.is_multiple_of(4),
+            "DispatchIndirect: offset {offset} is not 4-byte aligned"
+        );
+        let required = offset
+            .checked_add(12)
+            .context("DispatchIndirect: offset overflow")?;
+        anyhow::ensure!(
+            required <= buf_state.size,
+            "DispatchIndirect: 12-byte argument at offset {offset} exceeds \
+             buffer size {}",
+            buf_state.size
+        );
+        let vk_buf = buf_state.buffer;
+        drop(buffers_read);
         unsafe {
             if let Some(prof) = vk_gpu_profile {
                 let base = 2u32 + sat_u32(self.vk_dispatch_idx) * 2;

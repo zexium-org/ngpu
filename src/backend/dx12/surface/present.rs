@@ -306,6 +306,8 @@ impl crate::backend::PresentGpuWork for Dx12PresentGpuWork {
             signal_timeline: None,
             render_pass_submitted: self.render_pass_submitted,
             present_ok: true,
+            suboptimal: false,
+            outdated: false,
         })
     }
 }
