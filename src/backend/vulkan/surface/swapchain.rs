@@ -4,13 +4,11 @@
 //! scratch images are `CONCURRENT`, so barriers suffice (no ownership transfer).
 //! The graphics path still renders directly to the swapchain image.
 
-use super::super::types::{
-    self, FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState,
-};
+use super::super::types::{self, FrameSync, LogicalDevice, SharedTextureTable, SurfaceState};
 use super::super::utils::{depth_aspect_mask, depth_format_to_vk, find_memory_type};
 use super::super::{DeviceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
-use crate::checked::{CheckedAt, sat_u32};
+use crate::checked::CheckedAt;
 use crate::types::{DepthFormat, PresentMode, TextureFormat};
 use anyhow::{Context, Result};
 
@@ -143,15 +141,23 @@ pub(super) fn initial_swapchain_extent(
     })
 }
 
-/// Above the driver minimum and the frame ring, within the driver maximum.
-pub(super) fn swapchain_image_count(capabilities: &sys::VkSurfaceCapabilitiesKHR) -> u32 {
+/// Above the driver minimum and the frame ring, within the driver
+/// maximum (`maxImageCount == 0` means no driver limit). The ring
+/// itself is not clamped to the image count: acquire blocks on the
+/// WSI when every image is out, whatever the ring depth.
+pub(super) fn swapchain_image_count(
+    capabilities: &sys::VkSurfaceCapabilitiesKHR,
+    frames_in_flight: std::num::NonZeroU32,
+) -> u32 {
     let driver_max = if capabilities.maxImageCount > 0 {
         capabilities.maxImageCount
     } else {
         u32::MAX
     };
-    (capabilities.minImageCount + 1)
-        .max(sat_u32(MAX_FRAMES_IN_FLIGHT) + 1)
+    capabilities
+        .minImageCount
+        .saturating_add(1)
+        .max(frames_in_flight.get().saturating_add(1))
         .min(driver_max)
 }
 
@@ -165,10 +171,11 @@ pub(super) fn swapchain_create_info(
     composite_alpha: sys::CompositeAlpha,
     usage: sys::ImageUsage,
     old_swapchain: sys::Swapchain,
+    frames_in_flight: std::num::NonZeroU32,
 ) -> sys::VkSwapchainCreateInfoKHR {
     sys::vk_struct!(sys::VkSwapchainCreateInfoKHR {
         surface: surface.raw(),
-        minImageCount: swapchain_image_count(capabilities),
+        minImageCount: swapchain_image_count(capabilities, frames_in_flight),
         imageFormat: format.format,
         imageColorSpace: format.color_space,
         imageExtent: extent,
@@ -309,9 +316,17 @@ pub(super) fn create_frame_sync_slot(logical_device: &LogicalDevice) -> Result<F
     })
 }
 
-pub(super) fn create_frame_sync(logical_device: &LogicalDevice) -> Result<Vec<FrameSync>> {
-    let mut frame_sync = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-    for _ in 0..MAX_FRAMES_IN_FLIGHT {
+pub(super) fn create_frame_sync(
+    logical_device: &LogicalDevice,
+    frames_in_flight: std::num::NonZeroU32,
+) -> Result<Vec<FrameSync>> {
+    let count =
+        usize::try_from(frames_in_flight.get()).context("frames_in_flight does not fit usize")?;
+    let mut frame_sync = Vec::new();
+    frame_sync
+        .try_reserve_exact(count)
+        .context("frames_in_flight too large for the frame ring")?;
+    for _ in 0..count {
         match create_frame_sync_slot(logical_device) {
             Ok(slot) => frame_sync.push(slot),
             Err(error) => {

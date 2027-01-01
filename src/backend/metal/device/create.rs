@@ -1,8 +1,8 @@
 use super::super::super::DeviceHandle;
 use super::super::mtl;
 use super::super::types::{
-    ARGUMENT_BUFFER_SIZE, DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice,
-    MetalState, ResourceRegistry, TextureHeapAllocator,
+    DeletionQueue, DescriptorRegistry, HeapAllocator, LogicalDevice, MetalState, ResourceRegistry,
+    TextureHeapAllocator, argument_buffer_size, resolve_bindless_capacity,
 };
 use super::query::device_facts;
 use crate::backend::metal_storage::{HeapStorage, TextureStorage};
@@ -11,8 +11,6 @@ use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-/// TODO(#heap-config): tune from `MTLDevice.recommendedMaxWorkingSetSize`.
-const INITIAL_HEAP_SIZE: u64 = 64 * 1024 * 1024;
 use mtl::{MTLResourceOptions, MTLStorageMode};
 
 /// Device of the enumerated adapter `adapter_id`, else the n-th system device, else the default.
@@ -45,14 +43,17 @@ fn supported_facts(
 /// ordered before later dispatches (stale GPU reads, same hazard as
 /// `buffer::write`), so the GPU always reads a Private snapshot that
 /// `stage_bindless_uploads` blit-copies in command-buffer order.
-fn create_argument_buffers(device: &mtl::Device) -> Result<(mtl::Buffer, mtl::Buffer)> {
+fn create_argument_buffers(
+    device: &mtl::Device,
+    argument_buffer_size: u64,
+) -> Result<(mtl::Buffer, mtl::Buffer)> {
     let argument_buffer = device
-        .newBufferWithLength_options(mtl::ns_uint(ARGUMENT_BUFFER_SIZE), mtl::staging_options())
+        .newBufferWithLength_options(mtl::ns_uint(argument_buffer_size), mtl::staging_options())
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
     let argument_device = device
         .newBufferWithLength_options(
-            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+            mtl::ns_uint(argument_buffer_size),
             MTLResourceOptions::StorageModePrivate,
         )
         .map(mtl::Buffer::from)
@@ -64,7 +65,11 @@ fn create_argument_buffers(device: &mtl::Device) -> Result<(mtl::Buffer, mtl::Bu
 pub(in crate::backend::metal) fn create(
     state: &mut MetalState,
     adapter_id: u32,
+    params: crate::backend::DeviceCreateParams,
 ) -> Result<DeviceHandle> {
+    let bindless_capacity = resolve_bindless_capacity(params.bindless_capacity)?;
+    let argument_buffer_size = argument_buffer_size(bindless_capacity);
+    let retained_budget = params.retained_budget();
     let device = select_device(state, adapter_id)?;
 
     let command_queue = device
@@ -88,15 +93,15 @@ pub(in crate::backend::metal) fn create(
         "Metal storage plan"
     );
 
-    let (argument_buffer, argument_device) = create_argument_buffers(&device)?;
+    let (argument_buffer, argument_device) =
+        create_argument_buffers(&device, argument_buffer_size)?;
 
-    let heap_size = INITIAL_HEAP_SIZE;
     crate::backend::metal_storage::debug_refuse_shared_resource(
         memory.discrete,
         matches!(memory.heap, HeapStorage::Shared),
         "MTLHeap",
     );
-    let (heap_allocator, texture_heap) = create_heaps(&device, heap_size, memory.heap)?;
+    let (heap_allocator, texture_heap) = create_heaps(&device, memory.heap, retained_budget);
 
     let (argument_encoder, texture_encoder, storage_image_encoder, sampler_encoder, accel_encoder) =
         create_argument_encoders(&device)?;
@@ -113,15 +118,19 @@ pub(in crate::backend::metal) fn create(
         device.name().to_string(),
     );
 
-    let resource_registry = Arc::new(ResourceRegistry::new());
+    let resource_registry = Arc::new(ResourceRegistry::new(bindless_capacity));
     let ld = Arc::new(LogicalDevice {
         device,
         command_queue,
         memory,
         heap_allocator: Mutex::new(heap_allocator),
         texture_heap: Mutex::new(texture_heap),
+        bindless_capacity,
+        argument_buffer_size,
+        retained_budget,
         argument_buffer,
         argument_device,
+        argument_dirty: Mutex::new(Some((0, argument_buffer_size))),
         argument_encoder: mtl::SyncArgumentEncoder::new(argument_encoder),
         texture_encoder: mtl::SyncArgumentEncoder::new(texture_encoder),
         storage_image_encoder: mtl::SyncArgumentEncoder::new(storage_image_encoder),
@@ -181,28 +190,19 @@ pub(in crate::backend::metal) const fn texture_mtl_storage(
 
 /// Both heaps are tracked: untracked broke frame pipelining, and its explicit
 /// synchronisation costs more than implicit hazard tracking here.
+/// Primary heaps are created lazily from the first allocation
+/// request (see `HeapAllocator`); device creation retains no heap
+/// bytes up front.
 fn create_heaps(
     device: &mtl::Device,
-    heap_size: u64,
     storage: HeapStorage,
-) -> Result<(HeapAllocator, TextureHeapAllocator)> {
+    retained_budget: u64,
+) -> (HeapAllocator, TextureHeapAllocator) {
     let mode = heap_mtl_storage(storage);
-    tracing::info!("Creating buffer heap allocator ({:?})...", mode);
-    let buffer_heap = super::super::types::new_tracked_heap(device, heap_size, mode)
-        .context("failed to create the buffer heap")?;
-    let heap_allocator = HeapAllocator::new(device.clone(), buffer_heap, heap_size);
-    tracing::info!(
-        "Created buffer heap allocator (primary={}MB)",
-        heap_size / 1024 / 1024
-    );
-
-    tracing::info!("Creating texture heap ({:?})...", mode);
-    let texture_heap_raw = super::super::types::new_tracked_heap(device, heap_size, mode)
-        .context("failed to create the texture heap")?;
-    let texture_heap = TextureHeapAllocator::new(device.clone(), texture_heap_raw, heap_size);
-    tracing::info!("Created texture heap (size={}MB)", heap_size / 1024 / 1024);
-
-    Ok((heap_allocator, texture_heap))
+    (
+        HeapAllocator::new(device.clone(), mode),
+        TextureHeapAllocator::new(device.clone(), mode, retained_budget),
+    )
 }
 
 pub(in crate::backend::metal) fn create_argument_encoders(
@@ -314,7 +314,7 @@ fn require_encoder_stride(name: &str, encoded_length: u64) -> Result<()> {
     anyhow::ensure!(
         encoded_length == 8,
         "Metal {name} argument encoder reported encoded_length={encoded_length}, expected 8. \
-         ARGUMENT_BUFFER_SIZE assumes an 8-byte stride (macOS 13+ C-layout argument buffers)."
+         The argument buffer assumes an 8-byte stride (macOS 13+ C-layout argument buffers)."
     );
     Ok(())
 }

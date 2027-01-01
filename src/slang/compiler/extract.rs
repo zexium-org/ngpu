@@ -120,7 +120,26 @@ impl SlangCompiler {
                 if category != SlangParameterCategory::RayPayload as i32 {
                     continue;
                 }
-                let size = self.ray_payload_layout_size(type_layout);
+                let ty = unsafe { (self.library.reflection_type_layout_get_type)(type_layout) };
+                if ty.is_null() {
+                    continue;
+                }
+                // The RayPayload category counts payload locations
+                // (one per leaf field), not bytes: `uint` and
+                // `float4` both report 1. Re-layout the payload type
+                // under default rules and measure its uniform extent
+                // in bytes instead.
+                let default_layout = unsafe {
+                    (self.library.reflection_get_type_layout)(
+                        reflection_ptr,
+                        ty,
+                        crate::slang::ffi::SlangLayoutRules::Default,
+                    )
+                };
+                if default_layout.is_null() {
+                    continue;
+                }
+                let size = self.ray_payload_layout_size(default_layout);
                 if size > 0 {
                     payload_size = Some(payload_size.map_or(size, |held| held.max(size)));
                 }
@@ -129,22 +148,19 @@ impl SlangCompiler {
         payload_size
     }
 
-    /// Layout size under the `RayPayload` category; when Slang reports
-    /// zero for the whole struct, the field extent (largest
-    /// offset + size) is the payload size.
+    /// Uniform-layout extent in bytes: the largest field
+    /// offset + size. The whole-struct size is not used because
+    /// default layout rounds it up (a lone `uint` reports 16);
+    /// the extent is exact for the common payload shapes and an
+    /// upper bound under constant-buffer packing otherwise, which
+    /// DX12 accepts for `MaxPayloadSizeInBytes`.
     fn ray_payload_layout_size(
         &self,
         type_layout: *mut super::super::ffi::SlangReflectionTypeLayout,
     ) -> u32 {
         use crate::slang::ffi::SlangParameterCategory;
 
-        let category = SlangParameterCategory::RayPayload as i32;
-        let size = sat_u32(unsafe {
-            (self.library.reflection_type_layout_get_size)(type_layout, category)
-        });
-        if size > 0 {
-            return size;
-        }
+        let category = SlangParameterCategory::Uniform as i32;
         let field_count =
             unsafe { (self.library.reflection_type_layout_get_field_count)(type_layout) };
         let mut extent = 0u32;
@@ -165,7 +181,11 @@ impl SlangCompiler {
             let field_size = self.ray_payload_layout_size(field_layout);
             extent = extent.max(offset.saturating_add(field_size));
         }
-        extent
+        if extent > 0 {
+            return extent;
+        }
+        // No fields (scalar payload): the uniform size is exact.
+        sat_u32(unsafe { (self.library.reflection_type_layout_get_size)(type_layout, category) })
     }
 
     pub(super) fn extract_stage_interfaces(

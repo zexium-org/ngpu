@@ -59,10 +59,24 @@ pub struct LogicalDevice {
 
     pub heap_allocator: Mutex<HeapAllocator>,
     pub texture_heap: Mutex<TextureHeapAllocator>,
+    /// Effective per-category bindless capacity for this device.
+    pub bindless_capacity: u32,
+    /// Argument-buffer bytes: six categories of `bindless_capacity`
+    /// 8-byte slots.
+    pub argument_buffer_size: u64,
+    /// Device retained-memory budget each staging/heap pool trims
+    /// against (per pool; see `shared::RetainedBudget`).
+    pub retained_budget: u64,
     /// CPU staging for slot encodes; never bound to the GPU directly.
     pub argument_buffer: mtl::Buffer,
-    /// Private GPU-read snapshot, blit-copied per command buffer.
+    /// Private GPU-read snapshot; the dirty range of
+    /// `argument_buffer` is blit-copied into it per command buffer.
     pub argument_device: mtl::Buffer,
+    /// Byte range `[start, end)` of `argument_buffer` encoded since
+    /// the last staged copy; starts full so the first copy publishes
+    /// the whole buffer. Encoders widen it via
+    /// [`Self::mark_argument_dirty`]; the prologue takes it.
+    pub argument_dirty: Mutex<Option<(u64, u64)>>,
     pub argument_encoder: SyncArgumentEncoder,
     pub texture_encoder: SyncArgumentEncoder,
     pub storage_image_encoder: SyncArgumentEncoder,
@@ -147,6 +161,25 @@ impl LogicalDevice {
     /// `[[buffer(0)]]` copy: the Private snapshot, never CPU staging.
     pub(crate) fn gpu_argument_buffer(&self) -> &mtl::Buffer {
         &self.argument_device
+    }
+
+    /// Widen the argument-buffer dirty range after encoding a slot at
+    /// `[offset, offset + length)`.
+    pub(crate) fn mark_argument_dirty(&self, offset: u64, length: u64) {
+        let mut dirty = self.argument_dirty.lock_unpoisoned();
+        let end = offset.saturating_add(length);
+        *dirty = Some(match *dirty {
+            Some((start, held_end)) => (start.min(offset), held_end.max(end)),
+            None => (offset, end),
+        });
+    }
+
+    /// Take the dirty range for one staged copy. Encodes after this
+    /// call widen a fresh range for the next copy; if they land
+    /// before this copy's blit executes they may also be copied now,
+    /// which the next copy then repeats harmlessly.
+    pub(crate) fn take_argument_dirty(&self) -> Option<(u64, u64)> {
+        self.argument_dirty.lock_unpoisoned().take()
     }
 
     /// Slot-exhaustion reclaim: snapshot every live context's waiter

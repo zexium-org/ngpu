@@ -36,12 +36,17 @@ impl HeapKind {
 }
 
 /// Blocks are released with the device.
-#[derive(Default)]
 pub(super) struct TextureHeaps {
     heaps: Mutex<SlotHeaps<ID3D12Heap>>,
 }
 
 impl TextureHeaps {
+    pub(super) fn new(retained_budget: u64) -> Self {
+        Self {
+            heaps: Mutex::new(SlotHeaps::new(retained_budget)),
+        }
+    }
+
     /// # Errors
     /// No valid allocation info, or the heap block cannot be created.
     pub(super) fn acquire(

@@ -134,6 +134,7 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                         .get(&device_handle)
                         .context("ClearBuffer: invalid device")?;
                     let zero = logical_device.zero_buffer.clone();
+                    let zero_width = unsafe { zero.GetDesc().Width }.max(1);
                     let buf_resource = buf_state.resource.clone();
                     let mut b_to_copy = [barriers::buffer_barrier_full(
                         &buf_resource,
@@ -148,8 +149,7 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                     }
                     let mut cleared = 0u64;
                     while cleared < clear_size {
-                        let this_chunk =
-                            (clear_size - cleared).min(super::super::buffer::ZERO_BUFFER_SIZE);
+                        let this_chunk = (clear_size - cleared).min(zero_width);
                         unsafe {
                             cl.CopyBufferRegion(
                                 &buf_resource,

@@ -49,7 +49,9 @@ pub(in crate::backend::metal) fn adapter_capabilities(
             | crate::runtime::RuntimeFeatures::FUSE_UPLOAD_WITH_COMPUTE_PARTITIONS
             | crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE,
         buffer_resize_cost: crate::types::BufferResizeCost::Constant,
-        buffer_page_size: 16 * 1024,
+        // Host page size on unified and discrete alike: the page
+        // granularity resize/decommit hints align to.
+        buffer_page_size: host_page_size(),
         compute_partition_split: crate::runtime::ComputePartitionSplit::None,
         ..crate::runtime::RuntimeCapabilities::default()
     };
@@ -61,7 +63,6 @@ pub(in crate::backend::metal) fn adapter_capabilities(
             caps.buffer_resize_cost = crate::types::BufferResizeCost::Copy;
             caps.features
                 .remove(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);
-            caps.buffer_page_size = host_page_size();
         }
         caps.sample_support = crate::types::SampleSupport::probe(|format| {
             use crate::types::{SampleCount, SampleCounts, TextureFormat};

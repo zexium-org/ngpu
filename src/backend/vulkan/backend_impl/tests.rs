@@ -79,7 +79,7 @@ mod validation_fatal_tests {
             backend.state.enable_validation,
             "subprocess should have enabled the debug messenger"
         );
-        let handle = device::create(&mut backend.state, 0)
+        let handle = device::create(&mut backend.state, 0, Default::default())
             .unwrap_or_else(|e| panic!("create logical device: {e:#}"));
         let sys_device = backend
             .state

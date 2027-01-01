@@ -25,6 +25,24 @@ use anyhow::Result;
         reason = "legacy backend entry points are retained for backend implementations; the public API submits through ContextSubmitSession"
     )
 )]
+/// Caller-supplied device capacities from `RuntimeDescriptor`,
+/// resolved against backend limits at device creation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeviceCreateParams {
+    pub bindless_capacity: Option<std::num::NonZeroU32>,
+    pub retained_memory_budget: Option<std::num::NonZeroU64>,
+}
+
+impl DeviceCreateParams {
+    /// Retained-memory budget every staging/heap pool of the device
+    /// trims against; `None` resolves to the single default.
+    pub fn retained_budget(self) -> u64 {
+        self.retained_memory_budget
+            .unwrap_or(crate::runtime::DEFAULT_RETAINED_MEMORY_BUDGET)
+            .get()
+    }
+}
+
 #[expect(private_bounds)]
 pub trait GpuBackendMut:
     Send
@@ -48,7 +66,11 @@ pub trait GpuBackendMut:
         crate::runtime::RuntimeCapabilities::default()
     }
 
-    fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle>;
+    fn create_device(
+        &mut self,
+        adapter_id: u32,
+        params: DeviceCreateParams,
+    ) -> Result<DeviceHandle>;
     fn destroy_device(&mut self, device: DeviceHandle);
     fn is_device_valid(&self, device: DeviceHandle) -> bool;
 
@@ -412,9 +434,18 @@ pub trait GpuBackendMut:
     /// Backends whose descriptors carry no range ignore it.
     fn limit_storage_binding_range(&mut self, _device: DeviceHandle, _bytes: u64) {}
 
-    /// Vulkan pre-allocates a fixed queue pool; DX12/Metal create on demand and report [`u32::MAX`].
+    /// Contexts are not capped by queue count on any backend (Vulkan
+    /// contexts beyond its compute queues share a queue); [`u32::MAX`].
     fn max_submission_contexts(&self, _device: DeviceHandle) -> u32 {
         u32::MAX
+    }
+
+    /// Measured sparse/tile buffer page size for this device, when the
+    /// backend can only know it after device creation (Vulkan sparse
+    /// block size). `None` keeps the adapter-reported
+    /// `RuntimeCapabilities::buffer_page_size`.
+    fn buffer_page_size(&self, _device: DeviceHandle) -> Option<u64> {
+        None
     }
 
     #[doc(hidden)]

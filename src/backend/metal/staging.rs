@@ -15,7 +15,12 @@ use anyhow::Result;
 use mtl::{MTLBuffer as _, MTLDevice as _};
 use std::collections::VecDeque;
 
-pub(super) use super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
+/// Staging write offset alignment. Retained at the historical 256:
+/// Metal exposes no queried blit-copy offset alignment, so it is not
+/// lowered on a guess. Residual: confirm the minimum
+/// `copyFromBuffer` source-offset alignment per GPU family.
+pub(super) const COPY_ALIGN: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(256).expect("non-zero");
 
 pub(super) struct MetalBeltChunk {
     buffer: mtl::Buffer,
@@ -66,9 +71,9 @@ pub(super) struct StagingBelt {
 }
 
 impl StagingBelt {
-    pub const fn new(chunk_size: u64) -> Self {
+    pub const fn new(retained_budget: u64) -> Self {
         Self {
-            core: StagingBeltCore::new(chunk_size),
+            core: StagingBeltCore::new(COPY_ALIGN, retained_budget),
         }
     }
 
@@ -90,6 +95,7 @@ impl StagingBelt {
                 self.core.free.push(chunk, capacity);
             }
         }
+        self.core.enforce_retained(|_ch| {});
     }
 
     /// Write into `session`'s own chunks, never a chunk another parallel
@@ -116,9 +122,9 @@ impl StagingBelt {
     /// Return an aborted (never committed) session's chunks to the pool.
     pub fn release_session(&mut self, session: BeltSession) {
         self.core.release_session(session);
+        self.core.enforce_retained(|_ch| {});
     }
 
-    #[expect(dead_code)]
     pub fn trim(&mut self) {
         self.core.trim_free(|_ch| {});
     }
@@ -173,9 +179,9 @@ pub(super) struct TextureStagingPool {
 }
 
 impl TextureStagingPool {
-    pub const fn new() -> Self {
+    pub const fn new(retained_budget: u64) -> Self {
         Self {
-            free: SizeClassPool::new(),
+            free: SizeClassPool::new(retained_budget),
             in_flight: VecDeque::new(),
         }
     }
@@ -210,6 +216,13 @@ impl TextureStagingPool {
                 self.free.push(entry, capacity);
             }
         }
+        self.trim();
+    }
+
+    /// Drop free entries past the retained budget (`MTLBuffer` is
+    /// ARC-managed; free entries' copies have retired).
+    pub fn trim(&mut self) {
+        drop(self.free.drain_excess(|entry| entry.capacity));
     }
 
     /// Drop all entries; safe anytime (`MTLBuffer` is ARC-managed).

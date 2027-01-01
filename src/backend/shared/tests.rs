@@ -3,7 +3,7 @@ fn slot_allocator_concurrent_alloc_free_yields_unique_live_slots() {
     use super::SlotAllocator;
     const THREADS: usize = 8;
     const ROUNDS: usize = 2_000;
-    let allocator = SlotAllocator::default();
+    let allocator = SlotAllocator::with_capacity(0, 16_384);
     let held: Vec<Vec<u32>> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..THREADS)
             .map(|_| {
@@ -128,8 +128,11 @@ impl BeltChunk for MockChunk {
     }
 }
 
-fn new_core(chunk_size: u64) -> StagingBeltCore<MockChunk> {
-    StagingBeltCore::new(chunk_size)
+fn new_core(copy_align: u64) -> StagingBeltCore<MockChunk> {
+    StagingBeltCore::new(
+        std::num::NonZeroU64::new(copy_align).expect("non-zero"),
+        u64::MAX,
+    )
 }
 
 #[test]
@@ -397,4 +400,75 @@ fn deferred_queues_track_pending_bytes_and_oldest_epoch() {
     let ready = queue.drain_ready(&HashMap::from([(1, 5)]));
     assert_eq!(ready.len(), 1);
     assert_eq!(queue.pending_bytes(), 0);
+}
+
+#[test]
+fn staging_belt_first_chunk_exact_then_doubles_and_trim_decays() {
+    let mut core = StagingBeltCore::<MockChunk>::new(
+        std::num::NonZeroU64::new(16).expect("non-zero"),
+        1 << 20,
+    );
+    let mut sizes = Vec::new();
+    // Each write fills its chunk exactly, so every write allocates:
+    // 16 (exact), then doubling 32, 64, 128.
+    for len in [16_usize, 17, 33, 65] {
+        let data = vec![7_u8; len];
+        core.write(&data, |sz| {
+            sizes.push(sz);
+            Ok(MockChunk::new(sz))
+        })
+        .unwrap();
+        core.finish(len as u64);
+    }
+    assert_eq!(sizes, vec![16, 32, 64, 128]);
+    // Reclaim all into the free pool, then trim: growth target
+    // 256 -> 128, so no chunk is oversized yet; second trim decays
+    // to 64 and destroys the 128 chunk.
+    while let Some((_, chunks)) = core.in_flight.pop_front() {
+        for mut ch in chunks {
+            ch.reset();
+            let capacity = ch.capacity();
+            core.free.push(ch, capacity);
+        }
+    }
+    let mut destroyed = Vec::new();
+    core.trim_free(|ch| destroyed.push(ch.capacity()));
+    assert!(destroyed.is_empty());
+    core.trim_free(|ch| destroyed.push(ch.capacity()));
+    assert_eq!(destroyed, vec![128]);
+}
+
+#[test]
+fn staging_belt_grown_alloc_failure_retries_exact() {
+    let mut core = StagingBeltCore::<MockChunk>::new(
+        std::num::NonZeroU64::new(16).expect("non-zero"),
+        1 << 20,
+    );
+    core.write(&[1_u8; 16], |sz| Ok(MockChunk::new(sz)))
+        .unwrap();
+    core.finish(1);
+    // Next grown size would be 32; refuse anything above exact 16.
+    let mut attempts = Vec::new();
+    core.write(&[2_u8; 16], |sz| {
+        attempts.push(sz);
+        anyhow::ensure!(sz <= 16, "out of memory");
+        Ok(MockChunk::new(sz))
+    })
+    .unwrap();
+    assert_eq!(attempts, vec![32, 16]);
+}
+
+#[test]
+fn staging_belt_enforce_retained_uses_budget() {
+    let mut core =
+        StagingBeltCore::<MockChunk>::new(std::num::NonZeroU64::new(16).expect("non-zero"), 48);
+    for capacity in [16_u64, 32, 64] {
+        let chunk = MockChunk::new(capacity);
+        core.free.push(chunk, capacity);
+    }
+    let mut destroyed = Vec::new();
+    core.enforce_retained(|ch| destroyed.push(ch.capacity()));
+    destroyed.sort_unstable();
+    assert_eq!(destroyed, vec![16, 32]);
+    assert_eq!(core.free.len(), 1);
 }

@@ -29,7 +29,7 @@ fn test_metal_adapters() {
 #[test]
 fn test_metal_device_creation() {
     let mut backend = MetalBackend::new().unwrap();
-    let device = backend.create_device(0);
+    let device = backend.create_device(0, Default::default());
     assert!(
         device.is_ok(),
         "Failed to create Metal device: {:?}",
@@ -63,7 +63,9 @@ fn heap_storage_follows_apple_family() {
     use crate::types::{BufferFlags, TextureFlags, TextureFormat, TextureKind};
 
     let mut backend = MetalBackend::new().unwrap();
-    let handle = backend.create_device(0).expect("create Metal device");
+    let handle = backend
+        .create_device(0, Default::default())
+        .expect("create Metal device");
     let (unified, apple, mac2, plan, buffer_heap, texture_heap) = {
         let state = backend.shared.read();
         let ld = state.devices.logical.get(&handle).expect("logical device");
@@ -164,7 +166,7 @@ fn creating_device_does_not_abort_when_below_floor() {
     if !backend.enumerate_adapters().is_empty() {
         return;
     }
-    let err = backend.create_device(0);
+    let err = backend.create_device(0, Default::default());
     assert!(
         err.is_err(),
         "a GPU below the Metal floor must return Err, not abort: {err:?}"
@@ -175,7 +177,7 @@ fn creating_device_does_not_abort_when_below_floor() {
 #[test]
 fn test_sampler_encoder_stride() {
     use super::super::device::create_argument_encoders;
-    use super::super::types::ARGUMENT_BUFFER_SIZE;
+    use super::super::types::argument_buffer_size;
 
     let device = mtl::MTLCreateSystemDefaultDevice().expect("No Metal device available");
     let (buf_enc, tex_enc, si_enc, smp_enc, accel_enc) =
@@ -211,10 +213,11 @@ fn test_sampler_encoder_stride() {
         );
     }
 
+    let size = argument_buffer_size(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     assert_eq!(
-        ARGUMENT_BUFFER_SIZE % mtl::u64_from_ns(smp_enc.encodedLength()),
+        size % mtl::u64_from_ns(smp_enc.encodedLength()),
         0,
-        "ARGUMENT_BUFFER_SIZE={ARGUMENT_BUFFER_SIZE} is not a multiple of \
+        "argument buffer size={size} is not a multiple of \
              sampler stride={}",
         mtl::u64_from_ns(smp_enc.encodedLength())
     );
@@ -223,7 +226,7 @@ fn test_sampler_encoder_stride() {
 #[test]
 fn test_frame_table_reserves_storage_slots_zero_and_one() {
     let mut backend = MetalBackend::new().unwrap();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let buffer = backend
         .create_buffer(
             device,
@@ -245,7 +248,7 @@ fn test_frame_table_reserves_storage_slots_zero_and_one() {
 #[test]
 fn test_metal_buffer_operations() {
     let mut backend = MetalBackend::new().unwrap();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
 
     let buffer = backend
         .create_buffer(

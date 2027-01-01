@@ -9,6 +9,7 @@ use std::ffi::CStr;
 pub(in crate::backend::vulkan) fn create(
     state: &mut VulkanState,
     adapter_id: u32,
+    params: crate::backend::DeviceCreateParams,
 ) -> Result<DeviceHandle> {
     let physical_device = state
         .physical_devices
@@ -427,8 +428,10 @@ pub(in crate::backend::vulkan) fn create(
             rt_mesh: physical_device.rt_mesh,
             external_texture: physical_device.external_texture,
             limits: physical_device.limits,
+            bindless_capacity: params.bindless_capacity,
             vk_timestamp_compute_and_graphics: physical_device.vk_timestamp_compute_and_graphics,
             vk_timestamp_period_ns: physical_device.vk_timestamp_period_ns,
+            retained_budget: params.retained_budget(),
         },
     )
 }

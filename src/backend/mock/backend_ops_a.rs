@@ -48,7 +48,11 @@ impl MockBackend {
         }
     }
 
-    pub(super) fn create_device_impl(&self, adapter_id: u32) -> Result<DeviceHandle> {
+    pub(super) fn create_device_impl(
+        &self,
+        adapter_id: u32,
+        bindless_capacity: Option<std::num::NonZeroU32>,
+    ) -> Result<DeviceHandle> {
         if adapter_id as usize >= self.tables_mut().adapters.len() {
             anyhow::bail!("Invalid adapter id: {adapter_id}");
         }
@@ -60,6 +64,8 @@ impl MockBackend {
             handle,
             MockDevice {
                 adapter_id,
+                bindless_capacity: bindless_capacity
+                    .map_or(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(), |n| n.get()),
                 timeline_next: Arc::new(std::sync::atomic::AtomicU64::new(1)),
                 submission_worker: Arc::new(
                     crate::backend::submission_worker::SubmissionWorker::new()?,
@@ -119,6 +125,55 @@ impl MockBackend {
         for resource in forgotten {
             self.shared.forget_resource(resource);
         }
+    }
+
+    pub(super) fn max_bindless_slots_impl(&self, device: DeviceHandle) -> u32 {
+        self.tables_mut()
+            .devices
+            .get(&device)
+            .map_or(0, |dev| dev.bindless_capacity)
+    }
+
+    /// Capacity minus live resources of `category` on `device`
+    /// (mock indices share one namespace, but the per-category cap
+    /// and count are what the runtime reports).
+    pub(super) fn available_bindless_slots_impl(
+        &self,
+        device: DeviceHandle,
+        category: crate::types::ResourceCategory,
+    ) -> u32 {
+        use crate::types::ResourceCategory;
+        let tables = self.tables_mut();
+        let Some(capacity) = tables.devices.get(&device).map(|dev| dev.bindless_capacity) else {
+            return 0;
+        };
+        let live = match category {
+            // Mock buffers carry no scattered/broadcast split; count
+            // every slotted buffer against both buffer categories.
+            ResourceCategory::Scattered | ResourceCategory::Broadcast => tables
+                .buffers
+                .values()
+                .filter(|b| b.device_handle == device && b.bindless_index != 0)
+                .count(),
+            ResourceCategory::Texture => tables
+                .textures
+                .values()
+                .filter(|t| t.device_handle == device && t.sampled_bindless_index.is_some())
+                .count(),
+            ResourceCategory::StorageImage => tables
+                .textures
+                .values()
+                .filter(|t| t.device_handle == device)
+                .map(|t| t.storage_indices.len())
+                .sum(),
+            ResourceCategory::Sampler => tables
+                .samplers
+                .values()
+                .filter(|s| s.device_handle == device)
+                .count(),
+            ResourceCategory::Accel => tables.accels.len(),
+        };
+        capacity.saturating_sub(u32::try_from(live).unwrap_or(u32::MAX))
     }
 
     pub(super) fn is_device_valid_impl(&self, device: DeviceHandle) -> bool {

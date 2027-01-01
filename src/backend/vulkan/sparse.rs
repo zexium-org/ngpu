@@ -18,8 +18,12 @@ pub fn query_sparse_buffer_block_size(device: &sys::Device) -> Result<sys::VkDev
             .context("sparse probe create_buffer")?;
         let req = device.get_buffer_memory_requirements(probe);
         device.destroy_buffer(probe);
-        let align = req.alignment.max(64 * 1024);
-        Ok(align)
+        // The measured sparse block size; no floor is assumed here.
+        anyhow::ensure!(
+            req.alignment > 0,
+            "sparse buffer memory requirements report alignment 0"
+        );
+        Ok(req.alignment)
     }
 }
 

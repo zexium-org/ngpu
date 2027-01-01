@@ -42,19 +42,58 @@ pub(in crate::backend::metal) use heap::new_tracked_heap;
 pub use heap::{HeapAllocator, TextureHeapAllocator};
 pub use registry::ResourceRegistry;
 pub use states::{
-    AccelState, BufferState, ComputePipelineState, MAX_FRAMES_IN_FLIGHT, MetalAdapterInfo,
-    PipelineState, RenderTargetState, SamplerState_, ShaderState, SharedLogicalDevice,
+    AccelState, BufferState, ComputePipelineState, MetalAdapterInfo, PipelineState,
+    RenderTargetState, SamplerState_, ShaderState, SharedLogicalDevice,
     SharedMetalSubmissionContext, SurfaceState, TextureState,
 };
 pub(in crate::backend::metal) use tables::{
     ContextState, DeviceState, MetalShared, MetalState, ResourceTables,
 };
 
-/// Per-category cap; must match `NGPU_MAX_RESOURCES` in `bindless_resources.slang`.
-pub const MAX_RESOURCES_PER_CATEGORY: u32 = 16_384;
+/// Bindless categories in the argument buffer (storage, uniform,
+/// sampled, storage-image, sampler, accel), matching
+/// `NgpuBindlessResources` in `bindless_resources.slang`.
+pub const BINDLESS_CATEGORY_COUNT: u64 = 6;
 
-pub const ARGUMENT_BUFFER_SIZE: u64 =
-    6 * MAX_RESOURCES_PER_CATEGORY as u64 * std::mem::size_of::<u64>() as u64;
+/// Max 2D texture extent. Apple Metal Feature Set Tables:
+/// 16384 for Apple3-Apple9, Mac2, and Metal 3/4 families (Apple10
+/// allows 32768, Apple2 only 8192; neither is queried here, so this
+/// is the supported-family floor, not a per-device limit).
+pub const MAX_TEXTURE_DIMENSION_2D: u32 = 16384;
+
+/// Max vertex descriptor layout stride. Apple Metal Feature Set
+/// Tables implementation limit for vertex buffer stride.
+pub const MAX_VERTEX_STRIDE: u32 = 2048;
+
+/// Argument-buffer bytes for `capacity` slots per category at the
+/// 8-byte slot stride `require_encoder_stride` enforces.
+pub const fn argument_buffer_size(capacity: u32) -> u64 {
+    BINDLESS_CATEGORY_COUNT * capacity as u64 * std::mem::size_of::<u64>() as u64
+}
+
+/// Resolve the effective per-category capacity: the requested
+/// `bindless_capacity` or `DEFAULT_BINDLESS_CAPACITY`, rejecting a
+/// capacity at or below the frame-table reservation (no slot left
+/// for program resources) and one whose six category bases overflow
+/// the `u32` global slot index. The capacity is injected into shader
+/// compilation as `NGPU_MAX_RESOURCES`, so the shader-side arrays
+/// always match the argument buffer.
+pub fn resolve_bindless_capacity(requested: Option<std::num::NonZeroU32>) -> anyhow::Result<u32> {
+    let capacity = requested.map_or(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(), |n| n.get());
+    anyhow::ensure!(
+        capacity > crate::frame_table::FRAME_TABLE_USER_SLOT_BASE,
+        "bindless capacity {capacity} leaves no slot for program resources: \
+         the frame table reserves storage slots \
+         0..{}",
+        crate::frame_table::FRAME_TABLE_USER_SLOT_BASE
+    );
+    anyhow::ensure!(
+        u64::from(capacity) * BINDLESS_CATEGORY_COUNT <= u64::from(u32::MAX),
+        "bindless capacity {capacity} overflows the u32 global slot index \
+         across {BINDLESS_CATEGORY_COUNT} categories"
+    );
+    Ok(capacity)
+}
 
 /// Slang: entry-point params at `[[buffer(1)]]`, `gNgpu` block at `[[buffer(0)]]`.
 pub const RESOURCE_SLOT_BUFFER: u64 = 1;

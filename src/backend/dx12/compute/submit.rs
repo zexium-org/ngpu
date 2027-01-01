@@ -235,7 +235,8 @@ pub(in crate::backend::dx12) fn stage_uploads<'a>(
 ) -> Result<UploadPrepass> {
     let mut pool = std::mem::replace(
         &mut scope.sc.lock_unpoisoned().texture_staging_pool,
-        super::super::staging::TextureStagingPool::new(),
+        // Empty placeholder while the real pool is checked out.
+        super::super::staging::TextureStagingPool::new(0),
     );
     let _tz = tracy_zone!("dx12.submit.upload_prepass");
     let mut prepass = UploadPrepass::default();

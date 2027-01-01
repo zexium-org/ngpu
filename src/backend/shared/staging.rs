@@ -1,8 +1,13 @@
 use anyhow::Result;
 use std::collections::VecDeque;
 
-pub const STAGING_COPY_ALIGN: u64 = 256;
-pub const DEFAULT_STAGING_CHUNK_SIZE: u64 = 256 * 1024;
+/// Retained-memory budget shared by every staging/heap pool of one
+/// device, resolved from `RuntimeDescriptor::retained_memory_budget`
+/// (see `DeviceCreateParams::retained_budget`). Each pool trims
+/// against the full budget independently; a single device-wide
+/// accounting across pools is not implemented, so the device total
+/// can exceed the budget by the number of pools.
+pub type RetainedBudget = u64;
 
 pub trait BeltChunk: Sized {
     fn capacity(&self) -> u64;
@@ -29,6 +34,7 @@ pub trait BeltChunk: Sized {
 pub struct SizeClassPool<T> {
     buckets: Vec<Vec<T>>,
     retained_bytes: u64,
+    retained_budget: RetainedBudget,
     len: usize,
 }
 
@@ -40,17 +46,12 @@ const fn size_class(capacity: u64) -> usize {
     }
 }
 
-impl<T> Default for SizeClassPool<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<T> SizeClassPool<T> {
-    pub const fn new() -> Self {
+    pub const fn new(retained_budget: RetainedBudget) -> Self {
         Self {
             buckets: Vec::new(),
             retained_bytes: 0,
+            retained_budget,
             len: 0,
         }
     }
@@ -96,12 +97,12 @@ impl<T> SizeClassPool<T> {
         self.pop_from(larger, capacity_of)
     }
 
-    /// Evict smallest-class entries until retained bytes fit `cap`;
-    /// one entry is always kept, so a single oversized entry pools.
-    #[cfg(feature = "vulkan")]
-    pub fn drain_excess(&mut self, cap: u64, capacity_of: impl Fn(&T) -> u64) -> Vec<T> {
+    /// Evict smallest-class entries until retained bytes fit the
+    /// pool budget; one entry is always kept, so a single oversized
+    /// entry still pools.
+    pub fn drain_excess(&mut self, capacity_of: impl Fn(&T) -> u64) -> Vec<T> {
         let mut excess = Vec::new();
-        while self.retained_bytes > cap && self.len > 1 {
+        while self.retained_bytes > self.retained_budget && self.len > 1 {
             let Some(class) = (0..self.buckets.len())
                 .find(|&candidate| self.buckets.get(candidate).is_some_and(|b| !b.is_empty()))
             else {
@@ -162,7 +163,16 @@ pub struct StagingBeltCore<C> {
     /// submission-ordered, so a not-ready head bounds the delay of
     /// later batches to its own completion.
     pub in_flight: VecDeque<(u64, Vec<C>)>,
-    pub chunk_size: u64,
+    /// Offset alignment for successive writes in one chunk, derived
+    /// per backend (queried Vulkan limit; backend constants where no
+    /// query exists).
+    copy_align: std::num::NonZeroU64,
+    /// Size of the next fresh chunk: 0 before the first allocation
+    /// (first chunk is exactly the aligned request), doubling after
+    /// each fresh allocation up to the retained budget, halved by
+    /// [`Self::trim_free`].
+    next_chunk_size: u64,
+    retained_budget: RetainedBudget,
 }
 
 /// Chunks owned by one in-progress submission. Parallel submissions each
@@ -205,12 +215,14 @@ impl<C> Default for StagingBeltSession<C> {
 }
 
 impl<C: BeltChunk> StagingBeltCore<C> {
-    pub const fn new(chunk_size: u64) -> Self {
+    pub const fn new(copy_align: std::num::NonZeroU64, retained_budget: RetainedBudget) -> Self {
         Self {
-            free: SizeClassPool::new(),
+            free: SizeClassPool::new(retained_budget),
             active: Vec::new(),
             in_flight: VecDeque::new(),
-            chunk_size,
+            copy_align,
+            next_chunk_size: 0,
+            retained_budget,
         }
     }
 
@@ -223,7 +235,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     pub fn write(
         &mut self,
         data: &[u8],
-        alloc: impl FnOnce(u64) -> Result<C>,
+        alloc: impl FnMut(u64) -> Result<C>,
     ) -> Result<(usize, u64)> {
         let mut active = std::mem::take(&mut self.active);
         let result = self.write_into(&mut active, data, alloc);
@@ -247,7 +259,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         &mut self,
         session: &mut StagingBeltSession<C>,
         data: &[u8],
-        alloc: impl FnOnce(u64) -> Result<C>,
+        alloc: impl FnMut(u64) -> Result<C>,
     ) -> Result<(usize, u64)> {
         self.write_into(&mut session.active, data, alloc)
     }
@@ -256,7 +268,7 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         &mut self,
         active: &mut Vec<C>,
         data: &[u8],
-        alloc: impl FnOnce(u64) -> Result<C>,
+        mut alloc: impl FnMut(u64) -> Result<C>,
     ) -> Result<(usize, u64)> {
         if data.is_empty() {
             anyhow::bail!("StagingBeltCore::write: empty data");
@@ -264,8 +276,11 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         let len = data.len() as u64;
 
         if let Some(ch) = active.last_mut() {
-            let start = align_up(ch.offset(), STAGING_COPY_ALIGN);
-            if start + len <= ch.capacity() {
+            let start = align_up(ch.offset(), self.copy_align.get());
+            if start
+                .checked_add(len)
+                .is_some_and(|end| end <= ch.capacity())
+            {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data.as_ptr(),
@@ -278,13 +293,24 @@ impl<C: BeltChunk> StagingBeltCore<C> {
             }
         }
 
-        let alloc_size = self.chunk_size.max(align_up(len, STAGING_COPY_ALIGN));
+        let needed = align_up(len, self.copy_align.get());
+        let alloc_size = self.next_chunk_size.max(needed);
 
         let mut chunk = if let Some(mut c) = self.free.pop_fit(len, BeltChunk::capacity) {
             c.reset();
             c
         } else {
-            alloc(alloc_size)?
+            // A grown chunk is a preference, not a requirement: on
+            // allocation failure retry at the exact needed size.
+            let chunk = match alloc(alloc_size) {
+                Ok(chunk) => chunk,
+                Err(error) if alloc_size > needed => alloc(needed).map_err(|_| error)?,
+                Err(error) => return Err(error),
+            };
+            self.next_chunk_size = alloc_size
+                .saturating_mul(2)
+                .min(self.retained_budget.max(needed));
+            chunk
         };
 
         debug_assert_eq!(chunk.offset(), 0);
@@ -352,10 +378,24 @@ impl<C: BeltChunk> StagingBeltCore<C> {
         }
     }
 
-    /// Safe anytime: free chunks arrive only after their fence/timeline signaled.
-    pub fn trim_free(&mut self, destroy: impl FnMut(C)) {
+    /// Destroy free chunks past the retained budget. Safe anytime:
+    /// free chunks arrive only after their fence/timeline signaled.
+    /// Every backend calls this on reclaim and on session release.
+    pub fn enforce_retained(&mut self, mut destroy: impl FnMut(C)) {
+        for chunk in self.free.drain_excess(BeltChunk::capacity) {
+            destroy(chunk);
+        }
+    }
+
+    /// Explicit trim (same on every backend): halve the chunk-growth
+    /// target, destroy free chunks larger than the decayed target,
+    /// then enforce the retained budget. Repeated trims decay the
+    /// target to zero, after which the next chunk is exact-size again.
+    pub fn trim_free(&mut self, mut destroy: impl FnMut(C)) {
+        self.next_chunk_size /= 2;
         self.free
-            .trim_over(self.chunk_size, BeltChunk::capacity, destroy);
+            .trim_over(self.next_chunk_size, BeltChunk::capacity, &mut destroy);
+        self.enforce_retained(destroy);
     }
 
     pub fn destroy_all(&mut self, mut destroy: impl FnMut(C)) {
@@ -375,5 +415,5 @@ impl<C: BeltChunk> StagingBeltCore<C> {
 
 #[inline]
 pub const fn align_up(x: u64, a: u64) -> u64 {
-    x.div_ceil(a) * a
+    x.div_ceil(a).saturating_mul(a)
 }

@@ -60,7 +60,11 @@ fn device_with_enhanced_barriers(device: &ID3D12Device) -> Result<ID3D12Device10
 pub(in crate::backend::dx12) fn create(
     state: &mut Dx12State,
     adapter_id: u32,
+    params: crate::backend::DeviceCreateParams,
 ) -> Result<DeviceHandle> {
+    let bindless_capacity =
+        super::super::types::resolve_bindless_capacity(params.bindless_capacity)?;
+    let retained_budget = params.retained_budget();
     let adapter = state
         .adapters
         .iter()
@@ -155,7 +159,7 @@ pub(in crate::backend::dx12) fn create(
 
     let cbv_srv_uav_heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        NumDescriptors: super::super::types::MAX_BINDLESS_CBV_SRV_UAV,
+        NumDescriptors: bindless_capacity,
         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         NodeMask: 0,
     };
@@ -306,7 +310,7 @@ pub(in crate::backend::dx12) fn create(
     let zero_buffer_desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Alignment: 0,
-        Width: super::super::buffer::ZERO_BUFFER_SIZE,
+        Width: super::super::buffer::zero_buffer_size(retained_budget),
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
@@ -363,7 +367,9 @@ pub(in crate::backend::dx12) fn create(
 
     let device_last_submitted_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
-    let resource_registry = std::sync::Arc::new(super::super::types::ResourceRegistry::new());
+    let resource_registry = std::sync::Arc::new(super::super::types::ResourceRegistry::new(
+        bindless_capacity,
+    ));
     state.devices.logical.insert(
         handle,
         std::sync::Arc::new(LogicalDevice {
@@ -389,7 +395,8 @@ pub(in crate::backend::dx12) fn create(
             } else {
                 None
             }),
-            texture_heaps: super::super::texture_heap::TextureHeaps::default(),
+            texture_heaps: super::super::texture_heap::TextureHeaps::new(retained_budget),
+            retained_budget,
             bindless_root_signature,
             compute_dispatch_indirect_signature,
             compute_batch_dispatch_signature,

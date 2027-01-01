@@ -59,6 +59,9 @@ pub(super) fn plan(params: QueuePlanParams<'_>) -> Result<QueuePlan> {
         (has_compute && !has_graphics).then_some(sat_u32(idx))
     });
 
+    // Every queue the family reports is requested; there is no
+    // artificial pool cap. Contexts beyond the queue count share a
+    // queue (and its submit lock) instead of failing creation.
     let (
         compute_queue_family,
         compute_pool_size,
@@ -66,24 +69,31 @@ pub(super) fn plan(params: QueuePlanParams<'_>) -> Result<QueuePlan> {
         compute_queue_topology,
     ) = if let Some(cf) = dedicated_compute_family {
         let family_count = queue_families.at(cf as usize)?.queueCount;
-        let n = family_count.clamp(1, types::MAX_CONTEXT_COMPUTE_QUEUES);
-        (cf, n, 1u32, types::ComputeQueueTopology::Dedicated)
+        anyhow::ensure!(
+            family_count > 0,
+            "dedicated compute queue family {cf} reports queueCount 0"
+        );
+        (
+            cf,
+            family_count,
+            1u32,
+            types::ComputeQueueTopology::Dedicated,
+        )
     } else {
         let available = queue_families.at(queue_family_index as usize)?.queueCount;
         let spare = available.saturating_sub(1);
         if spare == 0 {
             (
                 queue_family_index,
-                types::MAX_CONTEXT_COMPUTE_QUEUES,
+                1u32,
                 1u32,
                 types::ComputeQueueTopology::SharedWithGraphics,
             )
         } else {
-            let n = spare.min(types::MAX_CONTEXT_COMPUTE_QUEUES);
             (
                 queue_family_index,
-                n,
-                1 + n,
+                spare,
+                1 + spare,
                 types::ComputeQueueTopology::Dedicated,
             )
         }

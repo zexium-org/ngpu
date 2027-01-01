@@ -42,7 +42,11 @@ pub enum StoreOp {
     Discard,
 }
 
-/// Max color attachments per target/pipeline.
+/// Max color attachments per target/pipeline. Portable contract,
+/// not a queried limit: D3D12 `D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT`
+/// is 8, Metal render passes expose 8 color attachment slots, and
+/// the Vulkan required limit for `maxColorAttachments` is 8 (the
+/// Vulkan backend additionally checks the queried device limit).
 pub const MAX_COLOR_TARGETS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,7 +263,10 @@ impl TextureFormat {
     }
 }
 
-/// Row alignment of depth copied into a buffer (the D3D12 requirement).
+/// Row alignment of depth copied into a buffer. Portable contract
+/// from D3D12 `D3D12_TEXTURE_DATA_PITCH_ALIGNMENT` (256), the
+/// strictest backend requirement; other backends accept the padded
+/// pitch.
 pub const DEPTH_ROW_ALIGNMENT: u32 = 256;
 
 /// Bytes per row of a `Depth32Float` target copied into a buffer.

@@ -4,9 +4,7 @@
 //! scratch images are `CONCURRENT`, so barriers suffice (no ownership transfer).
 //! The graphics path still renders directly to the swapchain image.
 
-use super::super::types::{
-    self, FrameSync, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState,
-};
+use super::super::types::{self, FrameSync, SharedTextureTable, SurfaceState};
 use super::super::{DeviceHandle, SurfaceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
 use crate::types::SurfaceConfig;
@@ -207,6 +205,7 @@ pub(in crate::backend::vulkan) fn create(
     config: &SurfaceConfig,
 ) -> Result<SurfaceHandle> {
     let depth_format = config.depth_format;
+    let frames_in_flight = config.resolved_frames_in_flight();
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
@@ -228,6 +227,7 @@ pub(in crate::backend::vulkan) fn create(
         resolved.composite_alpha,
         resolved.usage,
         sys::Swapchain::NULL,
+        frames_in_flight,
     );
 
     // A zero extent (minimized / not yet sized) publishes the surface
@@ -242,7 +242,7 @@ pub(in crate::backend::vulkan) fn create(
         create_initial_swapchain(&mut partial, logical_device, &swapchain_info, format.format)?
     };
 
-    partial.frame_sync = create_frame_sync(logical_device)?;
+    partial.frame_sync = create_frame_sync(logical_device, frames_in_flight)?;
     if !occluded {
         partial.depth = depth_format
             .map(|df| create_depth_attachment(instance, logical_device, df, extent))
@@ -263,6 +263,17 @@ pub(in crate::backend::vulkan) fn create(
             resolved.usage,
         )?;
     }
+
+    let scratch_texture_slots = {
+        let count = usize::try_from(frames_in_flight.get())
+            .context("frames_in_flight does not fit usize")?;
+        let mut slots = Vec::new();
+        slots
+            .try_reserve_exact(count)
+            .context("frames_in_flight too large for the scratch ring")?;
+        slots.resize_with(count, || None);
+        slots
+    };
 
     // Nothing fallible remains; move ownership into the published state.
     let handle = *next_surface_handle;
@@ -294,6 +305,7 @@ pub(in crate::backend::vulkan) fn create(
         suboptimal: false,
         needs_recreate: occluded,
         present_mode: resolved.present_mode,
+        frames_in_flight,
         current_frame: 0,
         current_image_index: None,
         acquired_frame_slot: None,
@@ -303,7 +315,7 @@ pub(in crate::backend::vulkan) fn create(
         depth_image: depth.map(|d| d.image),
         depth_memory: depth.map(|d| d.memory),
         depth_view: depth.map(|d| d.view),
-        scratch_texture_slots: (0..MAX_FRAMES_IN_FLIGHT).map(|_| None).collect(),
+        scratch_texture_slots,
         current_texture_handle: None,
         frame_pending_gpu_commands: Vec::new(),
         pending_acquire_count: 0,

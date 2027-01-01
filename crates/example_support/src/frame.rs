@@ -96,7 +96,14 @@ impl<'w> Output<'w> {
             flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
             mip_levels: 1,
         })?;
-        let ring = ReadbackRing::new(device, queue, width, height, format)?;
+        let ring = ReadbackRing::new(
+            device,
+            queue,
+            width,
+            height,
+            format,
+            std::num::NonZeroUsize::new(3).expect("non-zero"),
+        )?;
         let pixels = vec![0; ring.byte_len()?];
         let target = Self::target_for(device, format, (width, height), None)?;
         Ok(Self {

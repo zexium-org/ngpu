@@ -1,9 +1,6 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// Equals every backend's per-category bindless heap limit.
-const SLOT_CAPACITY: usize = 16_384;
-
 /// Lock-free slot allocator (Treiber stack with ABA tag); recycles freed slots LIFO.
 ///
 /// `head` packs `(tag << 32) | (slot + 1)`, low word 0 = empty; each successful CAS bumps
@@ -34,12 +31,6 @@ impl std::fmt::Debug for SlotAllocator {
     }
 }
 
-impl Default for SlotAllocator {
-    fn default() -> Self {
-        Self::new(0)
-    }
-}
-
 fn pack_head(tag: u32, link: u32) -> u64 {
     (u64::from(tag) << 32) | u64::from(link)
 }
@@ -51,11 +42,6 @@ fn unpack_head(head: u64) -> (u32, u32) {
 }
 
 impl SlotAllocator {
-    /// First fresh slot is `start` (non-zero on Metal, where categories offset in one flat argument buffer).
-    pub fn new(start: u32) -> Self {
-        Self::with_capacity(start, u32::try_from(SLOT_CAPACITY).unwrap_or(u32::MAX))
-    }
-
     /// Slots are drawn from `start..capacity` (`capacity` is the heap size,
     /// e.g. the DX12 sampler heap's 2048, not a count above `start`).
     pub fn with_capacity(start: u32, capacity: u32) -> Self {
@@ -71,6 +57,11 @@ impl SlotAllocator {
             links: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
             reclaim: OnceLock::new(),
         }
+    }
+
+    /// Heap size this allocator draws from; slots are `start..capacity`.
+    pub const fn capacity(&self) -> u32 {
+        self.capacity
     }
 
     /// Install the exhaustion reclaim hook; later calls are ignored.

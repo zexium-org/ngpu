@@ -61,6 +61,7 @@ unsafe fn configure_layer(
     logical_device: &super::super::types::LogicalDevice,
     alpha_mode: crate::types::SurfaceAlphaMode,
     preference: SurfaceFormatPreference,
+    maximum_drawable_count: usize,
 ) {
     let (_, pixel_format) = surface_format(preference);
     let opaque = if alpha_mode == crate::types::SurfaceAlphaMode::PreMultiplied {
@@ -73,6 +74,16 @@ unsafe fn configure_layer(
         let () = msg_send![layer, setPixelFormat: pixel_format];
         let () = msg_send![layer, setFramebufferOnly: NO];
         let () = msg_send![layer, setOpaque: opaque];
+        // `maximumDrawableCount` accepts only 2..=3 (the caller maps
+        // a one-frame ring to the two-drawable minimum pool and
+        // rejects deeper rings); the selector is absent on older
+        // systems, where the default pool stands and the slot ring
+        // alone enforces the depth.
+        let responds: objc2::runtime::Bool =
+            msg_send![layer, respondsToSelector: sel!(setMaximumDrawableCount:)];
+        if responds == YES {
+            let () = msg_send![layer, setMaximumDrawableCount: maximum_drawable_count];
+        }
         if preference == SurfaceFormatPreference::Hdr {
             // Extended-range presentation where the OS supports it; the
             // selector is absent on older systems, hence the guard.
@@ -112,12 +123,19 @@ pub(super) unsafe fn install_layer(
     logical_device: &super::super::types::LogicalDevice,
     alpha_mode: crate::types::SurfaceAlphaMode,
     preference: SurfaceFormatPreference,
+    maximum_drawable_count: usize,
 ) -> InstalledLayer {
     unsafe {
         let layer: id = msg_send![class!(CAMetalLayer), layer];
         #[cfg(target_os = "macos")]
         {
-            configure_layer(layer, logical_device, alpha_mode, preference);
+            configure_layer(
+                layer,
+                logical_device,
+                alpha_mode,
+                preference,
+                maximum_drawable_count,
+            );
             // Retina: without contentsScale the drawable is composited at
             // 1x even when drawableSize is in pixels.
             let () = msg_send![layer, setContentsScale: backing_scale(view)];
@@ -143,7 +161,13 @@ pub(super) unsafe fn install_layer(
             } else {
                 existing
             };
-            configure_layer(layer, logical_device, alpha_mode, preference);
+            configure_layer(
+                layer,
+                logical_device,
+                alpha_mode,
+                preference,
+                maximum_drawable_count,
+            );
             let () = msg_send![layer, setContentsScale: scale];
             let () = msg_send![layer, retain];
             InstalledLayer {

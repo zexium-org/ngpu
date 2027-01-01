@@ -1,6 +1,6 @@
 use super::super::{DeviceHandle, SamplerHandle};
 use super::mtl;
-use super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry};
+use super::types::MetalState;
 use super::utils::{address_mode_to_mtl, compare_to_mtl, filter_to_mtl, mipmap_mode_to_mtl};
 use crate::checked::sat_u64_from_f64;
 use crate::sync::MutexExt;
@@ -33,6 +33,9 @@ pub(super) fn create(
     descriptor.setSAddressMode(address_mode_to_mtl(desc.address_mode_u));
     descriptor.setTAddressMode(address_mode_to_mtl(desc.address_mode_v));
     descriptor.setRAddressMode(address_mode_to_mtl(desc.address_mode_w));
+    // 16 is the Metal specification maximum for
+    // `MTLSamplerDescriptor.maxAnisotropy` ("Sampler state" in the
+    // Metal Feature Set Tables: maximum anisotropy 16).
     descriptor.setMaxAnisotropy(mtl::ns_uint(sat_u64_from_f64(f64::from(
         desc.max_anisotropy.clamp(1.0, 16.0),
     ))));
@@ -57,7 +60,7 @@ pub(super) fn create(
         anyhow::bail!("newSamplerStateWithDescriptor returned nil");
     };
 
-    let encoding_index = ResourceRegistry::sampler_global_index(index);
+    let encoding_index = logical_device.resource_registry.sampler_global_index(index);
     tracing::debug!(
         "Registered sampler {} at bindless local={} global={}",
         handle,
@@ -67,12 +70,13 @@ pub(super) fn create(
 
     let encoded_length = mtl::u64_from_ns(logical_device.sampler_encoder.encoded_length());
     let offset = u64::from(encoding_index) * encoded_length;
-    if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
+    if offset + encoded_length <= logical_device.argument_buffer_size {
         logical_device.sampler_encoder.encode_sampler(
             logical_device.argument_buffer.as_ref(),
             offset,
             sampler.as_ref(),
         );
+        logical_device.mark_argument_dirty(offset, encoded_length);
         tracing::trace!(
             "Encoded sampler {} at arg buffer offset {} (stride={})",
             handle,
@@ -88,7 +92,8 @@ pub(super) fn create(
         }
         anyhow::bail!(
             "sampler argument buffer overflow: offset {offset} + encoded_length \
-             {encoded_length} exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}"
+             {encoded_length} exceeds argument buffer size {}",
+            logical_device.argument_buffer_size
         );
     }
 

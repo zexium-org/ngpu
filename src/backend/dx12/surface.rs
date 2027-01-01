@@ -7,7 +7,7 @@ pub(in crate::backend::dx12) use super::barriers;
 pub(in crate::backend::dx12) use super::cast::saturating_u32;
 pub(in crate::backend::dx12) use super::texture;
 pub(in crate::backend::dx12) use super::types::{
-    FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState,
+    FrameSync, LogicalDevice, SendSyncHandle, SurfaceState, swapchain_buffer_count,
 };
 pub(in crate::backend::dx12) use super::utils::{
     dxgi_to_format, execute_with_waits_and_signal_device,

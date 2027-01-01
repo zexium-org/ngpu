@@ -5,7 +5,7 @@ use crate::slang::{OwnedLayoutCheck, ShaderTarget, ffi::SlangStage};
 use crate::types::OptimizationLevel;
 
 /// Bump when binding-stride extraction changes; old blobs must miss.
-pub(super) const REFLECTION_STRIDE_SCHEMA: &str = "bind-stride-v9";
+pub(super) const REFLECTION_STRIDE_SCHEMA: &str = "bind-stride-v10";
 
 /// Build-time `ngpu_std` content hash; edits invalidate cached bytecode.
 pub(super) const NGPU_STD_HASH: &str = env!("NGPU_STD_HASH");

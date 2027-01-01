@@ -123,14 +123,15 @@ pub struct AccelState {
     pub estimated_bytes: u64,
 }
 
-pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
-
 pub struct SurfaceState {
     pub device_handle: DeviceHandle,
     pub width: u32,
     pub height: u32,
     pub format: TextureFormat,
-    /// `0..MAX_FRAMES_IN_FLIGHT`.
+    /// Effective frame-ring depth resolved at creation; every slot
+    /// vector below holds this many entries.
+    pub frames_in_flight: std::num::NonZeroU32,
+    /// `0..frames_in_flight`.
     pub current_frame: usize,
     /// Retained `CAMetalLayer` for objc interop; released exactly once on
     /// surface or device destroy.
@@ -139,15 +140,16 @@ pub struct SurfaceState {
     #[cfg(target_os = "ios")]
     pub ios_hosted_as_sublayer: bool,
     /// Set on acquire, cleared on present.
-    pub drawable_slots: [Option<*mut std::ffi::c_void>; MAX_FRAMES_IN_FLIGHT],
-    pub drawable_texture_handles: [Option<TextureHandle>; MAX_FRAMES_IN_FLIGHT],
+    pub drawable_slots: Vec<Option<*mut std::ffi::c_void>>,
+    pub drawable_texture_handles: Vec<Option<TextureHandle>>,
     /// For `frame_texture()`.
     pub current_texture_handle: Option<TextureHandle>,
     /// Rotating slots: CPU never re-encodes a slot the GPU still reads.
     /// Released on surface destroy.
-    pub bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT],
-    /// Last present per slot; `acquire` waits for it (CPU can run 3+ frames ahead).
-    pub bindless_slot_last_use: [TimelineValue; MAX_FRAMES_IN_FLIGHT],
+    pub bindless_storage_slots: Vec<u32>,
+    /// Last present per slot; `acquire` waits for it (the CPU can
+    /// run a full ring ahead of the GPU).
+    pub bindless_slot_last_use: Vec<TimelineValue>,
     pub present_mode: crate::types::PresentMode,
     pub frame_pending_gpu_commands: Vec<crate::backend::GpuCommand>,
     pub pending_acquire_count: u32,

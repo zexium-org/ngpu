@@ -15,8 +15,6 @@ use crate::types::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
-
 pub struct FrameSync {
     pub command_buffer: sys::CommandBuffer,
     /// Recorded fresh each present (`ONE_TIME_SUBMIT`) for the scratch copy.
@@ -82,6 +80,9 @@ pub struct SurfaceState {
     /// a recreated (or emptied) swapchain is published.
     pub needs_recreate: bool,
     pub present_mode: sys::VkPresentModeKHR,
+    /// Effective frame-ring depth resolved at creation; `frame_sync`
+    /// and `scratch_texture_slots` each hold this many slots.
+    pub frames_in_flight: std::num::NonZeroU32,
     pub depth_format: Option<DepthFormat>,
     pub depth_image: Option<sys::Image>,
     pub depth_memory: Option<sys::DeviceMemory>,

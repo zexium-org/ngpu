@@ -25,11 +25,10 @@ const REGISTRY_SHARD_COUNT: usize = 1 << REGISTRY_SHARD_BITS;
 const SHARD_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Bindless registry; layout matches `NgpuBindlessResources` in
-/// `bindless_resources.slang`: six categories of [`MAX_RESOURCES_PER_CATEGORY`]
-/// slots (storage, uniform, sampled, storage-image, sampler, accel), LOCAL
+/// `bindless_resources.slang`: six categories of `capacity` slots
+/// (storage, uniform, sampled, storage-image, sampler, accel), LOCAL
 /// indices recycled via free lists, global offset = category base + local.
 /// Sharded by handle hash; shard/`pending` locks are leaves, never nested.
-#[derive(Default)]
 pub struct ResourceRegistry {
     storage_buffer: SlotAllocator,
     uniform_buffer: SlotAllocator,
@@ -49,8 +48,25 @@ pub struct ResourceRegistry {
 }
 
 impl ResourceRegistry {
-    pub fn new() -> Self {
-        Self::default()
+    /// Every category draws local indices from `0..capacity`, the
+    /// effective per-category capacity resolved at device creation.
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            storage_buffer: SlotAllocator::with_capacity(0, capacity),
+            uniform_buffer: SlotAllocator::with_capacity(0, capacity),
+            texture: SlotAllocator::with_capacity(0, capacity),
+            storage_image: SlotAllocator::with_capacity(0, capacity),
+            sampler: SlotAllocator::with_capacity(0, capacity),
+            accel: SlotAllocator::with_capacity(0, capacity),
+            pending: Mutex::default(),
+            shards: std::array::from_fn(|_| Mutex::default()),
+            by_slot: Mutex::default(),
+        }
+    }
+
+    /// Effective per-category capacity (all categories share it).
+    pub fn capacity(&self) -> u32 {
+        self.storage_buffer.capacity()
     }
 
     /// Exhaustion in any category drains retired slot reclamations once
@@ -175,8 +191,8 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
-    pub const fn uniform_global_index(local_index: u32) -> u32 {
-        local_index + MAX_RESOURCES_PER_CATEGORY
+    pub fn uniform_global_index(&self, local_index: u32) -> u32 {
+        local_index + self.capacity()
     }
 
     /// LOCAL sampled index; global offset via `texture_global_index`.
@@ -223,8 +239,8 @@ impl ResourceRegistry {
         );
     }
 
-    pub const fn texture_global_index(local_index: u32) -> u32 {
-        local_index + 2 * MAX_RESOURCES_PER_CATEGORY
+    pub fn texture_global_index(&self, local_index: u32) -> u32 {
+        local_index + 2 * self.capacity()
     }
 
     /// LOCAL storage-image index; call once per mip level, in order.
@@ -293,8 +309,8 @@ impl ResourceRegistry {
         );
     }
 
-    pub const fn storage_image_global_index(local_index: u32) -> u32 {
-        local_index + 3 * MAX_RESOURCES_PER_CATEGORY
+    pub fn storage_image_global_index(&self, local_index: u32) -> u32 {
+        local_index + 3 * self.capacity()
     }
 
     /// # Errors
@@ -305,8 +321,8 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
-    pub const fn sampler_global_index(local_index: u32) -> u32 {
-        local_index + 4 * MAX_RESOURCES_PER_CATEGORY
+    pub fn sampler_global_index(&self, local_index: u32) -> u32 {
+        local_index + 4 * self.capacity()
     }
 
     /// # Errors
@@ -317,8 +333,8 @@ impl ResourceRegistry {
         Ok(local_index)
     }
 
-    pub const fn accel_global_index(local_index: u32) -> u32 {
-        local_index + 5 * MAX_RESOURCES_PER_CATEGORY
+    pub fn accel_global_index(&self, local_index: u32) -> u32 {
+        local_index + 5 * self.capacity()
     }
 
     pub fn accel_slot_keys(&self, handle: AccelerationStructureHandle) -> Vec<MetalSlotKey> {
@@ -525,7 +541,7 @@ impl ResourceRegistry {
             crate::types::ResourceCategory::Sampler => &self.sampler,
             crate::types::ResourceCategory::Accel => &self.accel,
         };
-        MAX_RESOURCES_PER_CATEGORY.saturating_sub(allocator.live_count())
+        allocator.capacity().saturating_sub(allocator.live_count())
     }
 
     #[cfg(test)]

@@ -8,12 +8,17 @@ use crate::sync::MutexExt;
 use anyhow::Result;
 use std::sync::Mutex;
 
-#[derive(Default)]
 pub(super) struct ImageHeaps {
     heaps: Mutex<SlotHeaps<sys::DeviceMemory>>,
 }
 
 impl ImageHeaps {
+    pub(super) fn new(retained_budget: u64) -> Self {
+        Self {
+            heaps: Mutex::new(SlotHeaps::new(retained_budget)),
+        }
+    }
+
     pub(super) fn acquire(
         &self,
         key: ClassKey,

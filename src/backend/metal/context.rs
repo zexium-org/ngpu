@@ -1,5 +1,5 @@
 use super::mtl;
-use super::staging::{DEFAULT_STAGING_CHUNK_SIZE, StagingBelt, TextureStagingPool};
+use super::staging::{StagingBelt, TextureStagingPool};
 use super::types::{MetalState, MetalSubmissionContext, TimelineWaiter, WAIT_SLICE};
 use super::{ContextHandle, DeviceHandle};
 use crate::backend::ContextDestroyHandle;
@@ -109,8 +109,8 @@ pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<Con
             reclamation_context: None,
             pending_swapchain_returns: Arc::new(Mutex::new(Vec::new())),
             last_committed_timeline: None,
-            staging_belt: StagingBelt::new(DEFAULT_STAGING_CHUNK_SIZE),
-            texture_staging_pool: TextureStagingPool::new(),
+            staging_belt: StagingBelt::new(ld.retained_budget),
+            texture_staging_pool: TextureStagingPool::new(ld.retained_budget),
             deletion_queue: super::types::DeletionQueue::new(),
             residency,
         })),

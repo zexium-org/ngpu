@@ -15,15 +15,6 @@ use std::collections::VecDeque;
 
 use std::collections::HashMap;
 
-pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
-
-/// Free (retained) bytes kept per staging pool, mirroring the image-heap
-/// retained-empty budget in `slot_heaps`: past this, excess free entries
-/// are destroyed instead of held for reuse. One oversized entry is
-/// always retained (the effective cap is at least the largest entry),
-/// so a single large upload still pools.
-pub(super) const MAX_RETAINED_STAGING_BYTES: u64 = 64 << 20;
-
 pub(super) struct VkBeltChunk {
     buffer: sys::Buffer,
     memory: sys::DeviceMemory,
@@ -67,9 +58,13 @@ pub(super) struct StagingBelt {
 }
 
 impl StagingBelt {
-    pub const fn new(chunk_size: u64) -> Self {
+    /// `copy_align` is the queried `optimalBufferCopyOffsetAlignment`.
+    pub fn new(copy_align: u64, retained_budget: u64) -> Self {
         Self {
-            core: StagingBeltCore::new(chunk_size),
+            core: StagingBeltCore::new(
+                std::num::NonZeroU64::new(copy_align.max(1)).expect("non-zero"),
+                retained_budget,
+            ),
         }
     }
 
@@ -120,16 +115,11 @@ impl StagingBelt {
         Ok(())
     }
 
-    /// Destroy free chunks past [`MAX_RETAINED_STAGING_BYTES`]. Free
-    /// chunks have signaled, so destruction needs no GPU wait.
+    /// Destroy free chunks past the retained budget. Free chunks
+    /// have signaled, so destruction needs no GPU wait.
     fn enforce_retained_cap(&mut self, logical_device: &LogicalDevice) {
-        for chunk in self.drain_excess_free(MAX_RETAINED_STAGING_BYTES) {
-            unsafe { chunk.destroy(logical_device) };
-        }
-    }
-
-    fn drain_excess_free(&mut self, cap: u64) -> Vec<VkBeltChunk> {
-        self.core.free.drain_excess(cap, BeltChunkTrait::capacity)
+        self.core
+            .enforce_retained(|chunk| unsafe { chunk.destroy(logical_device) });
     }
 
     pub fn write_session(
@@ -177,7 +167,6 @@ impl StagingBelt {
         unsafe {
             self.core.trim_free(|ch| ch.destroy(device));
         }
-        self.enforce_retained_cap(device);
     }
 
     pub unsafe fn destroy_all(&mut self, device: &LogicalDevice) {
@@ -286,9 +275,9 @@ pub(super) struct TextureStagingPool {
 }
 
 impl TextureStagingPool {
-    pub const fn new() -> Self {
+    pub const fn new(retained_budget: u64) -> Self {
         Self {
-            free: SizeClassPool::new(),
+            free: SizeClassPool::new(retained_budget),
             in_flight: VecDeque::new(),
         }
     }
@@ -324,7 +313,13 @@ impl TextureStagingPool {
     pub fn reclaim(&mut self, completed_timeline: u64, logical_device: &LogicalDevice) {
         self.reclaim_to_free(completed_timeline);
         // Reclaimed entries' copies retired, so excess destruction is safe.
-        for entry in self.drain_excess_free(MAX_RETAINED_STAGING_BYTES) {
+        self.trim(logical_device);
+    }
+
+    /// Destroy free entries past the retained budget; free entries'
+    /// copies have retired, so destruction needs no GPU wait.
+    pub fn trim(&mut self, logical_device: &LogicalDevice) {
+        for entry in self.free.drain_excess(|entry| entry.capacity) {
             unsafe { entry.destroy(logical_device) };
         }
     }
@@ -346,8 +341,9 @@ impl TextureStagingPool {
         }
     }
 
-    fn drain_excess_free(&mut self, cap: u64) -> Vec<TextureStagingEntry> {
-        self.free.drain_excess(cap, |entry| entry.capacity)
+    #[cfg(test)]
+    fn drain_excess_free(&mut self) -> Vec<TextureStagingEntry> {
+        self.free.drain_excess(|entry| entry.capacity)
     }
 
     /// # Safety

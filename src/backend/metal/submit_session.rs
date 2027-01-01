@@ -65,7 +65,7 @@ mod tests {
         if backend.enumerate_adapters().is_empty() {
             return;
         }
-        let device = backend.create_device(0).unwrap();
+        let device = backend.create_device(0, Default::default()).unwrap();
         let ctx_a = backend.create_context(device).unwrap();
         let ctx_b = backend.create_context(device).unwrap();
         let dummy = || {

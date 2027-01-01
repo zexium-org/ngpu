@@ -3,7 +3,7 @@ use super::super::{
     ComputePipelineHandle, Context, ContextHandle, DeviceHandle, GpuBackendMut, GpuCommand,
     GraphCommand, MutexExt, RayTracingPipelineHandle, Result, RwLockExt, SamplerHandle,
     ShaderHandle, SubmitSync, TextureFlags, TextureFormat, TextureHandle, TextureKind, accel,
-    buffer, compute, context, debug_utils, device, sat_u32, shader, types,
+    buffer, compute, context, debug_utils, device, shader, types,
 };
 use super::instance::VulkanBackend;
 use super::progress::{VulkanContextDeferredDeletionFlush, VulkanContextGpuProgress};
@@ -49,8 +49,12 @@ impl GpuBackendMut for VulkanBackend {
         device::adapter_capabilities(&self.state.physical_devices, adapter_id)
     }
 
-    fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
-        let r = device::create(&mut self.state, adapter_id);
+    fn create_device(
+        &mut self,
+        adapter_id: u32,
+        params: crate::backend::DeviceCreateParams,
+    ) -> Result<DeviceHandle> {
+        let r = device::create(&mut self.state, adapter_id, params);
         debug_utils::combine_validation(self.state.validation_sink.as_ref(), r)
     }
 
@@ -426,7 +430,10 @@ impl GpuBackendMut for VulkanBackend {
         for sc_arc in self.state.contexts.map.read_unpoisoned().values() {
             let mut sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
-                unsafe { sc.staging_belt.trim(logical_device) };
+                unsafe {
+                    sc.staging_belt.trim(logical_device);
+                    sc.texture_staging_pool.trim(logical_device);
+                };
             }
         }
     }
@@ -445,10 +452,22 @@ impl GpuBackendMut for VulkanBackend {
 
     fn max_bindless_slots_per_category(
         &self,
-        _device_handle: DeviceHandle,
+        device_handle: DeviceHandle,
         _category: crate::types::ResourceCategory,
     ) -> u32 {
-        types::MAX_BINDLESS_RESOURCES
+        self.state
+            .devices
+            .logical
+            .get(&device_handle)
+            .map_or(0, |ld| ld.resource_registry.capacity())
+    }
+
+    fn buffer_page_size(&self, device_handle: DeviceHandle) -> Option<u64> {
+        self.state
+            .devices
+            .logical
+            .get(&device_handle)
+            .and_then(|ld| ld.sparse_buffer_block_size)
     }
 
     fn limit_storage_binding_range(&mut self, device_handle: DeviceHandle, bytes: u64) {
@@ -460,11 +479,12 @@ impl GpuBackendMut for VulkanBackend {
     }
 
     fn max_submission_contexts(&self, device_handle: DeviceHandle) -> u32 {
-        self.state
-            .devices
-            .logical
-            .get(&device_handle)
-            .map_or(0, |ld| sat_u32(ld.compute_queues.len()))
+        // Contexts beyond the compute-queue count share a queue.
+        if self.state.devices.logical.contains_key(&device_handle) {
+            u32::MAX
+        } else {
+            0
+        }
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {

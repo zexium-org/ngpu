@@ -5,9 +5,7 @@
 
 use super::mtl;
 use super::types::new_tracked_heap;
-use crate::backend::slot_heaps::{
-    ClassKey, MAX_RETAINED_EMPTY_BYTES_TOTAL, next_slot_count, retained_empty_cap,
-};
+use crate::backend::slot_heaps::{ClassKey, next_slot_count, retained_empty_cap};
 use mtl::{MTLDevice as _, MTLHeap as _};
 use std::collections::HashMap;
 
@@ -27,12 +25,19 @@ struct ClassBlocks {
     candidates: Vec<usize>,
 }
 
-#[derive(Default)]
 pub(super) struct TextureClassHeaps {
     classes: HashMap<ClassKey, ClassBlocks>,
+    retained_budget: u64,
 }
 
 impl TextureClassHeaps {
+    pub(super) fn new(retained_budget: u64) -> Self {
+        Self {
+            classes: HashMap::new(),
+            retained_budget,
+        }
+    }
+
     /// `None` if no block can be created or the texture does not fit; caller falls back.
     pub(super) fn allocate(
         &mut self,
@@ -65,7 +70,7 @@ impl TextureClassHeaps {
             }
             if texture.is_none() {
                 let live_blocks = u32::try_from(class.blocks.len()).unwrap_or(u32::MAX);
-                let mut slot_count = next_slot_count(live_blocks, stride);
+                let mut slot_count = next_slot_count(live_blocks, stride, self.retained_budget);
                 texture = loop {
                     let Some(bytes) = stride.checked_mul(u64::from(slot_count)) else {
                         break None;
@@ -109,7 +114,7 @@ impl TextureClassHeaps {
         let mut retained_total = 0_u64;
         let keys: Vec<ClassKey> = self.classes.keys().copied().collect();
         for key in keys {
-            let cap = retained_empty_cap(key.stride());
+            let cap = retained_empty_cap(key.stride(), self.retained_budget);
             let mut retained_class = 0_u64;
             if let Some(class) = self.classes.get_mut(&key) {
                 let stride = key.stride();
@@ -122,7 +127,7 @@ impl TextureClassHeaps {
                         .is_some_and(|total| total <= cap)
                         && retained_total
                             .checked_add(block.bytes)
-                            .is_some_and(|total| total <= MAX_RETAINED_EMPTY_BYTES_TOTAL);
+                            .is_some_and(|total| total <= self.retained_budget);
                     if fits {
                         retained_class += block.bytes;
                         retained_total += block.bytes;

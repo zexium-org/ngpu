@@ -32,7 +32,11 @@ pub trait GpuBackend: Send + Sync + GpuBackendGraphicsShared {
 
     fn adapter_capabilities(&self, adapter_id: u32) -> crate::runtime::RuntimeCapabilities;
 
-    fn create_device(&self, adapter_id: u32) -> Result<DeviceHandle>;
+    fn create_device(
+        &self,
+        adapter_id: u32,
+        params: super::super::DeviceCreateParams,
+    ) -> Result<DeviceHandle>;
 
     fn destroy_device(&self, device: DeviceHandle);
 
@@ -263,6 +267,8 @@ pub trait GpuBackend: Send + Sync + GpuBackendGraphicsShared {
     fn limit_storage_binding_range(&self, device: DeviceHandle, bytes: u64);
 
     fn max_submission_contexts(&self, device: DeviceHandle) -> u32;
+
+    fn buffer_page_size(&self, device: DeviceHandle) -> Option<u64>;
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize;
 

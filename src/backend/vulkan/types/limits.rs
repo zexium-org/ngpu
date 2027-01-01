@@ -64,6 +64,9 @@ pub struct DeviceLimits {
     /// `minStorageBufferOffsetAlignment`: storage descriptor offsets
     /// (window starts) must be multiples of this.
     pub min_storage_buffer_offset_alignment: u64,
+    /// `optimalBufferCopyOffsetAlignment`: optimal (not required)
+    /// staging-chunk offset alignment for buffer copies.
+    pub optimal_buffer_copy_offset_alignment: u64,
     pub max_vertex_input_attributes: u32,
     pub max_vertex_input_attribute_offset: u32,
     pub max_vertex_input_binding_stride: u32,
@@ -101,6 +104,7 @@ impl DeviceLimits {
             max_uniform_buffer_range: u64::from(limits.maxUniformBufferRange),
             max_storage_buffer_range: u64::from(limits.maxStorageBufferRange),
             min_storage_buffer_offset_alignment: limits.minStorageBufferOffsetAlignment,
+            optimal_buffer_copy_offset_alignment: limits.optimalBufferCopyOffsetAlignment.max(1),
             max_vertex_input_attributes: limits.maxVertexInputAttributes,
             max_vertex_input_attribute_offset: limits.maxVertexInputAttributeOffset,
             max_vertex_input_binding_stride: limits.maxVertexInputBindingStride,
@@ -112,7 +116,10 @@ impl DeviceLimits {
             max_sampler_anisotropy: if features.samplerAnisotropy == sys::VK_FALSE {
                 1.0
             } else {
-                limits.maxSamplerAnisotropy.clamp(1.0, 16.0)
+                // No 16.0 ceiling here: `maxSamplerAnisotropy` is the
+                // queried device limit and the sampler path clamps to
+                // it once; a second clamp would hide larger limits.
+                limits.maxSamplerAnisotropy.max(1.0)
             },
             independent_blend: features.independentBlend != sys::VK_FALSE,
             max_memory_allocation_size: props11.maxMemoryAllocationSize,
@@ -337,69 +344,78 @@ impl DeviceLimits {
 }
 
 impl DeviceLimits {
-    /// The bindless set needs `required` update-after-bind descriptors
-    /// per binding (five bindings, six with acceleration structures);
-    /// every set, per-stage, resource-total, and all-pools ceiling must
-    /// admit it. Fails naming the binding, required count, and limit.
-    pub fn validate_bindless_descriptors(&self, required: u32, enable_accel: bool) -> Result<()> {
+    /// Effective per-category bindless capacity for `requested`
+    /// (`RuntimeDescriptor::bindless_capacity`): the largest count every
+    /// update-after-bind ceiling admits for the bindless set (five
+    /// bindings, six with acceleration structures) — each category's
+    /// set limit, each per-stage limit, the per-stage resource total
+    /// and the all-pools total divided by the binding count, and the
+    /// acceleration-structure limits when enabled.
+    ///
+    /// `None` resolves to `DEFAULT_BINDLESS_CAPACITY` lowered to that
+    /// maximum, so a device below the portable default still creates
+    /// (with the smaller capacity reported through
+    /// `max_bindless_slots_per_category`). A request above the maximum
+    /// is an explicit error, never a clamp. A capacity at or below
+    /// `FRAME_TABLE_USER_SLOT_BASE` leaves no slot for program
+    /// resources (the frame table reserves the low storage slots) and
+    /// is likewise an explicit error, whether requested or imposed by
+    /// the device.
+    pub fn bindless_capacity(
+        &self,
+        requested: Option<std::num::NonZeroU32>,
+        enable_accel: bool,
+    ) -> Result<u32> {
         let uab = self.descriptor_update_after_bind;
-        let mut requirements = vec![
-            ("storage buffers", required, uab.storage_buffers),
-            ("uniform buffers", required, uab.uniform_buffers),
-            ("sampled images", required, uab.sampled_images),
-            ("storage images", required, uab.storage_images),
-            ("samplers", required, uab.samplers),
-            (
-                "storage buffers (per stage)",
-                required,
-                uab.per_stage_storage_buffers,
-            ),
-            (
-                "uniform buffers (per stage)",
-                required,
-                uab.per_stage_uniform_buffers,
-            ),
-            (
-                "sampled images (per stage)",
-                required,
-                uab.per_stage_sampled_images,
-            ),
-            (
-                "storage images (per stage)",
-                required,
-                uab.per_stage_storage_images,
-            ),
-            ("samplers (per stage)", required, uab.per_stage_samplers),
-        ];
-        let binding_count = if enable_accel {
+        let binding_count = if enable_accel { 6 } else { 5 };
+        let mut maximum = [
+            uab.samplers,
+            uab.uniform_buffers,
+            uab.storage_buffers,
+            uab.sampled_images,
+            uab.storage_images,
+            uab.per_stage_samplers,
+            uab.per_stage_uniform_buffers,
+            uab.per_stage_storage_buffers,
+            uab.per_stage_sampled_images,
+            uab.per_stage_storage_images,
+            uab.per_stage_resources / binding_count,
+            uab.all_pools_total / binding_count,
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(0);
+        if enable_accel {
             let accel = self.accel.ok_or_else(|| {
                 anyhow::anyhow!(
                     "acceleration structures enabled but no acceleration-structure \
                      properties were queried"
                 )
             })?;
-            requirements.push((
-                "acceleration structures",
-                required,
-                accel.max_descriptor_set_update_after_bind,
-            ));
-            requirements.push((
-                "acceleration structures (per stage)",
-                required,
-                accel.max_per_stage_descriptor_update_after_bind,
-            ));
-            6
-        } else {
-            5
+            maximum = maximum
+                .min(accel.max_descriptor_set_update_after_bind)
+                .min(accel.max_per_stage_descriptor_update_after_bind);
+        }
+        let capacity = match requested {
+            Some(requested) => {
+                let requested = requested.get();
+                anyhow::ensure!(
+                    requested <= maximum,
+                    "bindless_capacity {requested} exceeds this device's maximum \
+                     {maximum} per category (update-after-bind descriptor limits)"
+                );
+                requested
+            }
+            None => crate::runtime::DEFAULT_BINDLESS_CAPACITY.get().min(maximum),
         };
-        let total = required.saturating_mul(binding_count);
-        requirements.push((
-            "all bindings (per stage resources)",
-            total,
-            uab.per_stage_resources,
-        ));
-        requirements.push(("all bindings (all pools)", total, uab.all_pools_total));
-        validate_descriptor_counts(&requirements)
+        anyhow::ensure!(
+            capacity > crate::frame_table::FRAME_TABLE_USER_SLOT_BASE,
+            "bindless capacity {capacity} leaves no slot for program resources: \
+             the frame table reserves storage slots \
+             0..{} (device maximum {maximum} per category)",
+            crate::frame_table::FRAME_TABLE_USER_SLOT_BASE
+        );
+        Ok(capacity)
     }
 }
 
@@ -470,21 +486,6 @@ impl DeviceLimits {
         );
         Ok(())
     }
-}
-
-/// One bindless binding's required descriptor count against every
-/// update-after-bind ceiling that applies to it. Fails naming the
-/// binding, the required count, and the exceeded limit; the count is
-/// never clamped, because slot indices are baked into shaders.
-pub fn validate_descriptor_counts(requirements: &[(&str, u32, u32)]) -> Result<()> {
-    for &(binding, required, limit) in requirements {
-        anyhow::ensure!(
-            required <= limit,
-            "bindless binding {binding} requires {required} update-after-bind descriptors, \
-             but this device allows {limit}"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]

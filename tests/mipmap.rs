@@ -97,7 +97,13 @@ fn generated_levels_match_box_filter() -> Result<()> {
     let mut expected = base_pixels();
     let mut size = SIZE as usize;
     for level in 0..texture.mip_levels() {
-        let mut ring = ReadbackRing::for_mip(device, queue, &texture, level)?;
+        let mut ring = ReadbackRing::for_mip(
+            device,
+            queue,
+            &texture,
+            level,
+            std::num::NonZeroUsize::new(3).expect("non-zero"),
+        )?;
         let mut copy = device.create_command_encoder(Some("readback"));
         let ticket = ring.record_copy(&mut copy, &texture)?;
         let index = queue.submit([copy.finish()?])?;

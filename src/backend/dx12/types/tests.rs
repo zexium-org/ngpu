@@ -15,7 +15,7 @@ fn free_texture_slots(reg: &ResourceRegistry, handle: TextureHandle) {
 /// Counter stays bounded under transient create/destroy churn.
 #[test]
 fn buffer_slots_recycled_under_churn() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..50_000u64 {
         let handle = i as BufferHandle;
         reg.register_buffer_uav(handle).expect("slot available");
@@ -31,7 +31,7 @@ fn buffer_slots_recycled_under_churn() {
 
 #[test]
 fn storage_buffer_dual_slot_recycled() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..1_000u64 {
         let handle = i as BufferHandle;
         reg.register_buffer_uav(handle).expect("slot available");
@@ -52,7 +52,7 @@ fn storage_buffer_dual_slot_recycled() {
 
 #[test]
 fn texture_dual_slot_recycled() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..1_000u64 {
         let handle = i as TextureHandle;
         reg.register_texture_sampled(handle)
@@ -67,7 +67,7 @@ fn texture_dual_slot_recycled() {
 
 #[test]
 fn texture_mip_slots_recycled_and_reported() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..1_000u64 {
         let handle = i as TextureHandle;
         for _ in 0..4 {
@@ -85,7 +85,7 @@ fn texture_mip_slots_recycled_and_reported() {
 
 #[test]
 fn sampler_slots_recycled() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..5_000u64 {
         let handle = i as SamplerHandle;
         reg.register_sampler(handle).expect("slot available");
@@ -98,7 +98,7 @@ fn sampler_slots_recycled() {
 #[test]
 fn live_resources_get_distinct_slots() {
     const N: usize = 64;
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     let mut slots: Vec<u32> = (0..N as BufferHandle)
         .map(|handle| reg.register_buffer_uav(handle).expect("slot available"))
         .collect();
@@ -111,7 +111,7 @@ fn live_resources_get_distinct_slots() {
 fn high_water_mark_bounded_by_live_count() {
     const LIVE: u32 = 8;
     const ROUNDS: u32 = 10_000;
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     let live = BufferHandle::from(LIVE);
 
     for handle in 0..live {
@@ -133,7 +133,9 @@ fn slot_deferred_until_context_retires() {
     use crate::backend::ContextHandle;
     const CTX_A: ContextHandle = 10;
     const SEQ: u64 = 5;
-    let reg = Arc::new(ResourceRegistry::new());
+    let reg = Arc::new(ResourceRegistry::new(
+        crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
+    ));
     let mut descriptors = DescriptorRegistry::new(Arc::clone(&reg));
     let handle = 1u64 as BufferHandle;
     reg.register_buffer_uav(handle).expect("slot available");
@@ -161,7 +163,9 @@ fn slot_waits_for_all_referencing_contexts() {
     use crate::backend::ContextHandle;
     const CTX_A: ContextHandle = 1;
     const CTX_B: ContextHandle = 2;
-    let reg = Arc::new(ResourceRegistry::new());
+    let reg = Arc::new(ResourceRegistry::new(
+        crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
+    ));
     let mut descriptors = DescriptorRegistry::new(Arc::clone(&reg));
     let handle = 2u64 as BufferHandle;
     reg.register_buffer_uav(handle).expect("slot available");
@@ -184,7 +188,9 @@ fn slot_waits_for_all_referencing_contexts() {
 fn slot_frees_when_referencing_context_destroyed() {
     use crate::backend::ContextHandle;
     const CTX_A: ContextHandle = 10;
-    let reg = Arc::new(ResourceRegistry::new());
+    let reg = Arc::new(ResourceRegistry::new(
+        crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
+    ));
     let mut descriptors = DescriptorRegistry::new(Arc::clone(&reg));
     let handle = 3u64 as BufferHandle;
     reg.register_buffer_uav(handle).expect("slot available");
@@ -196,7 +202,7 @@ fn slot_frees_when_referencing_context_destroyed() {
 
 #[test]
 fn sampler_registration_stops_at_heap_capacity() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for handle in 0..u64::from(MAX_BINDLESS_SAMPLERS) {
         reg.register_sampler(handle).expect("within capacity");
     }

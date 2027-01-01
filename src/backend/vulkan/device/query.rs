@@ -156,6 +156,9 @@ pub(in crate::backend::vulkan) fn adapter_capabilities(
     };
     if dev.supports_sparse_buffer {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
+        // Adapter-level placeholder: the sparse block size is only
+        // measurable on a logical device, and `Runtime::capabilities`
+        // replaces this with the measured value after creation.
         caps.buffer_page_size = 64 * 1024;
         caps.features
             .insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);

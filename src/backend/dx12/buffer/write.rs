@@ -18,11 +18,26 @@ use windows::Win32::Graphics::{
 };
 use windows::core::Interface;
 
-/// Uploads split into chunks of this size.
-const UPLOAD_CHUNK_SIZE: u64 = 16 * 1024 * 1024;
+/// Zero-filled source size for chunked `CopyBufferRegion` clears:
+/// a sixteenth of the retained budget (16 MiB at the default),
+/// independent of upload-buffer sizing. Clears loop over chunks of
+/// the created buffer's actual width.
+pub(in crate::backend::dx12) const fn zero_buffer_size(retained_budget: u64) -> u64 {
+    let size = retained_budget / 16;
+    if size == 0 { 1 } else { size }
+}
 
-/// Zero-filled source for `CopyBufferRegion` clears; matches `UPLOAD_CHUNK_SIZE`.
-pub(in crate::backend::dx12) const ZERO_BUFFER_SIZE: u64 = UPLOAD_CHUNK_SIZE;
+/// Upload-buffer width for `needed` bytes given the existing width:
+/// next power of two of the request, at least double the existing
+/// width, exact when the request is too large to round up.
+const fn upload_buffer_size(needed: u64, existing: u64) -> u64 {
+    let rounded = match needed.checked_next_power_of_two() {
+        Some(rounded) => rounded,
+        None => needed,
+    };
+    let doubled = existing.saturating_mul(2);
+    if rounded > doubled { rounded } else { doubled }
+}
 
 /// Called before recording so the upload resource is ready.
 pub(in crate::backend::dx12) fn ensure_upload_buffer(
@@ -30,24 +45,23 @@ pub(in crate::backend::dx12) fn ensure_upload_buffer(
     buffer_handle: BufferHandle,
     min_size: u64,
 ) -> Result<()> {
-    let needed = min_size.clamp(1, UPLOAD_CHUNK_SIZE);
-    let device_handle = {
+    let needed = min_size.max(1);
+    let (device_handle, existing_width) = {
         let buffers_read = state.resources.buffers.read_unpoisoned();
         let buffer = buffers_read
             .entries
             .get(&buffer_handle)
             .context("ensure_upload_buffer: invalid handle")?;
-        if let Some(existing) = buffer.upload_buffer.as_ref() {
-            let width = unsafe { existing.GetDesc().Width };
-            if width >= needed {
-                return Ok(());
-            }
+        let existing_width = buffer
+            .upload_buffer
+            .as_ref()
+            .map_or(0, |existing| unsafe { existing.GetDesc().Width });
+        if existing_width >= needed {
+            return Ok(());
         }
-        let owned = buffer.device_handle;
-        drop(buffers_read);
-        owned
+        (buffer.device_handle, existing_width)
     };
-    let chunk_size = UPLOAD_CHUNK_SIZE;
+    let chunk_size = upload_buffer_size(needed, existing_width);
     let logical_device = state
         .devices
         .logical
@@ -224,7 +238,7 @@ fn write_via_upload(
     data: &[u8],
 ) -> Result<()> {
     let data_len = data.len() as u64;
-    ensure_upload_buffer(state, buffer_handle, data_len.min(UPLOAD_CHUNK_SIZE))?;
+    ensure_upload_buffer(state, buffer_handle, data_len)?;
 
     let upload_buf = state
         .resources
@@ -237,7 +251,7 @@ fn write_via_upload(
         .as_ref()
         .context("Upload buffer not allocated")?
         .clone();
-    let upload_buf_size = unsafe { upload_buf.GetDesc().Width }.clamp(1, UPLOAD_CHUNK_SIZE);
+    let upload_buf_size = unsafe { upload_buf.GetDesc().Width }.max(1);
     let device = state
         .devices
         .logical
@@ -326,4 +340,25 @@ fn copy_chunk_and_wait(
     let lists: [Option<ID3D12CommandList>; 1] = [Some(cmd.cast()?)];
     let fence_value = super::super::utils::execute_command_lists_and_signal_device(device, &lists)?;
     super::super::utils::wait_for_fence(&device.fence, fence_value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{upload_buffer_size, zero_buffer_size};
+
+    #[test]
+    fn upload_buffer_grows_by_request_and_existing_width() {
+        assert_eq!(upload_buffer_size(1, 0), 1);
+        assert_eq!(upload_buffer_size(100, 0), 128);
+        assert_eq!(upload_buffer_size(100, 64), 128);
+        assert_eq!(upload_buffer_size(100, 96), 192);
+        assert_eq!(upload_buffer_size(u64::MAX, 0), u64::MAX);
+    }
+
+    #[test]
+    fn zero_buffer_scales_with_retained_budget() {
+        assert_eq!(zero_buffer_size(256 << 20), 16 << 20);
+        assert_eq!(zero_buffer_size(16), 1);
+        assert_eq!(zero_buffer_size(0), 1);
+    }
 }

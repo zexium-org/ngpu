@@ -42,9 +42,9 @@ pub use crate::context::ContextGpuTiming;
 pub use crate::error::{BackendErrorSource, NgpuError, SlotCategory, SlotExhausted, SurfaceError};
 pub use crate::rt_pipeline::RayTracingPipelineDesc;
 pub use crate::runtime::{
-    Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference,
-    RequestAdapterOptions, Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures,
-    TextureHeapStats, VideoMemoryInfo,
+    Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, DEFAULT_BINDLESS_CAPACITY,
+    DEFAULT_RETAINED_MEMORY_BUDGET, Instance, PowerPreference, RequestAdapterOptions, Runtime,
+    RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures, TextureHeapStats, VideoMemoryInfo,
 };
 pub use crate::shader::{ShaderModule, builtins};
 pub use crate::shader_library::ShaderLibrary;

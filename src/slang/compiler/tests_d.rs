@@ -24,7 +24,12 @@ fn compile_raygen_spirv() {
 #[test]
 fn reflect_ray_payload_size() {
     let compiler = SlangCompiler::new().expect("Slang compiler unavailable");
-    for (fields, expected) in [("uint hit;", 4), ("float4 a; float4 b;", 32)] {
+    for (fields, expected) in [
+        ("uint hit;", 4),
+        ("float4 a; float4 b;", 32),
+        ("float a; float b; float c; float d; float e;", 20),
+        ("double a;", 8),
+    ] {
         let source = format!(
             r#"
             struct HitPayload {{ {fields} }};

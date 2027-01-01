@@ -37,9 +37,13 @@ impl GpuBackendMut for MetalBackend {
         device::adapter_capabilities(&state.adapters, adapter_id)
     }
 
-    fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
+    fn create_device(
+        &mut self,
+        adapter_id: u32,
+        params: crate::backend::DeviceCreateParams,
+    ) -> Result<DeviceHandle> {
         let mut state = self.shared.write();
-        device::create(&mut state, adapter_id)
+        device::create(&mut state, adapter_id, params)
     }
 
     fn destroy_device(&mut self, device: DeviceHandle) {
@@ -408,10 +412,15 @@ impl GpuBackendMut for MetalBackend {
 
     fn max_bindless_slots_per_category(
         &self,
-        _device: DeviceHandle,
+        device: DeviceHandle,
         _category: crate::types::ResourceCategory,
     ) -> u32 {
-        types::MAX_RESOURCES_PER_CATEGORY
+        let state = self.shared.read();
+        state
+            .devices
+            .logical
+            .get(&device)
+            .map_or(0, |ld| ld.bindless_capacity)
     }
 
     fn reset_buffer_heaps(&mut self, device: DeviceHandle) {

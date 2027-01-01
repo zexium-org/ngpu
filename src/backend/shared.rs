@@ -75,8 +75,6 @@ pub use push::{TOTAL_PUSH_BYTES, patch_dispatch_batch_frame_table_slots};
     all(feature = "metal", any(target_os = "macos", target_os = "ios"))
 ))]
 pub use slot::SlotAllocator;
-#[expect(unused_imports)]
-pub use staging::STAGING_COPY_ALIGN;
 #[cfg(any(
     test,
     feature = "vulkan",
@@ -96,4 +94,5 @@ pub use staging::{BeltChunk, StagingBeltCore};
     all(feature = "dx12", target_os = "windows"),
     all(feature = "metal", any(target_os = "macos", target_os = "ios"))
 ))]
-pub use staging::{DEFAULT_STAGING_CHUNK_SIZE, SizeClassPool};
+#[expect(unused_imports)]
+pub use staging::{RetainedBudget, SizeClassPool};

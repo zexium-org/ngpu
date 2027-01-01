@@ -4,7 +4,6 @@
 //! scratch images are `CONCURRENT`, so barriers suffice (no ownership transfer).
 //! The graphics path still renders directly to the swapchain image.
 
-use super::super::types::MAX_FRAMES_IN_FLIGHT;
 use super::super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle};
 use crate::backend::vulkan::sys;
 use crate::checked::{CheckedAt, sat_u32};
@@ -61,7 +60,9 @@ pub(super) fn wait_frame_slot_timelines(
         .at(current_frame)?
         .copy_timeline_value
         .unwrap_or(0);
-    let next_slot = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    let frames = usize::try_from(surface_state.frames_in_flight.get())
+        .context("frames_in_flight does not fit usize")?;
+    let next_slot = (current_frame + 1) % frames;
     let next_compute = surface_state
         .frame_sync
         .at(next_slot)?
@@ -213,11 +214,10 @@ pub(super) fn commit_acquired_image(
             .push(crate::signal::Signal::SwapchainAcquired { image_index });
     }
 
-    state
-        .resources
-        .surfaces
-        .require_mut(&surface_handle)?
-        .current_frame = (frame.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
+    let frames = usize::try_from(surface_state.frames_in_flight.get())
+        .context("frames_in_flight does not fit usize")?;
+    surface_state.current_frame = (frame.current_frame + 1) % frames;
     Ok(())
 }
 

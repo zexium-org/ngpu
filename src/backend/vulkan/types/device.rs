@@ -27,8 +27,6 @@ pub struct PhysicalDeviceInfo {
     pub limits: super::limits::DeviceLimits,
 }
 
-pub const MAX_CONTEXT_COMPUTE_QUEUES: u32 = 8;
-
 pub struct SubmissionContext {
     pub device: super::super::DeviceHandle,
     /// Synthetic owner context; no compute queue.
@@ -100,8 +98,17 @@ pub struct LogicalDevice {
     pub compute_queue_family: u32,
     /// When shared with graphics, every entry is the graphics queue handle.
     pub compute_queues: Vec<sys::Queue>,
-    pub compute_queue_topology: ComputeQueueTopology,
     pub free_compute_queue_indices: std::sync::Mutex<std::collections::VecDeque<usize>>,
+    /// One submit lock per compute queue, parallel to `compute_queues`
+    /// (the graphics `queue_lock` itself when shared with graphics).
+    /// Contexts beyond the queue count share a queue and its lock, so
+    /// context creation is never capped by the queue count.
+    pub compute_queue_locks: Vec<Arc<Mutex<()>>>,
+    /// Round-robin cursor for contexts sharing a compute queue.
+    pub next_shared_compute_queue: std::sync::atomic::AtomicUsize,
+    /// Measured sparse-buffer block size (`VkMemoryRequirements`
+    /// alignment of a sparse-residency buffer); `None` without sparse.
+    pub sparse_buffer_block_size: Option<u64>,
     /// Also serialises allocate/free against the shared command pool.
     pub free_device_cmd_buffers: std::sync::Mutex<Vec<sys::CommandBuffer>>,
     pub sparse_binding_queue: sys::Queue,
@@ -137,6 +144,9 @@ pub struct LogicalDevice {
     /// Destroys that may span contexts, keyed by requirement snapshots.
     pub deletion_queue: Mutex<DeviceDeletionQueue>,
     pub image_heaps: super::super::image_heap::ImageHeaps,
+    /// Device retained-memory budget each staging/heap pool trims
+    /// against (per pool; see `shared::RetainedBudget`).
+    pub retained_budget: u64,
     /// Run after the descriptor registry lock is dropped.
     pub pending_buffer_gpu_releases: Mutex<Vec<PendingBufferGpuRelease>>,
     /// External owners whose last plane view retired; the ownership
@@ -231,17 +241,6 @@ impl LogicalDevice {
             None
         } else {
             Some([self.queue_family, self.compute_queue_family])
-        }
-    }
-
-    pub(crate) fn register_active_compute_queue_lock(&self, lock: Arc<Mutex<()>>) {
-        self.active_context_queue_locks.lock_unpoisoned().push(lock);
-    }
-
-    pub(crate) fn unregister_active_compute_queue_lock(&self, lock: &Arc<Mutex<()>>) {
-        let mut locks = self.active_context_queue_locks.lock_unpoisoned();
-        if let Some(i) = locks.iter().position(|l| Arc::ptr_eq(l, lock)) {
-            locks.swap_remove(i);
         }
     }
 

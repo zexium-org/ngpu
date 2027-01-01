@@ -1,4 +1,8 @@
 //! Tile heap pool and `UpdateTileMappings` helpers for reserved buffers.
+//! D3D12 tiled-resource tiles are 64 KiB each
+//! (`D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES`); heap chunks here are
+//! sized in whole tiles from the queried tile stride, never a
+//! hard-coded byte count.
 //!
 //! `UpdateTileMappings` runs on the queue directly and is ordered against
 //! `ExecuteCommandLists` on that same queue, so mappings are visible to the next

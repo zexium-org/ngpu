@@ -66,7 +66,13 @@ impl Adapter {
         );
         let backend = &self.inner.backend;
         let handle = backend
-            .create_device(self.inner.info.id)
+            .create_device(
+                self.inner.info.id,
+                crate::backend::DeviceCreateParams {
+                    bindless_capacity: desc.bindless_capacity,
+                    retained_memory_budget: desc.retained_memory_budget,
+                },
+            )
             .map_err(crate::error::NgpuError::from_backend)?;
         if storage_binding_range < self.inner.caps.storage_binding_range {
             backend.limit_storage_binding_range(handle, storage_binding_range);

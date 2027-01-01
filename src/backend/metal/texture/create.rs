@@ -1,6 +1,6 @@
 use super::super::super::{DeviceHandle, TextureHandle};
 use super::super::mtl;
-use super::super::types::{MetalState, ResourceRegistry, TextureState};
+use super::super::types::{MAX_TEXTURE_DIMENSION_2D, MetalState, TextureState};
 use super::super::utils::format_to_mtl;
 use super::allocate::{allocate_mtl_texture, encode_texture_slot};
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
@@ -73,10 +73,12 @@ fn register_texture_slots_inner(
             let local = logical_device
                 .resource_registry
                 .register_storage_image(handle)?;
-            let global = ResourceRegistry::storage_image_global_index(local);
+            let global = logical_device
+                .resource_registry
+                .storage_image_global_index(local);
             let encoder = &logical_device.storage_image_encoder;
             if mip_levels == 1 {
-                encode_texture_slot(&logical_device.argument_buffer, encoder, global, texture)?;
+                encode_texture_slot(logical_device, encoder, global, texture)?;
             } else {
                 let view = unsafe {
                     texture.newTextureViewWithPixelFormat_textureType_levels_slices(
@@ -88,7 +90,7 @@ fn register_texture_slots_inner(
                 }
                 .map(mtl::Texture::from)
                 .context("newTextureViewWithPixelFormat returned nil")?;
-                encode_texture_slot(&logical_device.argument_buffer, encoder, global, &view)?;
+                encode_texture_slot(logical_device, encoder, global, &view)?;
                 storage_views.push(view);
             }
             storage_arg_indices.push(local);
@@ -102,9 +104,9 @@ fn register_texture_slots_inner(
     let sampled_arg_buffer_index = if has_sampled {
         let local = logical_device.resource_registry.register_texture(handle)?;
         encode_texture_slot(
-            &logical_device.argument_buffer,
+            logical_device,
             &logical_device.texture_encoder,
-            ResourceRegistry::texture_global_index(local),
+            logical_device.resource_registry.texture_global_index(local),
             texture,
         )?;
         Some(local)
@@ -130,8 +132,8 @@ pub(in crate::backend::metal) fn create(
 ) -> Result<TextureHandle> {
     extent.validate()?;
     anyhow::ensure!(
-        extent.width <= 16384 && extent.height <= 16384,
-        "texture extent {}x{} exceeds Metal 2D limit 16384",
+        extent.width <= MAX_TEXTURE_DIMENSION_2D && extent.height <= MAX_TEXTURE_DIMENSION_2D,
+        "texture extent {}x{} exceeds Metal 2D limit {MAX_TEXTURE_DIMENSION_2D}",
         extent.width,
         extent.height
     );

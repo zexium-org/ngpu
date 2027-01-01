@@ -1,8 +1,8 @@
 use super::helpers::{wait_for_fence, wait_frame_latency};
 use super::{
-    Context, ContextHandle, DeviceHandle, Dx12State, FrameToken, MAX_FRAMES_IN_FLIGHT, MutexExt,
-    Result, RwLockExt, SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat,
-    TextureHandle, TextureKind, dxgi_to_format, saturating_u32, texture,
+    Context, ContextHandle, DeviceHandle, Dx12State, FrameToken, MutexExt, Result, RwLockExt,
+    SurfaceHandle, SwapchainImageHandle, TextureFlags, TextureFormat, TextureHandle, TextureKind,
+    dxgi_to_format, saturating_u32, texture,
 };
 
 /// Binds the per-buffer UAV scratch texture for `frame.texture()`; backbuffers
@@ -105,7 +105,7 @@ pub(in crate::backend::dx12) fn acquire(
             .context("Invalid surface handle")?;
         surface.current_texture_handle = Some(tex_handle);
         surface.pending_acquire_count = surface.pending_acquire_count.saturating_add(1);
-        surface.current_frame = (present_slot + 1) % MAX_FRAMES_IN_FLIGHT;
+        surface.current_frame = (present_slot + 1) % surface.frames_in_flight.get() as usize;
     }
 
     if let Some(sc_arc) = state.contexts.map.read_unpoisoned().get(&ctx) {

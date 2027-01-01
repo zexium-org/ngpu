@@ -1,7 +1,7 @@
 use super::types_a::MockBackend;
 use super::types_b::MockTexture;
 #[cfg(feature = "graphics")]
-use super::types_b::{MOCK_SWAPCHAIN_IMAGES, MockPipeline, MockRenderTarget, MockSurface};
+use super::types_b::{MockPipeline, MockRenderTarget, MockSurface};
 use super::*;
 
 impl MockBackend {
@@ -182,6 +182,7 @@ impl MockBackend {
                 width,
                 height,
                 format: self.default_surface_format,
+                frames_in_flight: config.resolved_frames_in_flight(),
                 next_image: 0,
                 current_image: None,
                 current_texture_handle: None,
@@ -227,7 +228,7 @@ impl MockBackend {
                     .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
                 let frame_slot = u32::try_from(surf.next_image)?;
                 surf.next_image =
-                    ((frame_slot + 1) % MOCK_SWAPCHAIN_IMAGES) as SwapchainImageHandle;
+                    ((frame_slot + 1) % surf.frames_in_flight.get()) as SwapchainImageHandle;
                 surf.pending_frame_compute.clear();
                 (
                     frame_slot,
