@@ -2,8 +2,8 @@ use super::super::types::PsoCache;
 use super::*;
 use crate::types::ColorTargetState;
 use crate::types::{
-    BlendState, ColorWrites, CompareFunction, DepthFormat, DepthStencilState, PrimitiveTopology,
-    TextureFormat, VertexAttribute, VertexBufferLayout, VertexFormat,
+    Blend, BlendState, ColorWrites, CompareFunction, DepthFormat, DepthStencilState, DepthWrite,
+    PrimitiveTopology, RenderFormat, VertexAttribute, VertexBufferLayout, VertexFormat,
 };
 use std::collections::HashMap;
 use tempfile::TempDir;
@@ -39,7 +39,7 @@ fn base_gfx_key_args() -> (
     &'static [u8],
     VertexBufferLayout,
     PrimitiveTopology,
-    TextureFormat,
+    RenderFormat,
     Option<DepthStencilState>,
 ) {
     (
@@ -47,16 +47,16 @@ fn base_gfx_key_args() -> (
         b"fs bytecode",
         sample_vertex_layout(),
         PrimitiveTopology::TriangleList,
-        TextureFormat::R8Unorm,
+        RenderFormat::Rgba8Unorm,
         Some(DepthStencilState {
             format: DepthFormat::Depth24Plus,
-            depth_write_enabled: true,
+            depth_write: DepthWrite::Enabled,
             depth_compare: CompareFunction::Less,
         }),
     )
 }
 
-fn tgt(format: TextureFormat, blend: Option<BlendState>) -> [ColorTargetState; 1] {
+fn tgt(format: RenderFormat, blend: Blend) -> [ColorTargetState; 1] {
     [ColorTargetState {
         format,
         blend,
@@ -72,7 +72,7 @@ fn graphics_pso_key_sensitive_to_vs() {
         fs,
         &vl,
         topo,
-        &tgt(tf, None),
+        &tgt(tf, Blend::Replace),
         ds.as_ref(),
         crate::types::SampleCount::X1,
     );
@@ -83,7 +83,7 @@ fn graphics_pso_key_sensitive_to_vs() {
             fs,
             &vl,
             topo,
-            &tgt(tf, None),
+            &tgt(tf, Blend::Replace),
             ds.as_ref(),
             crate::types::SampleCount::X1
         ),
@@ -98,7 +98,7 @@ fn graphics_pso_key_sensitive_to_fs() {
         b"fs_a",
         &vl,
         topo,
-        &tgt(tf, None),
+        &tgt(tf, Blend::Replace),
         ds.as_ref(),
         crate::types::SampleCount::X1,
     );
@@ -109,7 +109,7 @@ fn graphics_pso_key_sensitive_to_fs() {
             b"fs_b",
             &vl,
             topo,
-            &tgt(tf, None),
+            &tgt(tf, Blend::Replace),
             ds.as_ref(),
             crate::types::SampleCount::X1
         ),
@@ -127,7 +127,7 @@ fn graphics_pso_key_sensitive_to_topology() {
             fs,
             &vl,
             tri,
-            &tgt(tf, None),
+            &tgt(tf, Blend::Replace),
             ds.as_ref(),
             crate::types::SampleCount::X1
         ),
@@ -136,7 +136,7 @@ fn graphics_pso_key_sensitive_to_topology() {
             fs,
             &vl,
             line,
-            &tgt(tf, None),
+            &tgt(tf, Blend::Replace),
             ds.as_ref(),
             crate::types::SampleCount::X1
         ),
@@ -152,7 +152,7 @@ fn graphics_pso_key_sensitive_to_target_format() {
             fs,
             &vl,
             topo,
-            &tgt(TextureFormat::R8Unorm, None),
+            &tgt(RenderFormat::Rgba8Unorm, Blend::Replace),
             ds.as_ref(),
             crate::types::SampleCount::X1
         ),
@@ -161,7 +161,7 @@ fn graphics_pso_key_sensitive_to_target_format() {
             fs,
             &vl,
             topo,
-            &tgt(TextureFormat::Rgba32Float, None),
+            &tgt(RenderFormat::Rgba32Float, Blend::Replace),
             ds.as_ref(),
             crate::types::SampleCount::X1
         ),
@@ -173,7 +173,7 @@ fn graphics_pso_key_sensitive_to_depth_stencil() {
     let (vs, fs, vl, topo, tf, _) = base_gfx_key_args();
     let ds = DepthStencilState {
         format: DepthFormat::Depth32Float,
-        depth_write_enabled: false,
+        depth_write: DepthWrite::Disabled,
         depth_compare: CompareFunction::Always,
     };
     assert_ne!(
@@ -182,7 +182,7 @@ fn graphics_pso_key_sensitive_to_depth_stencil() {
             fs,
             &vl,
             topo,
-            &tgt(tf, None),
+            &tgt(tf, Blend::Replace),
             None,
             crate::types::SampleCount::X1
         ),
@@ -191,7 +191,7 @@ fn graphics_pso_key_sensitive_to_depth_stencil() {
             fs,
             &vl,
             topo,
-            &tgt(tf, None),
+            &tgt(tf, Blend::Replace),
             Some(&ds),
             crate::types::SampleCount::X1
         ),
@@ -206,7 +206,7 @@ fn graphics_pso_key_sensitive_to_blend() {
         fs,
         &vl,
         topo,
-        &tgt(tf, None),
+        &tgt(tf, Blend::Replace),
         ds.as_ref(),
         crate::types::SampleCount::X1,
     );
@@ -215,7 +215,7 @@ fn graphics_pso_key_sensitive_to_blend() {
         fs,
         &vl,
         topo,
-        &tgt(tf, Some(BlendState::ALPHA)),
+        &tgt(tf, Blend::State(BlendState::ALPHA)),
         ds.as_ref(),
         crate::types::SampleCount::X1,
     );
@@ -224,7 +224,7 @@ fn graphics_pso_key_sensitive_to_blend() {
         fs,
         &vl,
         topo,
-        &tgt(tf, Some(BlendState::ADDITIVE)),
+        &tgt(tf, Blend::State(BlendState::ADDITIVE)),
         ds.as_ref(),
         crate::types::SampleCount::X1,
     );
@@ -235,7 +235,7 @@ fn graphics_pso_key_sensitive_to_blend() {
 #[test]
 fn graphics_pso_key_sensitive_to_target_count_and_mask() {
     let (vs, fs, vl, topo, tf, ds) = base_gfx_key_args();
-    let one = tgt(tf, None)[0];
+    let one = tgt(tf, Blend::Replace)[0];
     let masked = ColorTargetState {
         write_mask: ColorWrites::RED,
         ..one

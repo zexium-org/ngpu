@@ -8,19 +8,195 @@ use crate::slang::{GpuType, LayoutCheck, OwnedLayoutCheck};
 use crate::types::OptimizationLevel;
 use anyhow::Context;
 use std::borrow::Cow;
+use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
 
-pub struct ShaderModule {
+pub struct ShaderModuleInner {
     device: Runtime,
     backend: SharedBackend,
-    pub(crate) handle: ShaderHandle,
+    pub handle: ShaderHandle,
     /// Everything needed to compile this module again (or a variant of it).
     provenance: Arc<ShaderProvenance>,
     /// Post-virtual-main source, filled on first compile / [`Self::effective_source`].
     effective_source: OnceLock<Arc<str>>,
 }
 
-impl ShaderModule {
+mod stage_sealed {
+    pub trait Sealed {}
+}
+
+/// Shader stage marker for [`ShaderModule`]. Sealed: the stage set
+/// is fixed by the entry-point conventions below.
+pub trait ShaderStage: stage_sealed::Sealed {
+    /// Attribute marking the entry point, e.g. `ngpu_compute`.
+    const ATTRIBUTE: &'static str;
+    /// Entry-point function name, e.g. `cs_main`.
+    const ENTRY: &'static str;
+    /// Stage name for validation messages.
+    const NAME: &'static str;
+}
+
+macro_rules! shader_stage {
+    ($name:ident, $attribute:literal, $entry:literal, $label:literal) => {
+        #[doc = concat!("Shader stage marker: ", $label, ".")]
+        pub struct $name;
+        impl stage_sealed::Sealed for $name {}
+        impl ShaderStage for $name {
+            const ATTRIBUTE: &'static str = $attribute;
+            const ENTRY: &'static str = $entry;
+            const NAME: &'static str = $label;
+        }
+    };
+}
+
+shader_stage!(ComputeStage, "ngpu_compute", "cs_main", "compute");
+shader_stage!(VertexStage, "ngpu_vertex", "vs_main", "vertex");
+shader_stage!(FragmentStage, "ngpu_fragment", "fs_main", "fragment");
+shader_stage!(MeshStage, "ngpu_mesh", "mesh_main", "mesh");
+shader_stage!(
+    AmplificationStage,
+    "ngpu_amplification",
+    "amp_main",
+    "amplification"
+);
+shader_stage!(RayGenStage, "ngpu_raygen", "rgen_main", "ray generation");
+shader_stage!(MissStage, "ngpu_miss", "rmiss_main", "miss");
+shader_stage!(
+    ClosestHitStage,
+    "ngpu_closesthit",
+    "rchit_main",
+    "closest hit"
+);
+
+/// Stage not yet proven.
+///
+/// The module may hold several entry points. Narrow it with [`ShaderModule::view`] before pipeline creation;
+/// pipeline descriptors only accept staged modules, so swapping
+/// vertex and fragment modules is a compile error.
+pub struct Unstaged;
+impl stage_sealed::Sealed for Unstaged {}
+
+/// Compiled shader module proven to provide stage `S`.
+///
+/// The proof is baked once, when the module is staged: the source
+/// must declare the stage attribute or entry point. Entry-point
+/// linking itself remains a runtime check at pipeline creation.
+pub struct ShaderModule<S = Unstaged> {
+    inner: Arc<ShaderModuleInner>,
+    marker: PhantomData<S>,
+}
+
+impl<S> ShaderModule<S> {
+    fn from_inner(inner: ShaderModuleInner) -> Self {
+        Self {
+            inner: Arc::new(inner),
+            marker: PhantomData,
+        }
+    }
+
+    /// Variant with merged defines (extra keys win); original unchanged.
+    ///
+    /// # Errors
+    /// Operation fails.
+    pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
+        let module = ShaderModule::<Unstaged>::from_provenance(
+            &self.inner.device,
+            &self.inner.provenance,
+            extra_defines,
+        )?;
+        Ok(Self {
+            inner: module.inner,
+            marker: PhantomData,
+        })
+    }
+
+    pub(crate) fn handle(&self) -> ShaderHandle {
+        self.inner.handle
+    }
+
+    pub(crate) fn source(&self) -> &str {
+        &self.inner.provenance.source
+    }
+
+    pub(crate) fn search_paths(&self) -> &[String] {
+        &self.inner.provenance.search_paths
+    }
+
+    pub(crate) fn defines(&self) -> &[(String, String)] {
+        &self.inner.provenance.defines
+    }
+
+    pub(crate) fn optimization_level(&self) -> crate::types::OptimizationLevel {
+        self.inner.provenance.optimization_level
+    }
+
+    pub(crate) fn layout_checks(&self) -> &[OwnedLayoutCheck] {
+        &self.inner.provenance.layout_checks
+    }
+
+    /// Post-virtual-main translation unit, computed once per module.
+    pub(crate) fn effective_source(&self) -> &str {
+        self.inner
+            .effective_source
+            .get_or_init(|| {
+                match crate::slang::virtual_main::effective_slang_source_for_compile(
+                    &self.inner.provenance.source,
+                ) {
+                    Cow::Borrowed(_) => Arc::clone(&self.inner.provenance.source),
+                    Cow::Owned(transformed) => Arc::from(transformed),
+                }
+            })
+            .as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn effective_source_arc(&self) -> Arc<str> {
+        self.effective_source();
+        Arc::clone(
+            self.inner
+                .effective_source
+                .get()
+                .expect("initialized above"),
+        )
+    }
+}
+
+impl ShaderModule<Unstaged> {
+    /// Prove this module provides stage `S`, sharing the compiled
+    /// module: one source holding vertex and fragment entries yields
+    /// both views without recompiling.
+    ///
+    /// # Errors
+    /// The source declares neither the stage attribute nor its
+    /// entry-point name.
+    pub fn view<S: ShaderStage>(&self) -> Result<ShaderModule<S>> {
+        let source = self.source();
+        if !source.contains(S::ATTRIBUTE) && !source.contains(S::ENTRY) {
+            return Err(crate::error::NgpuError::Validation(format!(
+                "shader module declares no {} entry point ([{}] / {})",
+                S::NAME,
+                S::ATTRIBUTE,
+                S::ENTRY
+            )));
+        }
+        Ok(ShaderModule {
+            inner: Arc::clone(&self.inner),
+            marker: PhantomData,
+        })
+    }
+}
+
+impl<S: ShaderStage> ShaderModule<S> {
+    /// Compile Slang source directly as stage `S`.
+    ///
+    /// # Errors
+    /// Compilation fails, or the source declares no `S` entry point.
+    pub fn from_slang_stage(device: &Runtime, source: &str) -> Result<Self> {
+        ShaderModule::<Unstaged>::from_slang(device, source)?.view()
+    }
+}
+
+impl ShaderModule<Unstaged> {
     /// Compile Slang source; registered libraries are importable.
     ///
     /// # Errors
@@ -267,14 +443,6 @@ impl ShaderModule {
         )
     }
 
-    /// Variant with merged defines (extra keys win); original unchanged.
-    ///
-    /// # Errors
-    /// Operation fails.
-    pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
-        Self::from_provenance(&self.device, &self.provenance, extra_defines)
-    }
-
     /// Compile a module from another module's retained inputs plus `extra_defines`.
     pub(crate) fn from_provenance(
         device: &Runtime,
@@ -340,7 +508,7 @@ impl ShaderModule {
 
         tracing::debug!("Shader module created");
 
-        Ok(Self {
+        Ok(Self::from_inner(ShaderModuleInner {
             device: device.clone(),
             backend: Arc::clone(&device.inner.backend),
             handle,
@@ -352,51 +520,11 @@ impl ShaderModule {
                 layout_checks,
             )),
             effective_source: OnceLock::new(),
-        })
-    }
-
-    pub(crate) fn source(&self) -> &str {
-        &self.provenance.source
-    }
-
-    pub(crate) fn search_paths(&self) -> &[String] {
-        &self.provenance.search_paths
-    }
-
-    pub(crate) fn defines(&self) -> &[(String, String)] {
-        &self.provenance.defines
-    }
-
-    pub(crate) fn optimization_level(&self) -> crate::types::OptimizationLevel {
-        self.provenance.optimization_level
-    }
-
-    pub(crate) fn layout_checks(&self) -> &[OwnedLayoutCheck] {
-        &self.provenance.layout_checks
-    }
-
-    /// Post-virtual-main translation unit, computed once per module.
-    pub(crate) fn effective_source(&self) -> &str {
-        self.effective_source
-            .get_or_init(|| {
-                match crate::slang::virtual_main::effective_slang_source_for_compile(
-                    &self.provenance.source,
-                ) {
-                    Cow::Borrowed(_) => Arc::clone(&self.provenance.source),
-                    Cow::Owned(transformed) => Arc::from(transformed),
-                }
-            })
-            .as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn effective_source_arc(&self) -> Arc<str> {
-        self.effective_source();
-        Arc::clone(self.effective_source.get().expect("initialized above"))
+        }))
     }
 }
 
-impl Drop for ShaderModule {
+impl Drop for ShaderModuleInner {
     fn drop(&mut self) {
         tracing::trace!("Destroying shader module");
         {

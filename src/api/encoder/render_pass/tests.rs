@@ -4,12 +4,13 @@ mod depth;
 use super::super::{Access, CommandEncoder, ResourceUse};
 use super::*;
 use crate::api::{
-    ComputePipeline, ComputePipelineDesc, Device, Queue, RenderPipeline, RenderPipelineDesc,
-    RenderTarget, RenderTargetDesc, Result, ShaderDesc, Texture, TextureDesc,
+    ComputePipeline, ComputePipelineDesc, Device, Extent2D, MipLevels, Queue, RenderPipeline,
+    RenderPipelineDesc, RenderTarget, RenderTargetDesc, Result, ShaderDesc, StorageFormat, Texture,
+    TextureDesc, TextureKindDesc,
 };
 use crate::types::{
-    Color, ColorTargetState, PrimitiveTopology, ResourceAccess, SampleCount, TextureFlags,
-    TextureFormat, TextureKind, VertexBufferLayout,
+    Color, ColorTargetState, PrimitiveTopology, RenderFormat, ResourceAccess, SampleCount,
+    TextureFlags, VertexBufferLayout,
 };
 
 pub(super) struct Fixture {
@@ -28,9 +29,11 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
     let (device, queue) =
         Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: crate::types::nonzero_u32::<8>(),
-        height: crate::types::nonzero_u32::<8>(),
-        color_formats: vec![TextureFormat::Rgba8Unorm],
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<8>(),
+            crate::types::nonzero_u32::<8>(),
+        ),
+        color_formats: vec![RenderFormat::Rgba8Unorm],
         depth: None,
         sample_count: SampleCount::X1,
     })?;
@@ -40,12 +43,12 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
         gpu_types: &[],
     })?;
     let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-        vertex: &shader,
-        fragment: &shader,
+        vertex: &shader.view()?,
+        fragment: &shader.view()?,
         vertex_layout: VertexBufferLayout::empty(),
         topology: PrimitiveTopology::TriangleList,
         targets: &[ColorTargetState {
-            format: TextureFormat::Rgba8Unorm,
+            format: RenderFormat::Rgba8Unorm,
             ..Default::default()
         }],
         depth_stencil: None,
@@ -53,7 +56,7 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
     })?;
     // Pipeline matching the sampled id kind (Texture); mip generation
     // (StorageImage x2) would now fail kind validation.
-    let compute_shader = device.create_shader(&ShaderDesc {
+    let compute_shader = device.create_compute_shader(&ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
                  void cs_main(Interpolated<float4> tex, ThreadId id) {}",
@@ -75,12 +78,15 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
 pub(super) fn texture(device: &Device) -> Result<Texture> {
     device.create_texture(&TextureDesc {
         label: None,
-        width: crate::types::nonzero_u32::<8>(),
-        height: crate::types::nonzero_u32::<8>(),
-        format: TextureFormat::Rgba8Unorm,
-        kind: TextureKind::DirectInterpolated,
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<8>(),
+            crate::types::nonzero_u32::<8>(),
+        ),
+        kind: TextureKindDesc::DirectInterpolated {
+            format: StorageFormat::Rgba8Unorm,
+        },
         flags: TextureFlags::empty(),
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     })
 }
 
@@ -103,8 +109,8 @@ impl Fixture {
             colors: &colors,
             depth_clear: None,
         };
-        let mut pass = encoder.begin_render_pass(&desc);
-        pass.set_pipeline(&self.render_pipeline);
+        let pass = encoder.begin_render_pass(&desc);
+        let mut pass = pass.set_pipeline(&self.render_pipeline);
         if let Some(texture) = declared {
             pass.declare_uses(&[ResourceUse::texture(texture, Access::Read)]);
         }
@@ -126,8 +132,8 @@ impl Fixture {
         declared: Option<(&Texture, Access)>,
         bound: Option<&Texture>,
     ) {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(&self.compute_pipeline);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(&self.compute_pipeline);
         if let Some((texture, access)) = declared {
             pass.declare_uses(&[ResourceUse::texture(texture, access)]);
         }

@@ -289,7 +289,7 @@ impl GpuBackendMut for Dx12Backend {
     fn import_external_texture(
         &mut self,
         device_handle: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         texture::import_external(&self.state, device_handle, desc)
     }

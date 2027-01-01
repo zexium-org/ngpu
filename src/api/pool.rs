@@ -23,19 +23,16 @@ impl TryFrom<&TextureDesc<'_>> for PoolKey {
     fn try_from(desc: &TextureDesc<'_>) -> Result<Self> {
         let TextureDesc {
             label: _,
-            width,
-            height,
-            format,
+            extent,
             kind,
             flags,
             mip_levels,
         } = *desc;
-        let (width, height) = (width.get(), height.get());
+        let (width, height) = (extent.width().get(), extent.height().get());
         let full_chain = crate::texture::full_mip_chain_len(width, height);
-        let resolved_mips = if mip_levels == 0 {
-            full_chain
-        } else {
-            mip_levels
+        let resolved_mips = match mip_levels {
+            crate::types::MipLevels::Full => full_chain,
+            crate::types::MipLevels::Count(count) => count.get(),
         };
         if resolved_mips > full_chain {
             return Err(NgpuError::Validation(format!(
@@ -44,8 +41,8 @@ impl TryFrom<&TextureDesc<'_>> for PoolKey {
         }
         Ok(Self::new(
             (width, height, resolved_mips),
-            format,
-            kind,
+            kind.format(),
+            kind.kind(),
             flags,
         ))
     }
@@ -182,7 +179,7 @@ impl Drop for PooledTexture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{TextureFlags, TextureFormat, TextureKind};
+    use crate::types::{Extent2D, MipLevels, SampledFormat, TextureFlags, TextureKindDesc};
 
     fn fixture() -> (Device, Queue) {
         Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
@@ -191,12 +188,15 @@ mod tests {
     fn desc(width: u32) -> TextureDesc<'static> {
         TextureDesc {
             label: Some("pooled"),
-            width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-            height: crate::types::nonzero_u32::<8>(),
-            format: TextureFormat::Rgba8Unorm,
-            kind: TextureKind::default(),
+            extent: Extent2D::new(
+                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+                crate::types::nonzero_u32::<8>(),
+            ),
+            kind: TextureKindDesc::Interpolated {
+                format: SampledFormat::Rgba8Unorm,
+            },
             flags: TextureFlags::empty(),
-            mip_levels: 1,
+            mip_levels: MipLevels::ONE,
         }
     }
 
@@ -219,7 +219,7 @@ mod tests {
         let (device, queue) = fixture();
         let pool = TexturePool::new(&device, &queue, 1 << 20);
         let shader = device
-            .create_shader(&ShaderDesc {
+            .create_compute_shader(&ShaderDesc {
                 label: None,
                 source: crate::shaders::GENERATE_MIPMAP,
                 gpu_types: &[],
@@ -234,8 +234,8 @@ mod tests {
         let submit = |texture: &Texture, access: Access| {
             let mut encoder = device.create_command_encoder(None);
             {
-                let mut pass = encoder.begin_compute_pass(None);
-                pass.set_pipeline(&pipeline);
+                let pass = encoder.begin_compute_pass(None);
+                let mut pass = pass.set_pipeline(&pipeline);
                 pass.declare_uses(&[ResourceUse::texture(texture, access)]);
                 pass.dispatch_workgroups(
                     crate::types::WorkgroupCount::ONE,
@@ -286,7 +286,9 @@ mod tests {
         let pool = TexturePool::new(&device, &queue, 1);
         for mip_levels in [5, u32::MAX] {
             let mut invalid = desc(8);
-            invalid.mip_levels = mip_levels;
+            invalid.mip_levels = MipLevels::Count(
+                std::num::NonZeroU32::new(mip_levels).unwrap_or(std::num::NonZeroU32::MIN),
+            );
             let Err(error) = pool.acquire(&invalid) else {
                 panic!("mip_levels {mip_levels} must be rejected");
             };
@@ -310,14 +312,14 @@ mod tests {
         let (device, queue) = fixture();
         let pool = TexturePool::new(&device, &queue, 1 << 20);
         let mut automatic = desc(8);
-        automatic.mip_levels = 0;
+        automatic.mip_levels = MipLevels::Full;
         let pooled = pool.acquire(&automatic).unwrap();
         assert_eq!(pooled.texture().mip_levels(), 4);
         let raw = pooled.texture().raw();
         drop(pooled);
-        // Explicit full-chain count keys identically to automatic 0.
+        // Explicit full-chain count keys identically to Full.
         let mut explicit = desc(8);
-        explicit.mip_levels = 4;
+        explicit.mip_levels = MipLevels::Count(crate::types::nonzero_u32::<4>());
         let reused = pool.acquire(&explicit).unwrap();
         assert_eq!(reused.texture().raw(), raw);
     }

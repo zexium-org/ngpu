@@ -10,8 +10,8 @@
 //! which stage never completed; bisect by drop order from there.
 
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferFlags, BufferInitDesc, BufferKind,
-    ComputePipeline, ComputePipelineDesc, Device, Instance, NgpuError, Queue,
+    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage,
+    ComputePipeline, ComputePipelineDesc, Device, Instance, MemoryPlacement, NgpuError, Queue,
     RequestAdapterOptions, ResourceAccess, Result, RuntimeDescriptor, ShaderDesc,
 };
 
@@ -56,14 +56,16 @@ fn storage_buffer(device: &Device, words: u32) -> Result<Buffer> {
     device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("teardown"),
         contents: bytemuck::cast_slice(&values),
-        kind: BufferKind::Scattered,
-        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-        flags: BufferFlags::COPY_SRC,
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::COPY_SRC,
     })
 }
 
 fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
-    let shader = device.create_shader(&ShaderDesc {
+    let shader = device.create_compute_shader(&ShaderDesc {
         label: Some("double"),
         source: DOUBLE_SHADER,
         gpu_types: &[],
@@ -88,7 +90,7 @@ fn dispatch(rig: &Rig, pipeline: &ComputePipeline, buffer: &Buffer) -> Result<()
             buffer,
             Access::READ | Access::WRITE,
         )]);
-        pass.set_pipeline(pipeline);
+        let mut pass = pass.set_pipeline(pipeline);
         pass.set_bindings(&[read_write_binding(buffer)?], ngpu::api::PushWords::EMPTY);
         pass.dispatch_workgroups(
             ngpu::api::WorkgroupCount::new::<4>(),
@@ -113,9 +115,11 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
         let scratch = rig.device.create_buffer(&BufferDesc {
             label: Some("teardown-scratch"),
             size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-            flags: BufferFlags::COPY_SRC,
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC,
         })?;
         let pipeline = doubling_pipeline(&rig.device)?;
 

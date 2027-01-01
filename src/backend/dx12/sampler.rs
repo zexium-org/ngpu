@@ -11,7 +11,6 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &SamplerDesc,
 ) -> Result<SamplerHandle> {
-    validate_sampler_desc(desc)?;
     let logical_device = state
         .devices
         .logical
@@ -27,19 +26,19 @@ pub(super) fn create(
             desc.mag_filter,
             desc.mipmap_filter,
             desc.compare.is_some(),
-            anisotropy_level(desc.max_anisotropy) > 1,
+            anisotropy_level(desc.anisotropy.get()) > 1,
         ),
         AddressU: utils::address_mode_to_d3d12(desc.address_mode_u),
         AddressV: utils::address_mode_to_d3d12(desc.address_mode_v),
         AddressW: utils::address_mode_to_d3d12(desc.address_mode_w),
         MipLODBias: 0.0,
-        MaxAnisotropy: anisotropy_level(desc.max_anisotropy),
+        MaxAnisotropy: anisotropy_level(desc.anisotropy.get()),
         ComparisonFunc: desc
             .compare
             .map_or(D3D12_COMPARISON_FUNC_ALWAYS, utils::compare_to_d3d12),
         BorderColor: [0.0, 0.0, 0.0, 0.0],
-        MinLOD: desc.lod_min_clamp,
-        MaxLOD: desc.lod_max_clamp,
+        MinLOD: desc.lod.min(),
+        MaxLOD: desc.lod.max(),
     };
 
     let sampler_cpu_handle = unsafe {
@@ -105,26 +104,4 @@ fn anisotropy_level(ratio: f32) -> u32 {
         .rev()
         .find(|level| f32::from(*level) <= ratio)
         .map_or(1, u32::from)
-}
-
-/// D3D12 requires `0 <= MinLOD <= MaxLOD` and finite values; NaN or inverted
-/// clamps are debug-layer errors with undefined sampling.
-fn validate_sampler_desc(desc: &SamplerDesc) -> Result<()> {
-    anyhow::ensure!(
-        desc.max_anisotropy.is_finite(),
-        "sampler max_anisotropy must be finite, got {}",
-        desc.max_anisotropy
-    );
-    anyhow::ensure!(
-        desc.lod_min_clamp.is_finite() && desc.lod_min_clamp >= 0.0,
-        "sampler lod_min_clamp must be finite and >= 0, got {}",
-        desc.lod_min_clamp
-    );
-    anyhow::ensure!(
-        desc.lod_max_clamp.is_finite() && desc.lod_max_clamp >= desc.lod_min_clamp,
-        "sampler lod_max_clamp must be finite and >= lod_min_clamp ({}), got {}",
-        desc.lod_min_clamp,
-        desc.lod_max_clamp
-    );
-    Ok(())
 }

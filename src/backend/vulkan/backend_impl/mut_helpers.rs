@@ -99,7 +99,7 @@ impl VulkanBackend {
     pub(super) fn import_external_texture_impl(
         &self,
         device_handle: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         external::import(
             &self.state.instance,

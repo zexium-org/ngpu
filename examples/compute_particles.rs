@@ -3,13 +3,14 @@
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, ColorAttachment, ComputePipeline,
-    ComputePipelineDesc, Device, Maintain, Queue, RenderPassDesc, RenderPipeline,
-    RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, SubmissionIndex, Usage,
+    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage,
+    ColorAttachment, ComputePipeline, ComputePipelineDesc, Device, Maintain, MemoryPlacement,
+    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage,
+    SubmissionIndex, Usage,
 };
 use ngpu::api::{
-    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, VertexBufferLayout,
+    Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, VertexBufferLayout,
 };
 use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
@@ -133,7 +134,7 @@ impl RenderState {
             None => Output::capture(&device, &queue)?,
         };
 
-        let compute_shader = device.create_shader(&ShaderDesc {
+        let compute_shader = device.create_compute_shader(&ShaderDesc {
             label: Some("particle_update"),
             source: include_str!("../shaders/particle_update.slang"),
             gpu_types: &[Particle::GPU_TYPE, SimParams::GPU_TYPE],
@@ -147,16 +148,17 @@ impl RenderState {
         let particle_buffer = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("particles"),
             contents: bytemuck::cast_slice(&initial_particles()),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::stride_of::<Particle>()),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::stride_of::<Particle>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })?;
         let params_buffer = device.create_buffer(&BufferDesc {
             label: Some("sim_params"),
             size: ngpu::api::nonzero_u64::<{ size_of::<SimParams>() as u64 }>(),
-            kind: BufferKind::Broadcast,
-            element_stride: None,
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::BROADCAST,
+            usage: BufferUsage::empty(),
         })?;
 
         let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
@@ -164,8 +166,8 @@ impl RenderState {
             shader: &compute_shader,
         })?;
         let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &render_shader,
-            fragment: &render_shader,
+            vertex: &render_shader.view()?,
+            fragment: &render_shader.view()?,
             vertex_layout: VertexBufferLayout::empty(),
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
@@ -216,8 +218,8 @@ impl RenderState {
             after: usage(Access::Write, Stage::Compute),
         }]);
         {
-            let mut pass = encoder.begin_compute_pass(Some("update_particles"));
-            pass.set_pipeline(&self.compute_pipeline);
+            let pass = encoder.begin_compute_pass(Some("update_particles"));
+            let mut pass = pass.set_pipeline(&self.compute_pipeline);
             pass.set_bindings(
                 &[
                     binding(particles, ResourceAccess::ReadWrite)?,
@@ -237,7 +239,7 @@ impl RenderState {
             after: usage(Access::Read, Stage::Render),
         }]);
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("particles"),
                 colors: &[ColorAttachment {
                     target: self.output.target(),
@@ -252,7 +254,7 @@ impl RenderState {
                 }],
                 depth_clear: None,
             });
-            pass.set_pipeline(&self.render_pipeline);
+            let mut pass = pass.set_pipeline(&self.render_pipeline);
             pass.set_bindings(
                 &[binding(particles, ResourceAccess::Read)?],
                 ngpu::api::PushWords::EMPTY,

@@ -3,9 +3,7 @@
 mod common;
 
 use common::Gpu;
-use ngpu::api::BufferFlags;
-use ngpu::api::BufferKind;
-use ngpu::api::{Buffer, BufferDesc, BufferInitDesc};
+use ngpu::api::{Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, MemoryPlacement};
 
 const THREADS: usize = 8;
 const BUFFERS_PER_THREAD: usize = 64;
@@ -27,9 +25,11 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
                     .create_buffer(&BufferDesc {
                         label: None,
                         size: ngpu::api::nonzero_u64::<{ BUFFER_BYTES as u64 }>(),
-                        kind: BufferKind::Scattered,
-                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                        flags: BufferFlags::empty(),
+                        kind: BufferKindDesc::Scattered {
+                            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                            placement: MemoryPlacement::DeviceLocal,
+                        },
+                        usage: BufferUsage::empty(),
                     })
                     .expect("create_buffer");
                 if index % 2 == 0 {
@@ -50,9 +50,11 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
         .create_buffer_init_sync(&BufferInitDesc {
             label: None,
             contents: &PROBE,
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-            flags: BufferFlags::COPY_SRC,
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC,
         })
         .expect("device usable after concurrent teardown");
     let mut readback = [0_u8; BUFFER_BYTES];

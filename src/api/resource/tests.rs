@@ -1,10 +1,10 @@
 use super::buffer::{Buffer, BufferDesc};
 use super::texture::TextureDesc;
-use crate::api::{Device, Result};
-use crate::error::NgpuError;
-use crate::types::{
-    BufferFlags, BufferKind, ResourceAccess, TextureFlags, TextureFormat, TextureKind,
+use crate::api::{
+    BufferKindDesc, BufferUsage, Device, Extent2D, MemoryPlacement, MipLevels, Result,
+    StorageFormat, TextureKindDesc,
 };
+use crate::types::{ResourceAccess, SampledFormat, TextureFlags, TextureFormat};
 
 const THREADS: usize = 8;
 const BUFFERS_PER_THREAD: usize = 100;
@@ -13,52 +13,50 @@ fn desc() -> BufferDesc<'static> {
     BufferDesc {
         label: None,
         size: crate::types::nonzero_u64::<256>(),
-        kind: BufferKind::Scattered,
-        element_stride: Some(crate::types::nonzero_u32::<4>()),
-        flags: BufferFlags::empty(),
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(crate::types::nonzero_u32::<4>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::empty(),
     }
 }
 
-fn texture_desc(format: TextureFormat, kind: TextureKind) -> TextureDesc<'static> {
+fn texture_desc(kind: TextureKindDesc) -> TextureDesc<'static> {
     TextureDesc {
         label: None,
-        width: crate::types::nonzero_u32::<4>(),
-        height: crate::types::nonzero_u32::<4>(),
-        format,
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<4>(),
+            crate::types::nonzero_u32::<4>(),
+        ),
         kind,
         flags: TextureFlags::empty(),
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     }
 }
 
-/// sRGB + storage kind is rejected before the backend sees it (a typed
-/// sRGB UAV removes the DX12 device); sampled sRGB and storage UNORM
-/// stay legal.
+/// sRGB storage is unrepresentable: `StorageFormat` has no sRGB
+/// variant (a typed sRGB UAV removes the DX12 device), while sampled
+/// sRGB and storage UNORM stay legal.
 #[test]
-fn srgb_storage_texture_is_a_validation_error() -> Result<()> {
+fn srgb_storage_texture_is_unrepresentable() -> Result<()> {
+    for format in [TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb] {
+        assert_eq!(StorageFormat::from_texture_format(format), None);
+        assert!(SampledFormat::from_texture_format(format).is_some());
+    }
     let runtime = (*crate::test_support::mock_runtime()).clone();
     let (device, _queue) = Device::new(runtime.clone())?;
     let mut kept = Vec::new();
-    for format in [TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb] {
-        for kind in [TextureKind::Direct, TextureKind::DirectInterpolated] {
-            let Err(error) = device.create_texture(&texture_desc(format, kind)) else {
-                return Err(NgpuError::Validation(format!(
-                    "{format:?} + {kind:?} was not rejected"
-                )));
-            };
-            assert!(
-                matches!(&error, NgpuError::Validation(message) if message.contains("sRGB")),
-                "{format:?} + {kind:?}: unexpected error {error:?}"
-            );
-        }
-        kept.push(device.create_texture(&texture_desc(format, TextureKind::Interpolated))?);
+    for format in [SampledFormat::Rgba8UnormSrgb, SampledFormat::Bgra8UnormSrgb] {
+        kept.push(device.create_texture(&texture_desc(TextureKindDesc::Interpolated { format }))?);
     }
-    for format in [TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Unorm] {
-        for kind in [TextureKind::Direct, TextureKind::DirectInterpolated] {
-            kept.push(device.create_texture(&texture_desc(format, kind))?);
+    for format in [StorageFormat::Rgba8Unorm, StorageFormat::Bgra8Unorm] {
+        for kind in [
+            TextureKindDesc::Direct { format },
+            TextureKindDesc::DirectInterpolated { format },
+        ] {
+            kept.push(device.create_texture(&texture_desc(kind))?);
         }
     }
-    // Only the six legal creations reached the backend.
     assert_eq!(kept.len(), 6);
     runtime.with_mock_backend(|mock| assert_eq!(mock.texture_count(), 6))?;
     Ok(())
@@ -72,12 +70,15 @@ fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Resul
     let buffer = device.create_buffer(&desc())?;
     let texture = device.create_texture(&TextureDesc {
         label: None,
-        width: crate::types::nonzero_u32::<4>(),
-        height: crate::types::nonzero_u32::<4>(),
-        format: TextureFormat::Rgba8Unorm,
-        kind: TextureKind::Direct,
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<4>(),
+            crate::types::nonzero_u32::<4>(),
+        ),
+        kind: TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
         flags: TextureFlags::empty(),
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     })?;
     runtime.with_mock_backend(|mock| {
         assert_eq!(mock.buffer_count(), 1);

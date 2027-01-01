@@ -338,12 +338,6 @@ pub enum TextureFormat {
 }
 
 impl TextureFormat {
-    /// sRGB-encoded formats; they have no typed storage (UAV) view, so
-    /// texture creation rejects them with a storage kind.
-    pub(crate) const fn is_srgb(self) -> bool {
-        matches!(self, Self::Rgba8UnormSrgb | Self::Bgra8UnormSrgb)
-    }
-
     #[must_use]
     pub const fn bytes_per_pixel(&self) -> u32 {
         match self {
@@ -360,6 +354,132 @@ impl TextureFormat {
         }
     }
 }
+
+/// Non-zero 2D extent in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Extent2D {
+    width: std::num::NonZeroU32,
+    height: std::num::NonZeroU32,
+}
+
+impl Extent2D {
+    #[must_use]
+    pub const fn new(width: std::num::NonZeroU32, height: std::num::NonZeroU32) -> Self {
+        Self { width, height }
+    }
+
+    #[must_use]
+    pub const fn width(self) -> std::num::NonZeroU32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(self) -> std::num::NonZeroU32 {
+        self.height
+    }
+}
+
+/// Mip chain length: the full chain to 1x1, or an explicit count.
+/// A count above the full chain for the extent is still a runtime
+/// error at creation, because the extent is a runtime value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MipLevels {
+    /// Full chain down to 1x1.
+    #[default]
+    Full,
+    /// Exactly this many levels.
+    Count(std::num::NonZeroU32),
+}
+
+impl MipLevels {
+    /// A single mip level.
+    pub const ONE: Self = Self::Count(std::num::NonZeroU32::MIN);
+}
+
+macro_rules! format_subset {
+    ($name:ident, $doc:literal, $default:ident, $($variant:ident),+ $(,)?) => {
+        #[doc = $doc]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+        pub enum $name {
+            #[default]
+            $default,
+            $($variant),+
+        }
+
+        impl $name {
+            /// The underlying texture format.
+            #[must_use]
+            pub const fn get(self) -> TextureFormat {
+                match self {
+                    Self::$default => TextureFormat::$default,
+                    $(Self::$variant => TextureFormat::$variant),+
+                }
+            }
+
+            /// Narrow a runtime format; `None` when it is not in this subset.
+            #[must_use]
+            pub fn from_texture_format(format: TextureFormat) -> Option<Self> {
+                let all = [Self::$default, $(Self::$variant),+];
+                let mut index = 0;
+                while let Some(candidate) = all.get(index) {
+                    if candidate.get() as u8 == format as u8 {
+                        return Some(*candidate);
+                    }
+                    index += 1;
+                }
+                None
+            }
+        }
+
+        impl From<$name> for TextureFormat {
+            fn from(format: $name) -> Self {
+                format.get()
+            }
+        }
+    };
+}
+
+format_subset!(
+    SampledFormat,
+    "Formats usable as a sampled (filtered) texture: every format.",
+    Rgba8Unorm,
+    R8Unorm,
+    Rg8Unorm,
+    Rgba8UnormSrgb,
+    Bgra8UnormSrgb,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float,
+    R32Float,
+    R16Unorm,
+    Rg16Unorm
+);
+
+format_subset!(
+    StorageFormat,
+    "Formats usable as a storage (UAV) texture. sRGB formats are excluded: they have no typed storage view on any backend.",
+    Rgba8Unorm,
+    R8Unorm,
+    Rg8Unorm,
+    Bgra8Unorm,
+    Rgba16Float,
+    Rgba32Float,
+    R32Float,
+    R16Unorm,
+    Rg16Unorm
+);
+
+format_subset!(
+    RenderFormat,
+    "Formats usable as a color attachment, matching the supported render-target format list in runtime capabilities.",
+    Rgba8Unorm,
+    Rgba8UnormSrgb,
+    Bgra8Unorm,
+    Bgra8UnormSrgb,
+    Rgba16Float,
+    Rgba32Float,
+    R32Float
+);
 
 /// Row alignment of depth copied into a buffer. Portable contract
 /// from D3D12 `D3D12_TEXTURE_DATA_PITCH_ALIGNMENT` (256), the

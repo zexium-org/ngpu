@@ -111,7 +111,8 @@ fn test_compare_function_default() {
 fn test_depth_stencil_state_default() {
     let state = DepthStencilState::default();
     assert_eq!(state.format, DepthFormat::Depth24Plus);
-    assert!(state.depth_write_enabled);
+    assert_eq!(state.depth_write, DepthWrite::Enabled);
+    assert!(state.depth_write.enabled());
     assert_eq!(state.depth_compare, CompareFunction::Less);
 }
 
@@ -169,8 +170,37 @@ fn test_sampler_desc_default() {
     assert_eq!(desc.mag_filter, FilterMode::Nearest);
     assert_eq!(desc.min_filter, FilterMode::Nearest);
     assert_eq!(desc.mipmap_filter, FilterMode::Nearest);
-    assert_eq!(desc.max_anisotropy, 1.0);
+    assert_eq!(desc.anisotropy, Anisotropy::DISABLED);
+    assert_eq!(desc.anisotropy.get(), 1.0);
     assert!(desc.compare.is_none());
-    assert_eq!(desc.lod_min_clamp, 0.0);
-    assert_eq!(desc.lod_max_clamp, 32.0);
+    assert_eq!(desc.lod, LodRange::DEFAULT);
+    assert_eq!(desc.lod.min(), 0.0);
+    assert_eq!(desc.lod.max(), 32.0);
+}
+
+#[test]
+fn test_anisotropy_new() {
+    assert_eq!(Anisotropy::default(), Anisotropy::DISABLED);
+    assert_eq!(Anisotropy::new(1.0), Some(Anisotropy::DISABLED));
+    assert_eq!(Anisotropy::new(0.5), Some(Anisotropy::DISABLED));
+    assert_eq!(Anisotropy::new(8.0).map(Anisotropy::get), Some(8.0));
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0] {
+        assert_eq!(Anisotropy::new(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn test_lod_range_new() {
+    assert_eq!(LodRange::default(), LodRange::DEFAULT);
+    let lod = LodRange::new(1.0, 4.0).expect("valid range");
+    assert_eq!((lod.min(), lod.max()), (1.0, 4.0));
+    for (min, max) in [
+        (-1.0, 32.0),
+        (4.0, 2.0),
+        (0.0, f32::INFINITY),
+        (f32::NAN, 32.0),
+        (0.0, f32::NAN),
+    ] {
+        assert_eq!(LodRange::new(min, max), None, "{min}..{max}");
+    }
 }

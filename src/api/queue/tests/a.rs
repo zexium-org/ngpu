@@ -210,12 +210,15 @@ fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
 
     let texture = device.create_texture(&TextureDesc {
         label: None,
-        width: crate::types::nonzero_u32::<4>(),
-        height: crate::types::nonzero_u32::<4>(),
-        format: TextureFormat::Rgba8Unorm,
-        kind: TextureKind::Direct,
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<4>(),
+            crate::types::nonzero_u32::<4>(),
+        ),
+        kind: TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
         flags: TextureFlags::empty(),
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     })?;
     let raw = BarrierResource::Texture(texture.raw());
     submit_declared_texture(&device, &queue, &texture, Access::Write)?;
@@ -239,8 +242,8 @@ fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
     submit_declared_buffer(&device, &queue, &target, Access::Write)?;
     let mut encoder = device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(&pipeline(&device)?);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(&pipeline(&device)?);
         pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
@@ -278,9 +281,11 @@ fn render_target_destroy_forgets_color_texture() -> Result<()> {
     use crate::api::RenderTargetDesc;
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: crate::types::nonzero_u32::<4>(),
-        height: crate::types::nonzero_u32::<4>(),
-        color_formats: vec![TextureFormat::Rgba8Unorm],
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<4>(),
+            crate::types::nonzero_u32::<4>(),
+        ),
+        color_formats: vec![RenderFormat::Rgba8Unorm],
         depth: None,
         sample_count: crate::types::SampleCount::X1,
     })?;

@@ -2,13 +2,13 @@
 //! Run: `cargo run --example depth_quads --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
-    RenderPipelineDesc, ShaderDesc,
+    Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, ColorAttachment, Device, MemoryPlacement,
+    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::api::{
-    BufferFlags, BufferKind, Color, ColorTargetState, CompareFunction, DepthFormat,
-    DepthStencilState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, StructuredBufferElement,
+    Color, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState, DepthWrite, Instance,
+    LoadOp, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp,
+    StructuredBufferElement,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
@@ -90,11 +90,13 @@ impl App {
         device.create_buffer_init_sync(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
-            kind: BufferKind::Scattered,
-            element_stride: u32::try_from(DepthVertex::gpu_element_stride())
-                .ok()
-                .and_then(std::num::NonZeroU32::new),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: u32::try_from(DepthVertex::gpu_element_stride())
+                    .ok()
+                    .and_then(std::num::NonZeroU32::new),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })
     }
 
@@ -116,8 +118,8 @@ impl App {
             gpu_types: &[],
         })?;
         let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader,
-            fragment: &shader,
+            vertex: &shader.view()?,
+            fragment: &shader.view()?,
             vertex_layout: DepthVertex::GPU_TYPE.vertex_buffer_layout()?,
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
@@ -126,7 +128,7 @@ impl App {
             }],
             depth_stencil: Some(DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: true,
+                depth_write: DepthWrite::Enabled,
                 depth_compare: CompareFunction::Less,
             }),
             sample_count: ngpu::api::SampleCount::X1,
@@ -183,7 +185,7 @@ impl App {
 
         let mut encoder = gpu.device.create_command_encoder(Some("depth_quads"));
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("depth_quads"),
                 colors: &[ColorAttachment {
                     target: gpu.output.target(),
@@ -193,7 +195,7 @@ impl App {
                 }],
                 depth_clear: Some(1.0),
             });
-            pass.set_pipeline(&gpu.pipeline);
+            let mut pass = pass.set_pipeline(&gpu.pipeline);
             for quad in [&gpu.warm, &gpu.cool] {
                 pass.set_vertex_buffer(quad, 0);
                 pass.draw(

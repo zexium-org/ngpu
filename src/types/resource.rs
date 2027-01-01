@@ -470,3 +470,154 @@ bitflags! {
         const ACCEL_INPUT = 1 << 5;
     }
 }
+
+/// Where a scattered buffer lives. Exclusive: the placement flags
+/// cannot be combined, so they are one enum instead of bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MemoryPlacement {
+    /// GPU-local, staged host transfers.
+    #[default]
+    DeviceLocal,
+    /// Host-read hint; semantics identical without it (staged copy).
+    CpuReadable,
+    /// GPU-local, no CPU mapping (Metal private); other backends ignore it.
+    GpuOnly,
+    /// Host-visible staging. Host writes do not queue-order behind
+    /// in-flight GPU readers: write only when settled or fresh.
+    CpuWritable,
+}
+
+/// Where a broadcast (uniform) buffer lives. CPU-readable/writable
+/// placements are scattered-only on every backend, so they do not
+/// exist here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BroadcastPlacement {
+    /// GPU-local, staged host transfers.
+    #[default]
+    DeviceLocal,
+    /// GPU-local, no CPU mapping (Metal private); other backends ignore it.
+    GpuOnly,
+}
+
+bitflags! {
+    /// Buffer uses orthogonal to kind and placement.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    pub struct BufferUsage: u32 {
+        const COPY_SRC = 1 << 0;
+        const COPY_DST = 1 << 1;
+        /// BLAS build input; Vulkan adds device-address/build-input usage.
+        const ACCEL_INPUT = 1 << 2;
+    }
+}
+
+/// Buffer kind with the fields each kind actually has: only
+/// scattered buffers carry an element stride and the full placement
+/// set, so invalid combinations cannot be expressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BufferKindDesc {
+    /// All threads read one address (uniform/constant buffer).
+    Broadcast { placement: BroadcastPlacement },
+    /// Any thread/address; views use the recorded element stride.
+    Scattered {
+        /// Structured-buffer element stride; `None` is a raw byte view.
+        element_stride: Option<NonZeroU32>,
+        placement: MemoryPlacement,
+    },
+}
+
+impl BufferKindDesc {
+    /// Broadcast buffer in device-local memory.
+    pub const BROADCAST: Self = Self::Broadcast {
+        placement: BroadcastPlacement::DeviceLocal,
+    };
+
+    /// Scattered raw-byte buffer in device-local memory.
+    pub const SCATTERED: Self = Self::Scattered {
+        element_stride: None,
+        placement: MemoryPlacement::DeviceLocal,
+    };
+
+    /// The plain kind, for resource queries.
+    #[must_use]
+    pub const fn kind(self) -> BufferKind {
+        match self {
+            Self::Broadcast { .. } => BufferKind::Broadcast,
+            Self::Scattered { .. } => BufferKind::Scattered,
+        }
+    }
+
+    /// Structured-buffer element stride (scattered only).
+    #[must_use]
+    pub const fn element_stride(self) -> Option<NonZeroU32> {
+        match self {
+            Self::Broadcast { .. } => None,
+            Self::Scattered { element_stride, .. } => element_stride,
+        }
+    }
+
+    /// Backend flag encoding of placement and usage.
+    pub(crate) fn flags(self, usage: BufferUsage) -> BufferFlags {
+        let mut flags = BufferFlags::empty();
+        flags.set(BufferFlags::COPY_SRC, usage.contains(BufferUsage::COPY_SRC));
+        flags.set(BufferFlags::COPY_DST, usage.contains(BufferUsage::COPY_DST));
+        flags.set(
+            BufferFlags::ACCEL_INPUT,
+            usage.contains(BufferUsage::ACCEL_INPUT),
+        );
+        match self {
+            Self::Broadcast { placement } => {
+                flags.set(
+                    BufferFlags::GPU_ONLY,
+                    placement == BroadcastPlacement::GpuOnly,
+                );
+            }
+            Self::Scattered { placement, .. } => match placement {
+                MemoryPlacement::DeviceLocal => {}
+                MemoryPlacement::CpuReadable => flags.insert(BufferFlags::CPU_READABLE),
+                MemoryPlacement::GpuOnly => flags.insert(BufferFlags::GPU_ONLY),
+                MemoryPlacement::CpuWritable => flags.insert(BufferFlags::CPU_WRITABLE),
+            },
+        }
+        flags
+    }
+}
+
+impl Default for BufferKindDesc {
+    fn default() -> Self {
+        Self::SCATTERED
+    }
+}
+
+/// Texture kind with the format subset each kind accepts: storage
+/// kinds take [`super::StorageFormat`], so an sRGB storage texture
+/// cannot be expressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextureKindDesc {
+    /// Filtered sampled image (`Texture2D` + sampler).
+    Interpolated { format: super::SampledFormat },
+    /// Direct storage image (`RWTexture2D`), no filtering.
+    Direct { format: super::StorageFormat },
+    /// UAV write plus SRV read on one texture.
+    DirectInterpolated { format: super::StorageFormat },
+}
+
+impl TextureKindDesc {
+    /// The plain kind, for resource queries.
+    #[must_use]
+    pub const fn kind(self) -> TextureKind {
+        match self {
+            Self::Interpolated { .. } => TextureKind::Interpolated,
+            Self::Direct { .. } => TextureKind::Direct,
+            Self::DirectInterpolated { .. } => TextureKind::DirectInterpolated,
+        }
+    }
+
+    /// The texture format.
+    #[must_use]
+    pub const fn format(self) -> super::TextureFormat {
+        match self {
+            Self::Interpolated { format } => format.get(),
+            Self::Direct { format } | Self::DirectInterpolated { format } => format.get(),
+        }
+    }
+}

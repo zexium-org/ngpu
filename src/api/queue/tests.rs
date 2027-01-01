@@ -1,12 +1,13 @@
 use super::super::*;
 use super::{Queue, SubmissionIndex};
 use crate::api::{
-    Access, BufferDesc, ComputePipeline, ComputePipelineDesc, Device, ResourceUse, ShaderDesc,
-    TextureDesc,
+    Access, BufferDesc, BufferKindDesc, BufferUsage, ComputePipeline, ComputePipelineDesc, Device,
+    Extent2D, MemoryPlacement, MipLevels, ResourceUse, ShaderDesc, StorageFormat, TextureDesc,
+    TextureKindDesc,
 };
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, ResourceBarrier};
 use crate::barrier::{Usage, UsageTracker};
-use crate::types::{BufferFlags, BufferKind, TextureFlags, TextureFormat, TextureKind};
+use crate::types::TextureFlags;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,14 +15,16 @@ pub(super) fn buffer(device: &Device) -> Result<Buffer> {
     device.create_buffer(&BufferDesc {
         label: None,
         size: crate::types::nonzero_u64::<64>(),
-        kind: BufferKind::Scattered,
-        element_stride: Some(crate::types::nonzero_u32::<4>()),
-        flags: BufferFlags::empty(),
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(crate::types::nonzero_u32::<4>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::empty(),
     })
 }
 
 pub(super) fn pipeline(device: &Device) -> Result<ComputePipeline> {
-    let shader = device.create_shader(&ShaderDesc {
+    let shader = device.create_compute_shader(&ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
         gpu_types: &[],
@@ -40,8 +43,8 @@ pub(super) fn submit_declared_buffer(
 ) -> Result<()> {
     let mut encoder = device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(&pipeline(device)?);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(&pipeline(device)?);
         pass.declare_uses(&[ResourceUse::buffer(buffer, access)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
@@ -70,8 +73,8 @@ pub(super) fn record_declared_texture(
 ) -> Result<CommandBuffer> {
     let mut encoder = device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(&pipeline(device)?);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(&pipeline(device)?);
         pass.declare_uses(&[ResourceUse::texture(texture, access)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
@@ -85,12 +88,15 @@ pub(super) fn record_declared_texture(
 pub(super) fn test_texture(device: &Device) -> Result<Texture> {
     device.create_texture(&TextureDesc {
         label: None,
-        width: crate::types::nonzero_u32::<4>(),
-        height: crate::types::nonzero_u32::<4>(),
-        format: TextureFormat::Rgba8Unorm,
-        kind: TextureKind::Direct,
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<4>(),
+            crate::types::nonzero_u32::<4>(),
+        ),
+        kind: TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
         flags: TextureFlags::empty(),
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     })
 }
 

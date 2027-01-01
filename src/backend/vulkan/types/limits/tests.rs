@@ -1,5 +1,5 @@
 use super::*;
-use crate::types::{BlendState, ColorWrites, TextureFormat, VertexAttribute, VertexFormat};
+use crate::types::{Blend, BlendState, ColorWrites, RenderFormat, VertexAttribute, VertexFormat};
 
 fn generous() -> DeviceLimits {
     DeviceLimits {
@@ -89,9 +89,9 @@ fn render_target_checks_framebuffer_viewport_and_color_count() {
     assert!(limits.validate_render_target(16, 16, 9).is_err());
 }
 
-fn target(blend: Option<BlendState>, write_mask: ColorWrites) -> ColorTargetState {
+fn target(blend: Blend, write_mask: ColorWrites) -> ColorTargetState {
     ColorTargetState {
-        format: TextureFormat::Rgba8Unorm,
+        format: RenderFormat::Rgba8Unorm,
         blend,
         write_mask,
     }
@@ -101,7 +101,7 @@ fn target(blend: Option<BlendState>, write_mask: ColorWrites) -> ColorTargetStat
 fn color_targets_check_fragment_outputs_and_independent_blend() {
     let mut limits = generous();
     limits.max_fragment_output_attachments = 4;
-    let five = vec![target(None, ColorWrites::ALL); 5];
+    let five = vec![target(Blend::Replace, ColorWrites::ALL); 5];
     let error = limits
         .validate_color_targets(&five)
         .unwrap_err()
@@ -111,16 +111,16 @@ fn color_targets_check_fragment_outputs_and_independent_blend() {
     limits.max_fragment_output_attachments = 8;
     limits.independent_blend = false;
     let differing = [
-        target(Some(BlendState::ALPHA), ColorWrites::ALL),
-        target(None, ColorWrites::ALL),
+        target(Blend::State(BlendState::ALPHA), ColorWrites::ALL),
+        target(Blend::Replace, ColorWrites::ALL),
     ];
     assert!(limits.validate_color_targets(&differing).is_err());
     let differing_mask = [
-        target(None, ColorWrites::ALL),
-        target(None, ColorWrites::RED),
+        target(Blend::Replace, ColorWrites::ALL),
+        target(Blend::Replace, ColorWrites::RED),
     ];
     assert!(limits.validate_color_targets(&differing_mask).is_err());
-    let uniform = [target(Some(BlendState::ALPHA), ColorWrites::ALL); 4];
+    let uniform = [target(Blend::State(BlendState::ALPHA), ColorWrites::ALL); 4];
     assert!(limits.validate_color_targets(&uniform).is_ok());
     limits.independent_blend = true;
     assert!(limits.validate_color_targets(&differing).is_ok());

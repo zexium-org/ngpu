@@ -96,8 +96,8 @@ pub(in crate::backend::dx12) fn graphics_pso_key(
     buf.push(0x04);
     buf.push(u8::try_from(targets.len()).unwrap_or(u8::MAX));
     for target in targets {
-        buf.push(texture_format_tag(target.format));
-        buf.extend_from_slice(&(utils::format_to_dxgi(target.format).0.to_le_bytes()));
+        buf.push(texture_format_tag(target.format.get()));
+        buf.extend_from_slice(&(utils::format_to_dxgi(target.format.get()).0.to_le_bytes()));
         buf.push(target.write_mask.bits());
     }
     buf.push(0x05);
@@ -105,14 +105,14 @@ pub(in crate::backend::dx12) fn graphics_pso_key(
         buf.push(1);
         buf.push(depth_format_tag(ds.format));
         buf.extend_from_slice(&(utils::depth_format_to_dxgi(ds.format).0.to_le_bytes()));
-        buf.push(u8::from(ds.depth_write_enabled));
+        buf.push(u8::from(ds.depth_write.enabled()));
         buf.extend_from_slice(&(utils::compare_to_d3d12(ds.depth_compare).0.to_le_bytes()));
     } else {
         buf.push(0);
     }
     buf.push(0x06);
     for target in targets {
-        if let Some(blend) = target.blend {
+        if let Some(blend) = target.blend.state() {
             buf.push(1);
             for component in [blend.color, blend.alpha] {
                 buf.extend_from_slice(

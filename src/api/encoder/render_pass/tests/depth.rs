@@ -2,22 +2,24 @@ use super::super::super::{Access, ResourceUse, Usage};
 use super::super::*;
 use super::make_fixture;
 use crate::api::{
-    Device, Queue, RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc, Result,
-    ShaderDesc,
+    Device, Extent2D, Queue, RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc,
+    Result, ShaderDesc,
 };
 use crate::backend::{BarrierResource, GraphCommand};
 use crate::types::{
-    Color, ColorTargetState, DepthFormat, DepthStencilState, LoadOp, PrimitiveTopology,
-    SampleCount, StoreOp, TextureFormat, VertexBufferLayout,
+    Color, ColorTargetState, DepthFormat, DepthStencilState, DepthWrite, LoadOp, PrimitiveTopology,
+    RenderFormat, SampleCount, StoreOp, VertexBufferLayout,
 };
 
 /// Depth target plus depth-writing and non-writing pipelines.
 fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, RenderPipeline)> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: crate::types::nonzero_u32::<8>(),
-        height: crate::types::nonzero_u32::<8>(),
-        color_formats: vec![TextureFormat::Rgba8Unorm],
+        extent: Extent2D::new(
+            crate::types::nonzero_u32::<8>(),
+            crate::types::nonzero_u32::<8>(),
+        ),
+        color_formats: vec![RenderFormat::Rgba8Unorm],
         depth: Some(DepthFormat::Depth32Float),
         sample_count: SampleCount::X1,
     })?;
@@ -26,26 +28,26 @@ fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, Rende
         source: crate::shaders::TRIANGLE,
         gpu_types: &[],
     })?;
-    let pipeline = |depth_write_enabled: bool| {
+    let pipeline = |depth_write: DepthWrite| {
         device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader,
-            fragment: &shader,
+            vertex: &shader.view()?,
+            fragment: &shader.view()?,
             vertex_layout: VertexBufferLayout::empty(),
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
-                format: TextureFormat::Rgba8Unorm,
+                format: RenderFormat::Rgba8Unorm,
                 ..Default::default()
             }],
             depth_stencil: Some(DepthStencilState {
                 format: DepthFormat::Depth32Float,
-                depth_write_enabled,
+                depth_write,
                 ..Default::default()
             }),
             sample_count: SampleCount::X1,
         })
     };
-    let writing = pipeline(true)?;
-    let read_only = pipeline(false)?;
+    let writing = pipeline(DepthWrite::Enabled)?;
+    let read_only = pipeline(DepthWrite::Disabled)?;
     Ok((device, queue, target, writing, read_only))
 }
 
@@ -68,8 +70,8 @@ fn record_depth_pass(
     };
     let mut encoder = device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_render_pass(&desc);
-        pass.set_pipeline(pipeline);
+        let pass = encoder.begin_render_pass(&desc);
+        let mut pass = pass.set_pipeline(pipeline);
         pass.draw(
             crate::types::DrawRange::count(3),
             crate::types::DrawRange::count(1),
@@ -138,8 +140,8 @@ fn submit_depth_pass_tracks_and_forgets_on_target_drop() -> Result<()> {
     };
     let mut encoder = device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_render_pass(&desc);
-        pass.set_pipeline(&writing);
+        let pass = encoder.begin_render_pass(&desc);
+        let mut pass = pass.set_pipeline(&writing);
         pass.draw(
             crate::types::DrawRange::count(3),
             crate::types::DrawRange::count(1),
@@ -176,8 +178,8 @@ fn declare_own_color_attachment_sampled_is_feedback_loop() -> Result<()> {
     };
     let mut encoder = fixture.device.create_command_encoder(None);
     {
-        let mut pass = encoder.begin_render_pass(&desc);
-        pass.set_pipeline(&fixture.render_pipeline);
+        let pass = encoder.begin_render_pass(&desc);
+        let mut pass = pass.set_pipeline(&fixture.render_pipeline);
         pass.declare_uses(&[ResourceUse::texture(&attachment, Access::Read)]);
         pass.draw(
             crate::types::DrawRange::count(3),

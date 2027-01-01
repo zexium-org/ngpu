@@ -89,14 +89,29 @@ pub struct ExternalPlane {
     pub format: TextureFormat,
 }
 
-/// External import descriptor; `planes[0]` sets image dimensions.
+/// External import descriptor with a compile-time plane count;
+/// `planes[0]` sets image dimensions.
 #[derive(Debug)]
-pub struct ExternalTextureDesc<'a> {
+pub struct ExternalTextureDesc<'a, const PLANES: usize> {
     pub label: Option<&'a str>,
-    /// Planes (1 to 3).
-    pub planes: &'a [ExternalPlane],
+    /// Planes (1 to 3 for a video frame, 1 for a single texture).
+    pub planes: &'a [ExternalPlane; PLANES],
     pub handle: &'a ExternalHandle,
     /// Producer completion; `None` means already synchronized. When
     /// set, import waits unboundedly for the producer to signal it.
     pub acquire: Option<&'a ExternalFence>,
+}
+
+impl<const PLANES: usize> ExternalTextureDesc<'_, PLANES> {
+    /// Erase the plane count for the backend import path.
+    #[must_use]
+    pub(crate) const fn as_import(&self) -> crate::external_import::ExternalImportDesc<'_> {
+        crate::external_import::ExternalImportDesc {
+            #[cfg(all(feature = "vulkan", unix))]
+            label: self.label,
+            planes: self.planes,
+            handle: self.handle,
+            acquire: self.acquire,
+        }
+    }
 }

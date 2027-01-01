@@ -12,7 +12,7 @@ use super::{
 /// match the single plane exactly. A mismatch is a debug-layer error
 /// and undefined sampling, so reject it before creating views.
 fn validate_external_planes(
-    desc: &crate::types::ExternalTextureDesc<'_>,
+    desc: &crate::external_import::ExternalImportDesc<'_>,
     resource_desc: &D3D12_RESOURCE_DESC,
 ) -> Result<()> {
     let first = desc.planes.first().context("external planes are empty")?;
@@ -70,7 +70,7 @@ fn wait_external_fence(
 pub(in crate::backend::dx12) fn import_external(
     state: &Dx12State,
     device_handle: DeviceHandle,
-    desc: &crate::types::ExternalTextureDesc<'_>,
+    desc: &crate::external_import::ExternalImportDesc<'_>,
 ) -> Result<Vec<TextureHandle>> {
     use crate::types::ExternalHandle;
     let ExternalHandle::Win32Shared(shared) = desc.handle else {

@@ -17,11 +17,11 @@ pub(super) fn create(
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
-    validate_sampler_desc(desc)?;
     // `anisotropyEnable` needs the `samplerAnisotropy` feature and
     // `maxAnisotropy` must not exceed the device limit; clamp like DX12.
     let max_anisotropy = desc
-        .max_anisotropy
+        .anisotropy
+        .get()
         .clamp(1.0, logical_device.limits.max_sampler_anisotropy);
 
     let sampler_info = sys::vk_struct!(sys::VkSamplerCreateInfo {
@@ -38,8 +38,8 @@ pub(super) fn create(
         compareOp: desc
             .compare
             .map_or(sys::VkCompareOp::COMPARE_OP_ALWAYS, compare_to_vk),
-        minLod: desc.lod_min_clamp,
-        maxLod: desc.lod_max_clamp,
+        minLod: desc.lod.min(),
+        maxLod: desc.lod.max(),
         borderColor: sys::VkBorderColor::BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
         unnormalizedCoordinates: 0
     });
@@ -128,58 +128,4 @@ pub(super) fn bindless_index(
         .entries
         .get(&sampler_handle)
         .and_then(|s| s.bindless_index)
-}
-
-/// Vulkan requires finite LOD clamps with `0 <= min <= max`; NaN or inverted
-/// clamps are validation errors with undefined sampling.
-fn validate_sampler_desc(desc: &SamplerDesc) -> Result<()> {
-    anyhow::ensure!(
-        desc.max_anisotropy.is_finite(),
-        "sampler max_anisotropy must be finite, got {}",
-        desc.max_anisotropy
-    );
-    anyhow::ensure!(
-        desc.lod_min_clamp.is_finite() && desc.lod_min_clamp >= 0.0,
-        "sampler lod_min_clamp must be finite and >= 0, got {}",
-        desc.lod_min_clamp
-    );
-    anyhow::ensure!(
-        desc.lod_max_clamp.is_finite() && desc.lod_max_clamp >= desc.lod_min_clamp,
-        "sampler lod_max_clamp must be finite and >= lod_min_clamp ({}), got {}",
-        desc.lod_min_clamp,
-        desc.lod_max_clamp
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_sampler_desc;
-    use crate::types::SamplerDesc;
-
-    #[test]
-    fn sampler_desc_validation() {
-        assert!(validate_sampler_desc(&SamplerDesc::default()).is_ok());
-        for desc in [
-            SamplerDesc {
-                max_anisotropy: f32::NAN,
-                ..SamplerDesc::default()
-            },
-            SamplerDesc {
-                lod_min_clamp: -1.0,
-                ..SamplerDesc::default()
-            },
-            SamplerDesc {
-                lod_min_clamp: 4.0,
-                lod_max_clamp: 2.0,
-                ..SamplerDesc::default()
-            },
-            SamplerDesc {
-                lod_max_clamp: f32::INFINITY,
-                ..SamplerDesc::default()
-            },
-        ] {
-            assert!(validate_sampler_desc(&desc).is_err());
-        }
-    }
 }

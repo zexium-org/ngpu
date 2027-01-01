@@ -4,12 +4,12 @@
 mod common;
 
 use common::Gpu;
+use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    AccelBuild, BindlessId, Buffer, BufferInitDesc, ComputePipelineDesc, Device, Maintain,
-    ShaderDesc,
+    AccelBuild, BindlessId, Buffer, BufferInitDesc, BufferKindDesc, BufferUsage,
+    ComputePipelineDesc, Device, Maintain, MemoryPlacement, ShaderDesc,
 };
-use ngpu::api::{AccelInstance, AccelerationStructure, BufferKind, RayTracingPipelineDesc};
-use ngpu::api::{BufferFlags, ResourceAccess};
+use ngpu::api::{AccelInstance, AccelerationStructure, RayTracingPipelineDesc};
 use ngpu::api::{NgpuError, Result};
 
 const RAY_COUNT: u32 = 8;
@@ -100,9 +100,11 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
     let vertices = device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("triangle_positions"),
         contents: bytemuck::cast_slice(&positions),
-        kind: BufferKind::Scattered,
-        element_stride: Some(ngpu::api::nonzero_u32::<12>()),
-        flags: BufferFlags::ACCEL_INPUT,
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(ngpu::api::nonzero_u32::<12>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::ACCEL_INPUT,
     })?;
     stage("BLAS create");
     let blas = device.create_blas(
@@ -153,9 +155,11 @@ fn hit_buffer(device: &Device) -> Result<Buffer> {
     device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("hits"),
         contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
-        kind: BufferKind::Scattered,
-        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-        flags: BufferFlags::COPY_SRC,
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::COPY_SRC,
     })
 }
 
@@ -183,7 +187,7 @@ fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<O
         return Ok(None);
     }
     let scene = build_scene(gpu, instance_mask)?;
-    let shader = gpu.device.create_shader(&ShaderDesc {
+    let shader = gpu.device.create_compute_shader(&ShaderDesc {
         label: Some("ray_query_hits"),
         source: &ray_query_source(ray_mask),
         gpu_types: &[],
@@ -196,8 +200,8 @@ fn trace_with_ray_query(gpu: &Gpu, instance_mask: u8, ray_mask: u32) -> Result<O
 
     let mut encoder = gpu.device.create_command_encoder(Some("ray_query"));
     {
-        let mut pass = encoder.begin_compute_pass(Some("rays"));
-        pass.set_pipeline(&pipeline);
+        let pass = encoder.begin_compute_pass(Some("rays"));
+        let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(
             &[scene.tlas_binding()?, hit_binding(&hits)?],
             ngpu::api::PushWords::EMPTY,
@@ -278,16 +282,16 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
     let pipeline = gpu
         .device
         .create_ray_tracing_pipeline(&RayTracingPipelineDesc {
-            raygen: &shader,
-            miss: &shader,
-            closest_hit: &shader,
+            raygen: &shader.view()?,
+            miss: &shader.view()?,
+            closest_hit: &shader.view()?,
         })?;
     let hits = hit_buffer(&gpu.device)?;
 
     let mut encoder = gpu.device.create_command_encoder(Some("trace_rays"));
     {
-        let mut pass = encoder.begin_ray_tracing_pass(Some("rays"));
-        pass.set_pipeline(&pipeline);
+        let pass = encoder.begin_ray_tracing_pass(Some("rays"));
+        let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(
             &[scene.tlas_binding()?, hit_binding(&hits)?],
             ngpu::api::PushWords::EMPTY,
@@ -300,20 +304,4 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
     stage("trace rays readback");
     assert_eq!(read_hits(&gpu, &hits)?, EXPECTED_HITS);
     Ok(())
-}
-
-#[test]
-fn ray_tracing_pass_without_pipeline_fails_at_finish() {
-    enable_rt_diagnostics();
-    stage("device acquire");
-    let Some(gpu) = Gpu::acquire() else {
-        return;
-    };
-    let mut encoder = gpu.device.create_command_encoder(Some("invalid"));
-    {
-        let mut pass = encoder.begin_ray_tracing_pass(None);
-        pass.trace_rays(1, 1, 1);
-    }
-
-    assert!(encoder.finish().is_err());
 }

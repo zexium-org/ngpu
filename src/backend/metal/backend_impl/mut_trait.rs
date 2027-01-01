@@ -270,7 +270,7 @@ impl GpuBackendMut for MetalBackend {
     fn import_external_texture(
         &mut self,
         device: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         let mut state = self.shared.write();
         texture::import_external(&mut state, device, desc)

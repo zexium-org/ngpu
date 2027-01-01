@@ -2,7 +2,7 @@ use super::link::{apply_stage_remap, refine_raster_from_reflection};
 use crate::backend::{PipelineHandle, SharedBackend};
 use crate::error::Result;
 use crate::runtime::Runtime;
-use crate::shader::ShaderModule;
+use crate::shader::{FragmentStage, ShaderModule, VertexStage};
 use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::GraphicsPipelineInterface;
 use crate::slang::virtual_main::Stage;
@@ -67,8 +67,8 @@ impl RenderPipeline {
     #[cfg(test)]
     pub fn new(
         device: &Runtime,
-        vertex_shader: &ShaderModule,
-        fragment_shader: &ShaderModule,
+        vertex_shader: &ShaderModule<crate::shader::VertexStage>,
+        fragment_shader: &ShaderModule<crate::shader::FragmentStage>,
         desc: &RenderPipelineDesc,
     ) -> Result<Self> {
         Self::builder(device)
@@ -121,20 +121,20 @@ impl RenderPipeline {
 
 pub struct RenderPipelineBuilder<'a> {
     device: &'a Runtime,
-    vertex: Option<&'a ShaderModule>,
-    fragment: Option<&'a ShaderModule>,
+    vertex: Option<&'a ShaderModule<VertexStage>>,
+    fragment: Option<&'a ShaderModule<FragmentStage>>,
     desc: RenderPipelineDesc,
 }
 
 impl<'a> RenderPipelineBuilder<'a> {
     #[must_use]
-    pub const fn vertex(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn vertex(mut self, shader: &'a ShaderModule<VertexStage>) -> Self {
         self.vertex = Some(shader);
         self
     }
 
     #[must_use]
-    pub const fn fragment(mut self, shader: &'a ShaderModule) -> Self {
+    pub const fn fragment(mut self, shader: &'a ShaderModule<FragmentStage>) -> Self {
         self.fragment = Some(shader);
         self
     }
@@ -181,7 +181,7 @@ impl<'a> RenderPipelineBuilder<'a> {
         let capabilities = self.device.capabilities();
         for target in &desc.targets {
             if !(capabilities
-                .supported_sample_counts(target.format)
+                .supported_sample_counts(target.format.get())
                 .contains(desc.sample_count.flag()))
             {
                 return Err(crate::error::NgpuError::Validation(format!(
@@ -238,8 +238,8 @@ impl<'a> RenderPipelineBuilder<'a> {
                 Stage::Fragment,
                 &link.fs_remap,
             );
-            let _ = backend.compile_shader_stage(vertex_shader.handle, SlangStage::Vertex);
-            let _ = backend.compile_shader_stage(fragment_shader.handle, SlangStage::Fragment);
+            let _ = backend.compile_shader_stage(vertex_shader.handle(), SlangStage::Vertex);
+            let _ = backend.compile_shader_stage(fragment_shader.handle(), SlangStage::Fragment);
             refine_raster_from_reflection(
                 &**backend,
                 vertex_shader,
@@ -259,8 +259,8 @@ impl<'a> RenderPipelineBuilder<'a> {
         let handle = backend
             .create_pipeline(
                 self.device.inner.handle,
-                vertex_shader.handle,
-                fragment_shader.handle,
+                vertex_shader.handle(),
+                fragment_shader.handle(),
                 &raster,
             )
             .map_err(crate::error::NgpuError::from_backend)?;
@@ -285,7 +285,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                 .desc
                 .depth_stencil
                 .as_ref()
-                .is_some_and(|state| state.depth_write_enabled),
+                .is_some_and(|state| state.depth_write.enabled()),
             depth_format: self.desc.depth_stencil.as_ref().map(|state| state.format),
         })
     }

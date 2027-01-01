@@ -37,7 +37,7 @@ fn variant_merges_defines_and_keeps_original() {
     .expect("shader");
     let variant = base.variant(&[("B", "9"), ("C", "3")]).expect("variant");
 
-    assert_ne!(base.handle, variant.handle);
+    assert_ne!(base.handle(), variant.handle());
     assert_eq!(
         base.defines(),
         &[
@@ -128,7 +128,10 @@ void cs_main(Scattered<uint> buf, ThreadId id) { buf[0] = 1; }
 #[test]
 fn compute_pipeline_new_on_mock_does_not_need_slang_target() {
     let device = mock_runtime();
-    let shader = ShaderModule::from_slang(&device, "void main() {}").expect("shader");
+    let shader = ShaderModule::from_slang(&device, "[ngpu_compute] void cs_main() {}")
+        .expect("shader")
+        .view::<super::module::ComputeStage>()
+        .expect("compute view");
     assert!(device.inner.backend.compute_shader_target().is_none());
     ComputePipeline::new_with_label(&device, &shader, None).expect("mock compute pipeline");
 }

@@ -4,10 +4,10 @@ use bytemuck::cast_slice;
 use common::Gpu;
 use ngpu::api::builtins;
 use ngpu::api::{
-    BufferDesc, BufferFlags, BufferInitDesc, BufferKind, Color, ColorAttachment, ColorTargetState,
-    CompareFunction, DepthFormat, DepthStencilState, LoadOp, NgpuError, PrimitiveTopology,
-    RenderPassDesc, RenderPipelineDesc, RenderTargetDesc, Result, SampleCount, ShaderDesc, StoreOp,
-    TextureFormat, Vertex2D,
+    BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, Color, ColorAttachment,
+    ColorTargetState, CompareFunction, DepthFormat, DepthStencilState, DepthWrite, Extent2D,
+    LoadOp, MemoryPlacement, NgpuError, PrimitiveTopology, RenderFormat, RenderPassDesc,
+    RenderPipelineDesc, RenderTargetDesc, Result, SampleCount, ShaderDesc, StoreOp, Vertex2D,
 };
 
 const SIZE: u32 = 4;
@@ -27,17 +27,17 @@ fn scissored_depth_is_read_back() -> Result<()> {
         gpu_types: &[],
     })?;
     let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-        vertex: &shader,
-        fragment: &shader,
+        vertex: &shader.view()?,
+        fragment: &shader.view()?,
         vertex_layout: Vertex2D::layout(),
         topology: PrimitiveTopology::TriangleList,
         targets: &[ColorTargetState {
-            format: TextureFormat::Rgba8Unorm,
+            format: RenderFormat::Rgba8Unorm,
             ..Default::default()
         }],
         depth_stencil: Some(DepthStencilState {
             format: DepthFormat::Depth32Float,
-            depth_write_enabled: true,
+            depth_write: DepthWrite::Enabled,
             depth_compare: CompareFunction::LessEqual,
         }),
         sample_count: SampleCount::X1,
@@ -47,14 +47,18 @@ fn scissored_depth_is_read_back() -> Result<()> {
     let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("fullscreen"),
         contents: cast_slice(&vertices),
-        kind: BufferKind::Scattered,
-        element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-        flags: BufferFlags::empty(),
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::empty(),
     })?;
     let target = device.create_render_target(&RenderTargetDesc {
-        width: ngpu::api::nonzero_u32::<SIZE>(),
-        height: ngpu::api::nonzero_u32::<SIZE>(),
-        color_formats: vec![TextureFormat::Rgba8Unorm],
+        extent: Extent2D::new(
+            ngpu::api::nonzero_u32::<SIZE>(),
+            ngpu::api::nonzero_u32::<SIZE>(),
+        ),
+        color_formats: vec![RenderFormat::Rgba8Unorm],
         depth: Some(DepthFormat::Depth32Float),
         sample_count: SampleCount::X1,
     })?;
@@ -62,14 +66,16 @@ fn scissored_depth_is_read_back() -> Result<()> {
     let depth = device.create_buffer(&BufferDesc {
         label: Some("depth"),
         size: std::num::NonZeroU64::new(u64::from(row * SIZE)).unwrap_or(std::num::NonZeroU64::MIN),
-        kind: BufferKind::Scattered,
-        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-        flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
     })?;
 
     let mut encoder = device.create_command_encoder(Some("depth_scissor"));
     {
-        let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+        let pass = encoder.begin_render_pass(&RenderPassDesc {
             label: Some("depth_scissor"),
             colors: &[ColorAttachment {
                 target: &target,
@@ -79,7 +85,7 @@ fn scissored_depth_is_read_back() -> Result<()> {
             }],
             depth_clear: Some(1.0),
         });
-        pass.set_pipeline(&pipeline);
+        let mut pass = pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(&vertex_buffer, 0);
         let [x, y, width, height] = SCISSOR;
         pass.set_scissor_rect(ngpu::api::ScissorRect::new(x, y, width, height));

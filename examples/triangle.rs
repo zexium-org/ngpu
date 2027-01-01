@@ -2,12 +2,12 @@
 //! Run: `cargo run --example triangle --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc, RenderPipeline,
-    RenderPipelineDesc, ShaderDesc,
+    Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, ColorAttachment, Device, MemoryPlacement,
+    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
 };
 use ngpu::api::{
-    BufferFlags, BufferKind, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, builtins,
+    Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
+    RuntimeDescriptor, StoreOp, Vertex2D, builtins,
 };
 use ngpu_example_support::{
     FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
@@ -88,9 +88,11 @@ impl App {
         let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("triangle_vertices"),
             contents: bytemuck::cast_slice(&vertices),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-            flags: BufferFlags::empty(),
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         })?;
 
         let shader = device.create_shader(&ShaderDesc {
@@ -99,8 +101,8 @@ impl App {
             gpu_types: &[],
         })?;
         let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader,
-            fragment: &shader,
+            vertex: &shader.view()?,
+            fragment: &shader.view()?,
             vertex_layout: Vertex2D::layout(),
             topology: PrimitiveTopology::TriangleList,
             targets: &[ColorTargetState {
@@ -135,7 +137,7 @@ impl App {
         };
         let mut encoder = gpu.device.create_command_encoder(Some("triangle"));
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+            let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("triangle"),
                 colors: &[ColorAttachment {
                     target: gpu.output.target(),
@@ -145,7 +147,7 @@ impl App {
                 }],
                 depth_clear: None,
             });
-            pass.set_pipeline(&gpu.pipeline);
+            let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.draw(
                 ngpu::api::DrawRange::count(3),

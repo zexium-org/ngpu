@@ -7,12 +7,14 @@ mod methods;
 mod tests;
 
 use super::CommandEncoder;
+use super::passes::NoPipeline;
 use crate::api::RenderTarget;
 use crate::backend::{BarrierResource, DeclaredUse, RenderCommand};
 use crate::types::{
     Color, ColorPassOps, DepthFormat, LoadOp, ResourceAccess, ResourceCategory, SampleCount,
     StoreOp, TextureFormat,
 };
+use std::marker::PhantomData;
 
 /// One color output; `colors[i]` is pass slot `i` (pipeline `targets[i]`).
 pub struct ColorAttachment<'a> {
@@ -41,14 +43,40 @@ bitflags::bitflags! {
         const DEPTH_CLEAR = 1 << 1;
         /// A depth-writing pipeline was bound.
         const DEPTH_WRITE = 1 << 2;
-        const PIPELINE_BOUND = 1 << 3;
-        const VALID = 1 << 4;
+        const VALID = 1 << 3;
     }
 }
 
 /// Render pass; finalized on drop.
+///
+/// `S` is the pipeline state: `NoPipeline` until `set_pipeline`/`set_mesh_pipeline` consumes
+/// it and returns `Bound<Raster>`/`Bound<Mesh>`, so draws before a
+/// pipeline and raster/mesh draw mixing are compile errors.
 #[must_use = "bind the pass to a variable and keep it alive while recording"]
-pub struct RenderPass<'a> {
+pub struct RenderPass<'a, S = NoPipeline> {
+    pub(super) inner: RenderPassInner<'a>,
+    pub(super) marker: PhantomData<S>,
+}
+
+impl<'a, S> RenderPass<'a, S> {
+    /// Move the recording state into a pass of state `T` without
+    /// finalizing: the inner state is transferred, not dropped.
+    pub(super) fn transition<T>(self) -> RenderPass<'a, T> {
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so reading `inner` out
+        // moves it exactly once into the returned pass, which owns
+        // finalization from here. The marker is zero-sized.
+        let inner = unsafe { std::ptr::read(&raw const this.inner) };
+        RenderPass {
+            inner,
+            marker: PhantomData,
+        }
+    }
+}
+
+/// Recording state shared by every render-pass typestate;
+/// finalized on drop.
+pub(super) struct RenderPassInner<'a> {
     pub(super) encoder: &'a mut CommandEncoder,
     pub(super) target: u64,
     /// Size of the attachments in pixels.

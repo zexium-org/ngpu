@@ -113,7 +113,9 @@ impl Instance {
     pub fn request_adapter(&self, opts: &RequestAdapterOptions) -> Result<Adapter> {
         #[cfg(all(feature = "dx12", target_os = "windows"))]
         {
-            if self.backend_type() == BackendType::Dx12 && opts.force_fallback_adapter {
+            if self.backend_type() == BackendType::Dx12
+                && opts.adapter_selection == AdapterSelection::ForceFallback
+            {
                 tracing::info!("Using WARP fallback adapter");
                 return self.adapter_for_id(crate::backend::dx12::WARP_ADAPTER_ID);
             }
@@ -184,21 +186,34 @@ impl Instance {
 pub struct RequestAdapterOptions {
     /// Prefer a high-performance or low-power adapter when multiple are available.
     pub power_preference: PowerPreference,
-    /// DX12: select the WARP software adapter.
-    pub force_fallback_adapter: bool,
+    pub adapter_selection: AdapterSelection,
 }
 
 impl Default for RequestAdapterOptions {
     fn default() -> Self {
         #[cfg(all(feature = "dx12", target_os = "windows"))]
-        let force_fallback_adapter = crate::backend::dx12::env_force_warp();
+        let adapter_selection = if crate::backend::dx12::env_force_warp() {
+            AdapterSelection::ForceFallback
+        } else {
+            AdapterSelection::Automatic
+        };
         #[cfg(not(all(feature = "dx12", target_os = "windows")))]
-        let force_fallback_adapter = false;
+        let adapter_selection = AdapterSelection::Automatic;
         Self {
             power_preference: PowerPreference::HighPerformance,
-            force_fallback_adapter,
+            adapter_selection,
         }
     }
+}
+
+/// Which adapter to select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AdapterSelection {
+    /// Select by [`PowerPreference`].
+    #[default]
+    Automatic,
+    /// DX12: select the WARP software adapter.
+    ForceFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

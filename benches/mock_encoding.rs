@@ -3,8 +3,8 @@
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
 use ngpu::api::{
-    Access, Buffer, BufferDesc, BufferFlags, BufferKind, CommandBuffer, ComputePipeline,
-    ComputePipelineDesc, Device, Maintain, Queue, ResourceUse, ShaderDesc,
+    Access, Buffer, BufferDesc, BufferKindDesc, BufferUsage, CommandBuffer, ComputePipeline,
+    ComputePipelineDesc, Device, Maintain, MemoryPlacement, Queue, ResourceUse, ShaderDesc,
 };
 use std::hint::black_box;
 use std::sync::Barrier;
@@ -28,9 +28,11 @@ fn make_buffer(device: &Device) -> Buffer {
         .create_buffer(&BufferDesc {
             label: Some("bench"),
             size: ngpu::api::nonzero_u64::<64>(),
-            kind: BufferKind::Scattered,
-            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-            flags: BufferFlags::COPY_SRC | BufferFlags::COPY_DST,
+            kind: BufferKindDesc::Scattered {
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
         })
         .expect("create bench buffer")
 }
@@ -41,7 +43,7 @@ fn make_buffer(device: &Device) -> Buffer {
 )]
 fn make_pipeline(device: &Device) -> ComputePipeline {
     let shader = device
-        .create_shader(&ShaderDesc {
+        .create_compute_shader(&ShaderDesc {
             label: Some("bench"),
             source: ngpu::api::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
@@ -63,8 +65,8 @@ fn make_pipeline(device: &Device) -> ComputePipeline {
 fn record_passes(device: &Device, pipeline: &ComputePipeline, buffer: &Buffer, passes: usize) {
     let mut encoder = device.create_command_encoder(Some("bench"));
     for i in 0..passes {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(pipeline);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&[ResourceUse::buffer(buffer, Access::Write)]);
         pass.set_push_constants(ngpu::api::PushWords::new([
             u32::try_from(i).unwrap_or(u32::MAX)
@@ -148,8 +150,8 @@ fn record_declared(
         .collect();
     let mut encoder = device.create_command_encoder(Some("bench"));
     {
-        let mut pass = encoder.begin_compute_pass(None);
-        pass.set_pipeline(pipeline);
+        let pass = encoder.begin_compute_pass(None);
+        let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
             ngpu::api::WorkgroupCount::ONE,

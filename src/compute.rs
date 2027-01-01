@@ -37,7 +37,7 @@ impl ComputePipeline {
     /// Operation fails.
     pub fn new_with_label(
         device: &Runtime,
-        compute_shader: &ShaderModule,
+        compute_shader: &ShaderModule<impl crate::shader::ShaderStage>,
         label: Option<&str>,
     ) -> Result<Self> {
         tracing::debug!(?label, "Creating compute pipeline");
@@ -53,7 +53,7 @@ impl ComputePipeline {
             let job = device
                 .inner
                 .backend
-                .unlocked_compute_prepare(compute_shader.handle);
+                .unlocked_compute_prepare(compute_shader.handle());
             job.map(|job| job())
                 .transpose()
                 .map_err(crate::error::NgpuError::from_backend)?
@@ -62,19 +62,19 @@ impl ComputePipeline {
         let backend = &device.inner.backend;
         if let Some((bytecode, reflection)) = seeded {
             backend
-                .seed_compute_stage(compute_shader.handle, &bytecode, reflection)
+                .seed_compute_stage(compute_shader.handle(), &bytecode, reflection)
                 .map_err(crate::error::NgpuError::from_backend)?;
         }
         if let Some(prepared) = prepared {
             backend
-                .seed_compute_pipeline(compute_shader.handle, prepared)
+                .seed_compute_pipeline(compute_shader.handle(), prepared)
                 .map_err(crate::error::NgpuError::from_backend)?;
         }
 
         let handle = {
             let _tz = crate::tracy_zone!("ngpu.compute_pipeline.create_pso");
             backend
-                .create_compute_pipeline(device.inner.handle, compute_shader.handle, label)
+                .create_compute_pipeline(device.inner.handle, compute_shader.handle(), label)
                 .map_err(crate::error::NgpuError::from_backend)?
         };
 
@@ -95,7 +95,7 @@ impl ComputePipeline {
 /// falls back to compiling under the lock at PSO creation.
 fn compile_compute_stage_unlocked(
     device: &Runtime,
-    shader: &ShaderModule,
+    shader: &ShaderModule<impl crate::shader::ShaderStage>,
 ) -> Result<Option<(Vec<u8>, crate::slang::ShaderReflection)>> {
     let target = {
         let backend = &device.inner.backend;

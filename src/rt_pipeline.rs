@@ -3,7 +3,7 @@
 use crate::backend::{GpuRayTracingPipelineDesc, RayTracingPipelineHandle, SharedBackend};
 use crate::error::Result;
 use crate::runtime::Runtime;
-use crate::shader::ShaderModule;
+use crate::shader::{ClosestHitStage, MissStage, RayGenStage, ShaderModule};
 use std::sync::Arc;
 
 /// Triangle-hit RT pipeline (raygen/miss/closest-hit), backend SBT.
@@ -25,11 +25,11 @@ pub struct RayTracingPipeline {
 /// applies and exceeding it fails pipeline creation.
 pub struct RayTracingPipelineDesc<'a> {
     /// `[ngpu_raygen]` / `rgen_main` module.
-    pub raygen: &'a ShaderModule,
+    pub raygen: &'a ShaderModule<RayGenStage>,
     /// `[ngpu_miss]` / `rmiss_main` module.
-    pub miss: &'a ShaderModule,
+    pub miss: &'a ShaderModule<MissStage>,
     /// `[ngpu_closesthit]` / `rchit_main` module.
-    pub closest_hit: &'a ShaderModule,
+    pub closest_hit: &'a ShaderModule<ClosestHitStage>,
 }
 
 impl RayTracingPipeline {
@@ -70,9 +70,9 @@ impl RayTracingPipeline {
             .create_ray_tracing_pipeline(
                 device.inner.handle,
                 GpuRayTracingPipelineDesc {
-                    raygen: desc.raygen.handle,
-                    miss: desc.miss.handle,
-                    closest_hit: desc.closest_hit.handle,
+                    raygen: desc.raygen.handle(),
+                    miss: desc.miss.handle(),
+                    closest_hit: desc.closest_hit.handle(),
                 },
                 label,
             )

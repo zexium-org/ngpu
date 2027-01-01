@@ -23,7 +23,7 @@ mod render_pass;
 mod tests;
 
 pub use accel::AccelBuild;
-pub use passes::{ComputePass, RayTracingPass};
+pub use passes::{Bound, BoundPipeline, ComputePass, Mesh, NoPipeline, Raster, RayTracingPass};
 #[cfg(feature = "graphics")]
 pub use render_pass::{ColorAttachment, RenderPass, RenderPassDesc};
 

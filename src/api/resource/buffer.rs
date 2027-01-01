@@ -3,17 +3,20 @@ use super::common::{BindlessId, Owned, backend_of};
 use crate::backend::BarrierResource;
 use crate::error::NgpuError;
 use crate::runtime::{Runtime, SlotPolicy};
-use crate::types::{BufferFlags, BufferKind, ResourceAccess, ResourceCategory};
+use crate::types::{
+    BufferKind, BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess, ResourceCategory,
+};
 use std::sync::Arc;
 
 pub struct BufferDesc<'a> {
     pub label: Option<&'a str>,
     /// Bytes.
     pub size: std::num::NonZeroU64,
-    pub kind: BufferKind,
-    /// Structured-buffer element stride.
-    pub element_stride: Option<std::num::NonZeroU32>,
-    pub flags: BufferFlags,
+    /// Kind, element stride, and placement; invalid combinations
+    /// (CPU placement on a broadcast buffer, placement flag mixes)
+    /// cannot be expressed.
+    pub kind: BufferKindDesc,
+    pub usage: BufferUsage,
 }
 
 #[derive(Debug, Clone)]
@@ -21,17 +24,15 @@ pub struct BufferInitDesc<'a> {
     pub label: Option<&'a str>,
     /// Initial contents (nonempty); size is the contents length.
     pub contents: &'a [u8],
-    pub kind: BufferKind,
-    /// Structured-buffer element stride.
-    pub element_stride: Option<std::num::NonZeroU32>,
-    pub flags: BufferFlags,
+    pub kind: BufferKindDesc,
+    pub usage: BufferUsage,
 }
 
 struct BufferShared {
     owned: Owned,
     size: u64,
-    kind: BufferKind,
-    flags: BufferFlags,
+    kind: BufferKindDesc,
+    usage: BufferUsage,
     uav: Option<u32>,
     srv: Option<u32>,
     cbv: Option<u32>,
@@ -57,7 +58,7 @@ impl Buffer {
         let backend = backend_of(runtime);
         // DX12 scattered buffers hold UAV+SRV descriptors in the
         // unified heap; every other category takes one slot.
-        let scattered = desc.kind == BufferKind::Scattered;
+        let scattered = desc.kind.kind() == BufferKind::Scattered;
         let handle = runtime.create_with_slot_policy(
             policy,
             |category| {
@@ -71,13 +72,13 @@ impl Buffer {
                 backend.create_buffer(
                     runtime.inner.handle,
                     desc.size.get(),
-                    desc.kind,
-                    desc.element_stride.map(std::num::NonZeroU32::get),
-                    desc.flags,
+                    desc.kind.kind(),
+                    desc.kind.element_stride().map(std::num::NonZeroU32::get),
+                    desc.kind.flags(desc.usage),
                 )
             },
         )?;
-        let (uav, srv, cbv) = match desc.kind {
+        let (uav, srv, cbv) = match desc.kind.kind() {
             BufferKind::Broadcast => (None, None, backend.buffer_bindless_index(handle)),
             BufferKind::Scattered => (
                 backend.buffer_bindless_index(handle),
@@ -95,7 +96,7 @@ impl Buffer {
                 ),
                 size: desc.size.get(),
                 kind: desc.kind,
-                flags: desc.flags,
+                usage: desc.usage,
                 uav,
                 srv,
                 cbv,
@@ -133,20 +134,35 @@ impl Buffer {
 
     #[must_use]
     pub fn kind(&self) -> BufferKind {
+        self.shared.kind.kind()
+    }
+
+    /// Creation descriptor kind (stride and placement included).
+    #[must_use]
+    pub fn kind_desc(&self) -> BufferKindDesc {
         self.shared.kind
     }
 
-    /// Creation flags.
+    /// Scattered placement; `None` for broadcast buffers.
     #[must_use]
-    pub fn flags(&self) -> BufferFlags {
-        self.shared.flags
+    pub fn placement(&self) -> Option<MemoryPlacement> {
+        match self.shared.kind {
+            BufferKindDesc::Broadcast { .. } => None,
+            BufferKindDesc::Scattered { placement, .. } => Some(placement),
+        }
+    }
+
+    /// Creation usage.
+    #[must_use]
+    pub fn usage(&self) -> BufferUsage {
+        self.shared.usage
     }
 
     /// Bindless id for `access`; `None` for invalid combinations.
     /// `Read` is SRV (`Broadcast` CBV); `Write`/`ReadWrite` are UAV.
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId> {
-        let (category, index) = match (self.shared.kind, access) {
+        let (category, index) = match (self.shared.kind.kind(), access) {
             (BufferKind::Broadcast, ResourceAccess::Read) => {
                 (ResourceCategory::Broadcast, self.shared.cbv)
             }

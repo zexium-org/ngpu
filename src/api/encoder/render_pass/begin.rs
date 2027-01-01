@@ -1,5 +1,5 @@
 use super::super::CommandEncoder;
-use super::{ColorAttachment, RenderPass, RenderPassDesc, RenderPassState};
+use super::{ColorAttachment, RenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
 use crate::backend::RenderCommand;
 use crate::types::{ColorPassOps, MAX_COLOR_TARGETS, SampleCount, TextureFormat};
 
@@ -105,28 +105,31 @@ impl CommandEncoder {
         state.set(RenderPassState::DEPTH_CLEAR, desc.depth_clear.is_some());
         state.set(RenderPassState::VALID, valid);
         RenderPass {
-            depth_format: desc
-                .colors
-                .first()
-                .and_then(|first| first.target.depth_format()),
-            sample_count,
-            encoder: self,
-            target,
-            extent: desc.colors.first().map_or([0; 2], |first| {
-                [first.target.width(), first.target.height()]
-            }),
-            colors,
-            attachments,
-            state,
-            slot_formats,
-            commands,
-            staged_uses: Vec::new(),
-            declared_uses: Vec::new(),
-            expected: Vec::new(),
-            bound_resources: Vec::new(),
-            vertex_buffer: None,
-            index_buffer: None,
-            bound_union: Vec::new(),
+            marker: std::marker::PhantomData,
+            inner: RenderPassInner {
+                depth_format: desc
+                    .colors
+                    .first()
+                    .and_then(|first| first.target.depth_format()),
+                sample_count,
+                encoder: self,
+                target,
+                extent: desc.colors.first().map_or([0; 2], |first| {
+                    [first.target.width(), first.target.height()]
+                }),
+                colors,
+                attachments,
+                state,
+                slot_formats,
+                commands,
+                staged_uses: Vec::new(),
+                declared_uses: Vec::new(),
+                expected: Vec::new(),
+                bound_resources: Vec::new(),
+                vertex_buffer: None,
+                index_buffer: None,
+                bound_union: Vec::new(),
+            },
         }
     }
 }

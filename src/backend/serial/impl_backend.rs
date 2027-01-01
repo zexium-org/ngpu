@@ -259,7 +259,7 @@ impl GpuBackend for SerialBackend {
     fn import_external_texture(
         &self,
         device: DeviceHandle,
-        desc: &crate::types::ExternalTextureDesc<'_>,
+        desc: &crate::external_import::ExternalImportDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
         self.lock().import_external_texture(device, desc)
     }

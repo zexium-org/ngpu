@@ -1,10 +1,13 @@
 use crate::recording::CaptureDump;
-use ngpu::api::readback::ReadbackRing;
+use ngpu::api::readback::{ReadbackOutcome, ReadbackRing};
 use ngpu::api::{
     CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex,
     Surface, Texture, TextureCopyRegion, TextureDesc,
 };
-use ngpu::api::{DepthFormat, SurfaceConfig, TextureFlags, TextureFormat, TextureKind};
+use ngpu::api::{
+    DepthFormat, Extent2D, MipLevels, RenderFormat, StorageFormat, SurfaceConfig, TextureFlags,
+    TextureKindDesc,
+};
 use winit::window::Window;
 
 struct Capture {
@@ -33,13 +36,15 @@ pub struct Output<'w> {
 impl<'w> Output<'w> {
     fn target_for(
         device: &Device,
-        format: TextureFormat,
+        format: RenderFormat,
         (width, height): (u32, u32),
         depth: Option<DepthFormat>,
     ) -> ngpu::api::Result<RenderTarget> {
         device.create_render_target(&RenderTargetDesc {
-            width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-            height: std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+            extent: Extent2D::new(
+                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+                std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+            ),
             color_formats: vec![format],
             depth,
             sample_count: ngpu::api::SampleCount::X1,
@@ -93,16 +98,19 @@ impl<'w> Output<'w> {
         let format = CaptureDump::format();
         let texture = device.create_texture(&TextureDesc {
             label: Some("capture"),
-            width: std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-            height: std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
-            format,
-            kind: TextureKind::Direct,
+            extent: Extent2D::new(
+                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+                std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+            ),
+            kind: TextureKindDesc::Direct {
+                format: StorageFormat::Rgba8Unorm,
+            },
             flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
-            mip_levels: 1,
+            mip_levels: MipLevels::ONE,
         })?;
         let ring = ReadbackRing::new(device, queue, width, height, format, READBACK_SLOTS)?;
         let pixels = vec![0; ring.byte_len()?];
-        let target = Self::target_for(device, format, (width, height), None)?;
+        let target = Self::target_for(device, RenderFormat::Rgba8Unorm, (width, height), None)?;
         Ok(Self {
             sink: Sink::Capture(Box::new(Capture {
                 dump,
@@ -121,7 +129,7 @@ impl<'w> Output<'w> {
     }
 
     #[must_use]
-    pub fn format(&self) -> TextureFormat {
+    pub fn format(&self) -> RenderFormat {
         self.target.format()
     }
 
@@ -240,9 +248,12 @@ impl<'w> Output<'w> {
                 Self::copy_into(&self.target, &mut encoder, source, &capture.texture);
                 let ticket = capture.ring.record_copy(&mut encoder, &capture.texture)?;
                 let index = queue.submit([encoder.finish()?])?;
-                capture.ring.commit(ticket, index)?;
+                let ticket = capture.ring.commit(ticket, index)?;
                 queue.poll(Maintain::WaitForSubmission(index))?;
-                if !(capture.ring.try_read(ticket, &mut capture.pixels)?) {
+                if matches!(
+                    capture.ring.try_read(ticket, &mut capture.pixels)?,
+                    ReadbackOutcome::Pending(_)
+                ) {
                     return Err(ngpu::api::NgpuError::Validation(
                         "capture readback not ready".to_string(),
                     ));

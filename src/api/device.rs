@@ -81,6 +81,62 @@ impl Device {
         Buffer::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
     }
 
+    /// Create a scattered buffer of `count` elements of `T`; size
+    /// and element stride derive from `T`, so they cannot disagree.
+    ///
+    /// # Errors
+    /// Size overflows or backend creation fails.
+    pub fn create_buffer_of<T: crate::buffer::StructuredBufferElement>(
+        &self,
+        count: std::num::NonZeroU64,
+        placement: crate::types::MemoryPlacement,
+        usage: crate::types::BufferUsage,
+    ) -> Result<Buffer> {
+        let stride = u64::try_from(T::gpu_element_stride())
+            .map_err(|e| NgpuError::Validation(e.to_string()))?;
+        let size = count
+            .get()
+            .checked_mul(stride)
+            .and_then(std::num::NonZeroU64::new)
+            .ok_or_else(|| NgpuError::Validation("buffer size overflow".to_owned()))?;
+        let element_stride = u32::try_from(T::gpu_element_stride())
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .ok_or_else(|| NgpuError::Validation("element stride out of range".to_owned()))?;
+        self.create_buffer(&BufferDesc {
+            label: None,
+            size,
+            kind: crate::types::BufferKindDesc::Scattered {
+                element_stride: Some(element_stride),
+                placement,
+            },
+            usage,
+        })
+    }
+
+    /// Create a broadcast (uniform) buffer holding one `T`; size
+    /// derives from `T`.
+    ///
+    /// # Errors
+    /// Backend creation fails.
+    pub fn create_broadcast_buffer_of<T: crate::buffer::StructuredBufferElement>(
+        &self,
+        placement: crate::types::BroadcastPlacement,
+        usage: crate::types::BufferUsage,
+    ) -> Result<Buffer> {
+        let size = std::num::NonZeroU64::new(
+            u64::try_from(T::gpu_element_stride())
+                .map_err(|e| NgpuError::Validation(e.to_string()))?,
+        )
+        .ok_or_else(|| NgpuError::Validation("element stride is zero".to_owned()))?;
+        self.create_buffer(&BufferDesc {
+            label: None,
+            size,
+            kind: crate::types::BufferKindDesc::Broadcast { placement },
+            usage,
+        })
+    }
+
     /// Create a buffer with initial contents, blocking until the
     /// upload completes; size is `contents.len()`.
     ///
@@ -99,8 +155,7 @@ impl Device {
             label: desc.label,
             size,
             kind: desc.kind,
-            element_stride: desc.element_stride,
-            flags: desc.flags,
+            usage: desc.usage,
         })?;
         let written = {
             let backend = backend_of(&self.runtime);
@@ -113,9 +168,8 @@ impl Device {
     /// Create a texture.
     ///
     /// # Errors
-    /// Width or height is 0, an sRGB format is combined with a storage kind
-    /// (`Direct`/`DirectInterpolated`; sRGB has no typed UAV/storage view),
-    /// or backend creation fails.
+    /// Backend creation fails. (An sRGB storage texture cannot be
+    /// expressed: storage kinds carry `StorageFormat`.)
     pub fn create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
         Texture::create(&self.runtime, desc)
     }
@@ -137,8 +191,8 @@ impl Device {
     /// the import.
     ///
     /// # Errors
-    /// `EXTERNAL_TEXTURE` unsupported, plane count is not 1, or import fails.
-    pub fn import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {
+    /// `EXTERNAL_TEXTURE` unsupported or import fails.
+    pub fn import_texture(&self, desc: &ExternalTextureDesc<'_, 1>) -> Result<Texture> {
         self.import_texture_with_policy(desc, SlotPolicy::Wait)
     }
 
@@ -148,27 +202,25 @@ impl Device {
     /// # Errors
     /// As [`Self::import_texture`], plus
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
-    pub fn try_import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {
+    pub fn try_import_texture(&self, desc: &ExternalTextureDesc<'_, 1>) -> Result<Texture> {
         self.import_texture_with_policy(desc, SlotPolicy::Try)
     }
 
     fn import_texture_with_policy(
         &self,
-        desc: &ExternalTextureDesc<'_>,
+        desc: &ExternalTextureDesc<'_, 1>,
         policy: SlotPolicy,
     ) -> Result<Texture> {
-        let mut planes = Texture::import_planes_with_policy(&self.runtime, desc, policy)?;
-        match (planes.pop(), planes.is_empty()) {
-            (Some(texture), true) => Ok(texture),
-            _ => Err(NgpuError::Validation(
-                "import_texture takes exactly one plane; use PlanarVideoFrame::from_external"
-                    .to_owned(),
-            )),
-        }
+        // Exactly one plane is enforced by the descriptor type.
+        let [texture] = Texture::import_planes_with_policy(&self.runtime, desc, policy)?;
+        Ok(texture)
     }
 
     /// Import an external image as one texture per plane.
-    pub(crate) fn import_planes(&self, desc: &ExternalTextureDesc<'_>) -> Result<Vec<Texture>> {
+    pub(crate) fn import_planes<const PLANES: usize>(
+        &self,
+        desc: &ExternalTextureDesc<'_, PLANES>,
+    ) -> Result<[Texture; PLANES]> {
         Texture::import_planes(&self.runtime, desc)
     }
 
@@ -197,6 +249,106 @@ impl Device {
     pub fn create_shader(&self, desc: &ShaderDesc<'_>) -> Result<ShaderModule> {
         tracing::trace!(label = ?desc.label, "creating shader");
         ShaderModule::from_slang_with_gpu_types(&self.runtime, desc.source, desc.gpu_types)
+    }
+
+    /// Create a shader proven to provide stage `S`; pipeline
+    /// descriptors only accept the matching staged module.
+    ///
+    /// # Errors
+    /// Compilation fails, or the source declares no `S` entry point.
+    pub fn create_shader_as<S: crate::shader::ShaderStage>(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<S>> {
+        self.create_shader(desc)?.view()
+    }
+
+    /// Create a compute shader (`[ngpu_compute]` / `cs_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_compute_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::ComputeStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create a vertex shader (`[ngpu_vertex]` / `vs_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_vertex_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::VertexStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create a fragment shader (`[ngpu_fragment]` / `fs_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_fragment_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::FragmentStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create a mesh shader (`[ngpu_mesh]` / `mesh_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_mesh_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::MeshStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create an amplification shader (`[ngpu_amplification]` / `amp_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_amplification_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::AmplificationStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create a ray-generation shader (`[ngpu_raygen]` / `rgen_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_raygen_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::RayGenStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create a miss shader (`[ngpu_miss]` / `rmiss_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_miss_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::MissStage>> {
+        self.create_shader_as(desc)
+    }
+
+    /// Create a closest-hit shader (`[ngpu_closesthit]` / `rchit_main`).
+    ///
+    /// # Errors
+    /// As [`Self::create_shader_as`].
+    pub fn create_closest_hit_shader(
+        &self,
+        desc: &ShaderDesc<'_>,
+    ) -> Result<ShaderModule<crate::shader::ClosestHitStage>> {
+        self.create_shader_as(desc)
     }
 
     /// Create a compute pipeline.
@@ -382,8 +534,7 @@ impl UploadBatch {
             label: desc.label,
             size,
             kind: desc.kind,
-            element_stride: desc.element_stride,
-            flags: desc.flags,
+            usage: desc.usage,
         })?;
         self.encoder.write_buffer(&buffer, 0, desc.contents);
         Ok(buffer)

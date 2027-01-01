@@ -6,8 +6,9 @@ use ngpu::api::Result;
 use ngpu::api::builtins;
 use ngpu::api::readback::ReadbackRing;
 use ngpu::api::{
-    BlendState, BufferFlags, BufferKind, Color, ColorTargetState, LoadOp, PrimitiveTopology,
-    SampleCount, StoreOp, TextureFlags, TextureFormat, TextureKind, Vertex2D,
+    Blend, BlendState, BufferKindDesc, BufferUsage, Color, ColorTargetState, Extent2D, LoadOp,
+    MemoryPlacement, MipLevels, PrimitiveTopology, RenderFormat, SampleCount, StorageFormat,
+    StoreOp, TextureFlags, TextureFormat, TextureKindDesc, Vertex2D,
 };
 use ngpu::api::{
     BufferInitDesc, ColorAttachment, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
@@ -103,13 +104,13 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
         gpu_types: &[],
     })?;
     let pipeline: RenderPipeline = device.create_render_pipeline(&RenderPipelineDesc {
-        vertex: &shader,
-        fragment: &shader,
+        vertex: &shader.view()?,
+        fragment: &shader.view()?,
         vertex_layout: Vertex2D::layout(),
         topology: PrimitiveTopology::TriangleList,
         targets: &[ColorTargetState {
-            format: FORMAT,
-            blend: Some(blend),
+            format: RenderFormat::Rgba8Unorm,
+            blend: Blend::State(blend),
             ..Default::default()
         }],
         depth_stencil: None,
@@ -120,26 +121,33 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
     let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("render_blend_vertices"),
         contents: cast_slice(&vertices),
-        kind: BufferKind::Scattered,
-        element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-        flags: BufferFlags::empty(),
+        kind: BufferKindDesc::Scattered {
+            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+            placement: MemoryPlacement::DeviceLocal,
+        },
+        usage: BufferUsage::empty(),
     })?;
 
     let target = device.create_render_target(&RenderTargetDesc {
-        width: ngpu::api::nonzero_u32::<SIZE>(),
-        height: ngpu::api::nonzero_u32::<SIZE>(),
-        color_formats: vec![FORMAT],
+        extent: Extent2D::new(
+            ngpu::api::nonzero_u32::<SIZE>(),
+            ngpu::api::nonzero_u32::<SIZE>(),
+        ),
+        color_formats: vec![RenderFormat::Rgba8Unorm],
         depth: None,
         sample_count: samples,
     })?;
     let readable = device.create_texture(&TextureDesc {
         label: Some("render_blend_readable"),
-        width: ngpu::api::nonzero_u32::<SIZE>(),
-        height: ngpu::api::nonzero_u32::<SIZE>(),
-        format: FORMAT,
-        kind: TextureKind::Direct,
+        extent: Extent2D::new(
+            ngpu::api::nonzero_u32::<SIZE>(),
+            ngpu::api::nonzero_u32::<SIZE>(),
+        ),
+        kind: TextureKindDesc::Direct {
+            format: StorageFormat::Rgba8Unorm,
+        },
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
-        mip_levels: 1,
+        mip_levels: MipLevels::ONE,
     })?;
     let mut ring = ReadbackRing::new(
         device,
@@ -152,7 +160,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
 
     let mut encoder = device.create_command_encoder(Some("render_blend"));
     {
-        let mut pass = encoder.begin_render_pass(&RenderPassDesc {
+        let pass = encoder.begin_render_pass(&RenderPassDesc {
             label: Some("render_blend"),
             colors: &[ColorAttachment {
                 target: &target,
@@ -162,7 +170,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
             }],
             depth_clear: None,
         });
-        pass.set_pipeline(&pipeline);
+        let mut pass = pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(&vertex_buffer, 0);
         pass.draw(
             ngpu::api::DrawRange::count(6),
@@ -176,11 +184,14 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
     encoder.copy_render_target_to_texture(&target, &readable);
     let ticket = ring.record_copy(&mut encoder, &readable)?;
     let index = queue.submit([encoder.finish()?])?;
-    ring.commit(ticket, index)?;
+    let ticket = ring.commit(ticket, index)?;
     queue.poll(Maintain::WaitForSubmission(index))?;
 
     let mut pixels = vec![0; ring.byte_len()?];
-    if !(ring.try_read(ticket, &mut pixels)?) {
+    if matches!(
+        ring.try_read(ticket, &mut pixels)?,
+        ngpu::api::readback::ReadbackOutcome::Pending(_)
+    ) {
         return Err(ngpu::api::NgpuError::Validation(
             "readback not ready".to_string(),
         ));
