@@ -91,7 +91,7 @@ impl Dx12Backend {
         device_handle: DeviceHandle,
         device: &LogicalDevice,
     ) -> Result<()> {
-        context::wait_for_all_contexts_on_device(&self.state, device_handle);
+        context::wait_for_all_contexts_on_device(&self.state, device_handle)?;
         // Allocate the value so no later submission reuses a fence value
         // that has already completed.
         let fence_value = utils::signal_device_fence_allocated(device)?;
@@ -106,8 +106,27 @@ pub(in crate::backend) static DEVICE_LIFETIME_LOCK: std::sync::Mutex<()> =
 
 impl Dx12Backend {
     pub(in crate::backend::dx12) fn destroy_device_inner(&mut self, device_handle: DeviceHandle) {
+        self.destroy_contexts_on_device(device_handle);
         let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
         self.destroy_device_inner_locked(device_handle);
+    }
+
+    /// Context destroy takes `DEVICE_LIFETIME_LOCK` in its finish step,
+    /// so this runs before that lock is held. Without it, backend drop
+    /// left contexts (and their fence poller threads) behind.
+    fn destroy_contexts_on_device(&mut self, device_handle: DeviceHandle) {
+        let ctxs: Vec<_> = self
+            .state
+            .contexts
+            .map
+            .read_unpoisoned()
+            .iter()
+            .filter(|(_, sc_arc)| sc_arc.lock_unpoisoned().device == device_handle)
+            .map(|(k, _)| *k)
+            .collect();
+        for ctx in ctxs {
+            crate::backend::destroy_context_mut(self, ctx);
+        }
     }
 
     fn destroy_device_inner_locked(&mut self, device_handle: DeviceHandle) {
@@ -118,26 +137,54 @@ impl Dx12Backend {
         let Some(logical_device) = self.state.devices.logical.remove(&device_handle) else {
             return;
         };
+        let safe_to_release = self.drain_device(device_handle, &logical_device);
         if let Some(owner) = self.state.devices.owners.remove(&device_handle) {
             self.state.contexts.fences.write_unpoisoned().remove(&owner);
         }
-        self.drain_device(device_handle, &logical_device);
         save_pso_cache(&logical_device);
         super::teardown_diag(format_args!(
             "device resources clear start device={device_handle}"
         ));
-        self.remove_device_resources(device_handle);
+        if safe_to_release {
+            self.remove_device_resources(device_handle);
+        } else {
+            // The GPU never retired the last work and the device is not
+            // removed: releasing would final-release in-flight resources.
+            // Leak the device and its resource tables instead.
+            tracing::error!(
+                "device {device_handle} teardown wait failed; leaking device resources"
+            );
+            std::mem::forget(logical_device);
+        }
         super::teardown_diag(format_args!("device destroy done device={device_handle}"));
 
         tracing::info!("Destroyed DX12 device {}", device_handle);
     }
 
-    fn drain_device(&self, device_handle: DeviceHandle, logical_device: &LogicalDevice) {
+    /// Returns whether every queue retired its last submit (or the
+    /// device was removed), so resources may be released.
+    fn drain_device(&self, device_handle: DeviceHandle, logical_device: &LogicalDevice) -> bool {
         super::teardown_diag(format_args!("device drain start device={device_handle}"));
-        let _ = logical_device.submission_worker.flush();
+        if let Err(e) = logical_device.submission_worker.flush() {
+            tracing::error!("device {device_handle} worker flush failed: {e:#}");
+        }
         super::teardown_diag(format_args!("device worker flushed device={device_handle}"));
-        let _ = self.wait_for_gpu(device_handle, logical_device);
+        if let Err(e) = self.wait_for_gpu(device_handle, logical_device) {
+            tracing::error!("device {device_handle} gpu wait failed: {e:#}");
+        }
         super::teardown_diag(format_args!("device gpu wait done device={device_handle}"));
+        let device_completed = unsafe { logical_device.fence.GetCompletedValue() };
+        let device_retired = device_completed == u64::MAX
+            || device_completed
+                >= logical_device
+                    .device_last_submitted_seq
+                    .load(std::sync::atomic::Ordering::Relaxed);
+        let safe_to_release =
+            device_retired && context::contexts_retired_on_device(&self.state, device_handle);
+        if !safe_to_release {
+            super::teardown_diag(format_args!("device drain unsafe device={device_handle}"));
+            return false;
+        }
         let fences = self.state.contexts.fences.read_unpoisoned();
         logical_device.flush_deletion_queue(&fences);
         drop(fences);
@@ -147,6 +194,7 @@ impl Dx12Backend {
             frame_table::destroy_context(&self.state, device_handle, &ft);
         }
         super::teardown_diag(format_args!("device drain done device={device_handle}"));
+        true
     }
 
     fn remove_device_resources(&mut self, device_handle: DeviceHandle) {
@@ -163,6 +211,21 @@ impl Dx12Backend {
             .retain(|_, v| v.device_handle != device_handle);
         resources
             .pipelines
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .compute_pipelines
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .rt_pipelines
+            .write_unpoisoned()
+            .entries
+            .retain(|_, v| v.device_handle != device_handle);
+        resources
+            .accels
             .write_unpoisoned()
             .entries
             .retain(|_, v| v.device_handle != device_handle);
@@ -217,14 +280,13 @@ impl Drop for Dx12Backend {
     fn drop(&mut self) {
         tracing::info!("Shutting down DX12 backend");
 
-        let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
         let device_handles: Vec<_> = self.state.devices.logical.keys().copied().collect();
         super::teardown_diag(format_args!(
             "backend drop devices={}",
             device_handles.len()
         ));
         for handle in device_handles {
-            self.destroy_device_inner_locked(handle);
+            self.destroy_device_inner(handle);
         }
         super::teardown_diag(format_args!("backend drop done"));
     }

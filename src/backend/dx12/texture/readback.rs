@@ -107,7 +107,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
     let layout_before_barrier =
         super::super::texture_layout_for_command_list(layout_before, on_direct_queue);
 
-    let b_to_src = barriers::texture_barrier_full(
+    let mut b_to_src = barriers::texture_barrier_full(
         &src_resource,
         D3D12_BARRIER_SYNC_ALL,
         D3D12_BARRIER_SYNC_COPY,
@@ -116,7 +116,10 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
         layout_before_barrier,
         D3D12_BARRIER_LAYOUT_COPY_SOURCE,
     );
-    unsafe { barriers::barrier_textures(command_list7, &[b_to_src]) };
+    unsafe {
+        barriers::barrier_textures(command_list7, std::slice::from_ref(&b_to_src));
+        barriers::drop_texture_barriers(std::slice::from_mut(&mut b_to_src));
+    };
 
     let src_location = D3D12_TEXTURE_COPY_LOCATION {
         pResource: unsafe { std::mem::transmute_copy(&src_resource) },
@@ -153,7 +156,7 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
     };
 
     let (post_access, post_layout) = post_copy_texture_state(is_storage, on_direct_queue);
-    let b_back = barriers::texture_barrier_full(
+    let mut b_back = barriers::texture_barrier_full(
         &src_resource,
         D3D12_BARRIER_SYNC_COPY,
         D3D12_BARRIER_SYNC_ALL,
@@ -162,7 +165,10 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
         D3D12_BARRIER_LAYOUT_COPY_SOURCE,
         post_layout,
     );
-    unsafe { barriers::barrier_textures(command_list7, &[b_back]) };
+    unsafe {
+        barriers::barrier_textures(command_list7, std::slice::from_ref(&b_back));
+        barriers::drop_texture_barriers(std::slice::from_mut(&mut b_back));
+    };
 
     if let Some(tex) = textures.get_mut(&src) {
         tex.last_layout.set(post_layout);

@@ -241,6 +241,10 @@ pub(in crate::backend::dx12) fn acquire_allocator_slot(
             }
             existing.clone()
         } else {
+            // The previous list was dropped after a Close failure; the
+            // allocator still holds its recording and must reset before
+            // a new list can be created on it.
+            unsafe { slot.allocator.Reset() }.context("Failed to reset command allocator")?;
             let _tz = tracy_zone!("dx12.submit.acquire_allocator.reuse.create_list");
             let new_list: ID3D12GraphicsCommandList = unsafe {
                 logical_device
@@ -345,4 +349,52 @@ pub(in crate::backend::dx12) fn release_device_direct_slot(
         }
         slot.in_recording = false;
     }
+}
+
+/// Discards a device direct slot's command list after a Close failure:
+/// the list state is undefined, so retaining it poisons every later
+/// acquire of the slot. Recreates the list on the reset allocator; if
+/// that fails the slot is retired (`u64::MAX`) instead of reused.
+pub(in crate::backend::dx12) fn discard_device_direct_slot(
+    scope: &Dx12SubmitScope<'_>,
+    slot_idx: usize,
+) {
+    let logical_device = scope.ld();
+    let mut pool = logical_device.device_direct_pool.lock_unpoisoned();
+    let Some(slot) = pool.get_mut(slot_idx) else {
+        return;
+    };
+    // Keep the slot marked recording while the pool lock is dropped
+    // so a parallel acquire cannot take it mid-recreate.
+    slot.in_recording = true;
+    let allocator = slot.allocator.clone();
+    drop(pool);
+    let recreated: Result<ID3D12GraphicsCommandList> = unsafe { allocator.Reset() }
+        .map_err(anyhow::Error::from)
+        .and_then(|()| unsafe {
+            logical_device
+                .device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .map_err(anyhow::Error::from)
+        });
+    // CreateCommandList leaves the list open; close it so the next
+    // acquire's Reset sees the usual closed state.
+    let recreated = recreated.and_then(|new_list| {
+        unsafe { new_list.Close() }
+            .map(|()| new_list)
+            .map_err(anyhow::Error::from)
+    });
+    let mut pool = logical_device.device_direct_pool.lock_unpoisoned();
+    let Some(slot) = pool.get_mut(slot_idx) else {
+        return;
+    };
+    slot.in_recording = false;
+    match recreated {
+        Ok(new_list) => slot.command_list = new_list,
+        Err(e) => {
+            tracing::error!("device direct slot recreate failed, retiring slot: {e}");
+            slot.fence_value = u64::MAX;
+        }
+    }
+    drop(pool);
 }

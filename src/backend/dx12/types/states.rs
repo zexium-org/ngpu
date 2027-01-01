@@ -239,14 +239,13 @@ pub struct FrameSync {
 pub struct SurfaceState {
     pub device_handle: DeviceHandle,
     pub swapchain: Dxgi::IDXGISwapChain3,
+    /// Swapchain backbuffers. No RTV/DSV/depth is allocated: present
+    /// copies the compute scratch texture into the backbuffer, so views
+    /// on it would never be bound.
     pub render_targets: Vec<Direct3D12::ID3D12Resource>,
-    pub rtv_offsets: Vec<u32>,
     pub width: u32,
     pub height: u32,
     pub format: Dxgi::Common::DXGI_FORMAT,
-    pub depth_format: Option<DepthFormat>,
-    pub depth_texture: Option<Direct3D12::ID3D12Resource>,
-    pub dsv_offset: Option<u32>,
     pub current_frame: usize,
     pub current_image_index: Option<u32>,
     pub frame_sync: Vec<FrameSync>,
@@ -255,7 +254,7 @@ pub struct SurfaceState {
     /// Per-buffer scratch; copied to the back buffer in `present`.
     pub compute_scratch_textures: Vec<Option<super::super::TextureHandle>>,
     pub present_mode: crate::types::PresentMode,
-    /// Closed in `surface::destroy`; `acquire` waits on it to pace frames.
+    /// Frame-latency waitable; `acquire` waits on it to pace frames.
     pub frame_latency_waitable: Option<SendSyncHandle>,
     pub pending_frame_compute: Vec<crate::backend::GpuCommand>,
     pub pending_acquire_count: u32,

@@ -231,7 +231,11 @@ pub(super) fn context_handle_for_thread(
 
 /// Drains every context's own queue/fence: the device queue alone does not observe
 /// per-context GPU work.
-pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceHandle) {
+pub(super) fn wait_for_all_contexts_on_device(
+    state: &Dx12State,
+    device: DeviceHandle,
+) -> Result<()> {
+    let mut first_error: Option<anyhow::Error> = None;
     for ctx in contexts_on_device(state, device) {
         let Some((fence, seq)) =
             state
@@ -248,10 +252,29 @@ pub(super) fn wait_for_all_contexts_on_device(state: &Dx12State, device: DeviceH
         else {
             continue;
         };
-        if seq > 0 {
-            let _ = super::utils::wait_for_fence(&fence, seq);
+        if seq > 0
+            && let Err(e) = super::utils::wait_for_fence(&fence, seq)
+            && first_error.is_none()
+        {
+            first_error = Some(e);
         }
     }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// True when every context fence on `device` has retired its last submit
+/// (or the device was removed, which terminates in-flight work). Teardown
+/// paths that cannot return an error leak instead of releasing resources
+/// while this is false.
+pub(super) fn contexts_retired_on_device(state: &Dx12State, device: DeviceHandle) -> bool {
+    let fences = state.contexts.fences.read_unpoisoned();
+    fences
+        .values()
+        .filter(|(dev, _, _)| *dev == device)
+        .all(|(_, fence, seq)| {
+            let completed = unsafe { fence.GetCompletedValue() };
+            completed == u64::MAX || completed >= seq.load(std::sync::atomic::Ordering::Relaxed)
+        })
 }
 
 pub(super) struct Dx12ContextDestroyWork {
@@ -265,6 +288,9 @@ pub(super) struct Dx12ContextDestroyWork {
             std::collections::HashMap<ContextHandle, super::types::ContextFenceEntry>,
         >,
     >,
+    /// Set when the fence never retired the last submit: `finish` must
+    /// leak the context state rather than release in-flight resources.
+    release_unsafe: std::sync::atomic::AtomicBool,
 }
 
 impl ContextDestroyHandle for Dx12ContextDestroyWork {
@@ -281,14 +307,32 @@ impl ContextDestroyHandle for Dx12ContextDestroyWork {
             "context wait start ctx={} device={} last_submitted={last_submitted}",
             self.ctx, self.device
         ));
-        self.ld.submission_worker.flush()?;
-        self.ld.submission_worker.check_error()?;
+        // Flush and fence wait both run even if one fails: a latched
+        // worker error does not imply the GPU work is still in flight,
+        // and only the fence decides whether release is safe.
+        let mut first_error: Option<anyhow::Error> = self.ld.submission_worker.flush().err();
+        if let Err(e) = self.ld.submission_worker.check_error()
+            && first_error.is_none()
+        {
+            first_error = Some(e);
+        }
         super::teardown_diag(format_args!(
             "context worker flushed ctx={} device={}",
             self.ctx, self.device
         ));
-        if last_submitted > 0 {
-            super::utils::wait_for_fence(&fence, last_submitted)?;
+        if last_submitted > 0
+            && let Err(e) = super::utils::wait_for_fence(&fence, last_submitted)
+            && first_error.is_none()
+        {
+            first_error = Some(e);
+        }
+        let completed = unsafe { fence.GetCompletedValue() };
+        if completed != u64::MAX && completed < last_submitted {
+            self.release_unsafe
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(e) = first_error {
+            return Err(e);
         }
         super::teardown_diag(format_args!(
             "context wait done ctx={} device={}",
@@ -319,6 +363,7 @@ pub(super) fn detach_for_destroy(
         ld,
         buffers: std::sync::Arc::clone(&state.resources.buffers),
         context_fences: std::sync::Arc::clone(&state.contexts.fences),
+        release_unsafe: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -335,7 +380,22 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
         ld,
         buffers,
         context_fences,
+        release_unsafe,
     } = work;
+
+    if release_unsafe.load(std::sync::atomic::Ordering::Relaxed) {
+        tracing::error!("context {ctx} fence never retired its last submit; leaking context state");
+        {
+            let mut sc_guard = sc.lock_unpoisoned();
+            let shutdown = std::sync::Arc::clone(&sc_guard.fence_shutdown);
+            let thread = sc_guard.fence_thread.take();
+            drop(sc_guard);
+            crate::backend::signal_fence::join_fence_poller(&shutdown, thread);
+        }
+        context_fences.write_unpoisoned().remove(&ctx);
+        std::mem::forget(sc);
+        return;
+    }
 
     let sc_mutex = match std::sync::Arc::try_unwrap(sc) {
         Ok(mutex) => mutex,
@@ -344,6 +404,15 @@ fn finish_destroy(work: Dx12ContextDestroyWork) {
                 "context {ctx} Arc still has extra owners at destroy finish (count={}); leaking context state",
                 std::sync::Arc::strong_count(&arc)
             );
+            {
+                let mut sc_guard = arc.lock_unpoisoned();
+                let shutdown = std::sync::Arc::clone(&sc_guard.fence_shutdown);
+                let thread = sc_guard.fence_thread.take();
+                drop(sc_guard);
+                crate::backend::signal_fence::join_fence_poller(&shutdown, thread);
+            }
+            context_fences.write_unpoisoned().remove(&ctx);
+            std::mem::forget(arc);
             return;
         }
     };

@@ -1,48 +1,20 @@
-use super::helpers::wait_for_gpu;
+use super::helpers::{gpu_retired, resolve_present_mode, wait_for_gpu};
 use super::{
-    CloseHandle, Context, D3D12_CLEAR_VALUE, D3D12_CLEAR_VALUE_0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_DEPTH_STENCIL_VALUE, D3D12_HEAP_FLAG_NONE,
-    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_MEMORY_POOL_UNKNOWN, D3D12_RESOURCE_DESC,
-    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-    D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN, DXGI_ALPHA_MODE_UNSPECIFIED,
+    Context, D3D12_COMMAND_LIST_TYPE_DIRECT, DXGI_ALPHA_MODE_UNSPECIFIED,
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, DeviceHandle, Dx12State, FrameSync, GetClientRect, HWND,
     ID3D12CommandAllocator, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
-    IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3, Interface, LogicalDevice,
-    MAX_FRAMES_IN_FLIGHT, RECT, RawWindowHandle, Result, SendSyncHandle, SurfaceHandle,
-    SurfaceState, TextureHandle, depth_format_to_dxgi, saturating_u32, texture,
+    IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3, Interface, MAX_FRAMES_IN_FLIGHT, RECT,
+    RawWindowHandle, Result, SendSyncHandle, SurfaceHandle, SurfaceState, TextureHandle,
+    saturating_u32, texture,
 };
 
-/// Frees RTV/DSV slots and the frame-latency waitable on early return from
-/// surface creation; disarmed once they move into `SurfaceState`.
-struct SurfaceCreateGuard<'a> {
-    logical_device: &'a LogicalDevice,
-    rtv_offsets: Vec<u32>,
-    dsv_offset: Option<u32>,
-    waitable: Option<SendSyncHandle>,
-    armed: bool,
-}
-
-impl Drop for SurfaceCreateGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        self.logical_device
-            .free_rtv_slots(std::mem::take(&mut self.rtv_offsets));
-        if let Some(dsv_off) = self.dsv_offset.take() {
-            self.logical_device.free_dsv_slot(dsv_off);
-        }
-        if let Some(SendSyncHandle(waitable)) = self.waitable.take() {
-            unsafe { CloseHandle(waitable) }.ok();
-        }
-    }
-}
-
 /// Swapchain is `B8G8R8A8_UNORM` opaque: other preferences fall back to it, and
-/// `PreMultiplied` alpha is rejected (needs a composition swapchain).
+/// `PreMultiplied` alpha is rejected (needs a composition swapchain). A
+/// depth buffer is rejected too: the frame texture is the color scratch
+/// texture, so a surface depth attachment would never be bound.
 #[expect(clippy::too_many_lines)]
 pub(in crate::backend::dx12) fn create(
     state: &mut Dx12State,
@@ -51,11 +23,15 @@ pub(in crate::backend::dx12) fn create(
     _display: &dyn raw_window_handle::HasDisplayHandle,
     config: &crate::types::SurfaceConfig,
 ) -> Result<SurfaceHandle> {
-    let depth_format = config.depth_format;
     anyhow::ensure!(
         config.alpha_mode != crate::types::SurfaceAlphaMode::PreMultiplied,
         "DX12 surfaces support only opaque composite alpha"
     );
+    anyhow::ensure!(
+        config.depth_format.is_none(),
+        "DX12 surfaces do not support a depth buffer"
+    );
+    let present_mode = resolve_present_mode(config.present_mode, state.allow_tearing)?;
     let logical_device = state
         .devices
         .logical
@@ -74,6 +50,8 @@ pub(in crate::backend::dx12) fn create(
     let mut rect = RECT::default();
     unsafe { GetClientRect(hwnd, &raw mut rect) }.context("Failed to get window rect")?;
 
+    // Zero area is kept as (0, 0): the API layer reports Occluded until a
+    // nonzero resize. DXGI infers the size from the HWND for a 0 desc.
     let width = (rect.right - rect.left).max(0).cast_unsigned();
     let height = (rect.bottom - rect.top).max(0).cast_unsigned();
 
@@ -131,104 +109,14 @@ pub(in crate::backend::dx12) fn create(
         }
     };
 
-    let mut guard = SurfaceCreateGuard {
-        logical_device,
-        rtv_offsets: Vec::new(),
-        dsv_offset: None,
-        waitable: frame_latency_waitable,
-        armed: true,
-    };
+    // On early return the waitable handle and backbuffers drop with the
+    // locals; no descriptor slots are held.
     let mut render_targets = Vec::new();
-
     for i in 0..MAX_FRAMES_IN_FLIGHT {
         let buffer: ID3D12Resource = unsafe { swapchain.GetBuffer(saturating_u32(i)) }
             .context("Failed to get swapchain buffer")?;
-
-        let rtv_offset = logical_device.alloc_rtv_slot()?;
-
-        let rtv_handle = unsafe {
-            let mut handle = logical_device.rtv_heap.GetCPUDescriptorHandleForHeapStart();
-            handle.ptr += (rtv_offset * logical_device.rtv_descriptor_size) as usize;
-            handle
-        };
-
-        unsafe {
-            logical_device
-                .device
-                .CreateRenderTargetView(&buffer, None, rtv_handle);
-        }
-
         render_targets.push(buffer);
-        guard.rtv_offsets.push(rtv_offset);
     }
-
-    let (depth_texture, dsv_offset) = if let Some(df) = depth_format {
-        let heap_properties = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_DEFAULT,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-            MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
-            CreationNodeMask: 0,
-            VisibleNodeMask: 0,
-        };
-
-        let depth_desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            Alignment: 0,
-            Width: u64::from(width.max(1)),
-            Height: height.max(1),
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: depth_format_to_dxgi(df),
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-        };
-
-        let depth_clear = D3D12_CLEAR_VALUE {
-            Format: depth_format_to_dxgi(df),
-            Anonymous: D3D12_CLEAR_VALUE_0 {
-                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
-                    Depth: 1.0,
-                    Stencil: 0,
-                },
-            },
-        };
-
-        let mut depth_tex: Option<ID3D12Resource> = None;
-        unsafe {
-            logical_device.device.CreateCommittedResource(
-                &raw const heap_properties,
-                D3D12_HEAP_FLAG_NONE,
-                &raw const depth_desc,
-                D3D12_RESOURCE_STATE_COMMON,
-                Some(&raw const depth_clear),
-                &raw mut depth_tex,
-            )
-        }
-        .context("Failed to create surface depth buffer")?;
-        let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
-
-        let dsv_off = logical_device.alloc_dsv_slot()?;
-        guard.dsv_offset = Some(dsv_off);
-
-        let dsv_handle = unsafe {
-            let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
-            handle.ptr += (dsv_off * logical_device.dsv_descriptor_size) as usize;
-            handle
-        };
-        unsafe {
-            logical_device
-                .device
-                .CreateDepthStencilView(&depth_tex, None, dsv_handle);
-        }
-
-        (Some(depth_tex), Some(dsv_off))
-    } else {
-        (None, None)
-    };
 
     let mut frame_sync = Vec::new();
     for _ in 0..MAX_FRAMES_IN_FLIGHT {
@@ -270,27 +158,22 @@ pub(in crate::backend::dx12) fn create(
             device_handle,
             swapchain,
             render_targets,
-            rtv_offsets: std::mem::take(&mut guard.rtv_offsets),
             width,
             height,
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            depth_format,
-            depth_texture,
-            dsv_offset,
             current_frame: 0,
             current_image_index: None,
             frame_sync,
             current_texture_handle: None,
             compute_scratch_textures: vec![None; MAX_FRAMES_IN_FLIGHT],
-            present_mode: crate::types::PresentMode::Fifo,
-            frame_latency_waitable: guard.waitable.take(),
+            present_mode,
+            frame_latency_waitable,
             pending_frame_compute: Vec::new(),
             pending_acquire_count: 0,
             pending_swapchain_returns: Vec::new(),
         },
     );
 
-    guard.armed = false;
     tracing::info!("Created surface {}x{}", width, height);
     Ok(handle)
 }
@@ -324,15 +207,22 @@ pub(in crate::backend::dx12) fn destroy(state: &mut Dx12State, surface_handle: S
     }
 
     if let Some(surface_state) = state.resources.surfaces.remove(&surface_handle) {
-        if let Some(logical_device) = state.devices.logical.get(&surface_state.device_handle) {
-            let _ = wait_for_gpu(logical_device);
-            logical_device.free_rtv_slots(surface_state.rtv_offsets);
-            if let Some(dsv_off) = surface_state.dsv_offset {
-                logical_device.free_dsv_slot(dsv_off);
+        let device_handle = surface_state.device_handle;
+        if let Some(logical_device) = state.devices.logical.get(&device_handle) {
+            if let Err(e) = wait_for_gpu(state, device_handle, logical_device) {
+                tracing::error!("surface destroy gpu wait failed: {e:#}");
+            }
+            if !gpu_retired(state, device_handle, logical_device) {
+                // In-flight work may still reference the backbuffers and
+                // frame-sync lists; leak instead of final-releasing them.
+                tracing::error!(
+                    "surface {surface_handle} fence never retired; leaking surface state"
+                );
+                std::mem::forget(surface_state);
+                return;
             }
         }
-        if let Some(SendSyncHandle(waitable)) = surface_state.frame_latency_waitable {
-            unsafe { CloseHandle(waitable) }.ok();
-        }
+        // Dropping closes the frame-latency waitable handle.
+        drop(surface_state);
     }
 }

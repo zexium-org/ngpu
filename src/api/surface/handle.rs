@@ -41,15 +41,22 @@ impl Surface {
             backend.create_surface(runtime.inner.handle, window, window, config)
         }
         .map_err(crate::error::NgpuError::from_backend)?;
+        // A window created at zero area starts occluded, matching
+        // zero-area resize, until a nonzero resize restores it.
+        let (width, height) = backend_of(&runtime).surface_size(handle);
         let surface = Self {
             inner: Arc::new(SurfaceInner {
                 runtime,
                 context: queue.context().clone(),
                 handle,
-                lifecycle: Mutex::new(SurfaceState::default()),
+                lifecycle: Mutex::new(SurfaceState {
+                    occluded: width == 0 || height == 0,
+                    ..SurfaceState::default()
+                }),
             }),
         };
         if config.present_mode != PresentMode::Auto {
+            // On failure `surface` drops here, destroying the backend surface.
             surface.set_present_mode(config.present_mode)?;
         }
         Ok(surface)
