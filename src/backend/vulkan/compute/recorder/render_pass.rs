@@ -1,7 +1,6 @@
 use super::super::super::RenderTargetHandle;
 use super::super::{
-    Context, GraphCommand, MutexExt, RenderCommand, Result, RwLockExt,
-    record_legacy_release_barrier, sys, tracy_zone,
+    MutexExt, RenderCommand, Result, RwLockExt, record_legacy_release_barrier, sys, tracy_zone,
 };
 use super::{GpuCommandRecorder, RecordedCommands};
 use crate::types::ColorPassOps;
@@ -49,11 +48,13 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
         }
     }
 
+    /// Lower the pass and, if it binds resources, record a prologue into a
+    /// row reserved for this render segment alone. Returns the lowered
+    /// commands and whether the selector now points at the render row.
     pub(super) fn prepare_render_frame_table(
         &mut self,
-        graph_commands: &[GraphCommand],
         render_cmds: &[RenderCommand],
-    ) -> Result<Vec<RenderCommand>> {
+    ) -> Result<(Vec<RenderCommand>, bool)> {
         let scope = self.scope;
         let view = &self.scope.view;
         let ctx = self.scope.ctx;
@@ -68,41 +69,31 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
                 render_cmds,
             )?;
         if has_render_bindings {
-            if self.frame_table_prologue_in_cb {
-                let graph_staging =
-                    super::super::super::frame_table::extract_staging_from_graph(graph_commands)
-                        .map_or_default(|data| data.to_vec());
-                let sync_data = super::super::super::frame_table::merge_staging_for_render_sync(
-                    &graph_staging,
-                    &staging_data,
-                );
-                super::super::super::frame_table::sync_table_row_to_device(
-                    &scope.frame_table,
-                    view.buffers,
-                    logical_device,
+            let row = super::super::super::frame_table::record_prologue(
+                view.contexts,
+                ctx,
+                super::super::super::frame_table::PrologueRecording {
+                    frame_table: &scope.frame_table,
+                    buffers: view.buffers,
+                    ld: logical_device,
                     cmd,
-                    &sync_data,
-                    self.frame_table_row.context("frame-table prologue row")?,
-                    self.on_graphics_queue,
-                )?;
-            } else {
-                let row = super::super::super::frame_table::record_prologue(
-                    view.contexts,
-                    ctx,
-                    super::super::super::frame_table::PrologueRecording {
-                        frame_table: &scope.frame_table,
-                        buffers: view.buffers,
-                        ld: logical_device,
-                        cmd,
-                        on_graphics_queue: self.on_graphics_queue,
-                    },
-                    &staging_data,
-                )?;
-                self.frame_table_row = Some(row);
-                self.row_guard.set(row);
-            }
+                    on_graphics_queue: self.on_graphics_queue,
+                },
+                &staging_data,
+            )?;
+            self.row_guard.add(row);
         }
-        Ok(lowered)
+        Ok((lowered, has_render_bindings))
+    }
+
+    fn prologue_recording(&self) -> super::super::super::frame_table::PrologueRecording<'_> {
+        super::super::super::frame_table::PrologueRecording {
+            frame_table: &self.scope.frame_table,
+            buffers: self.scope.view.buffers,
+            ld: self.logical_device,
+            cmd: self.cmd,
+            on_graphics_queue: self.on_graphics_queue,
+        }
     }
 
     pub(super) fn barrier_after_render_pass(&self) {
@@ -145,12 +136,11 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
 
     pub(in super::super) fn record_render_pass(
         &mut self,
-        graph_commands: &[GraphCommand],
         (target, color_ops, render_cmds): (&RenderTargetHandle, &[ColorPassOps], &[RenderCommand]),
     ) -> Result<()> {
         let _tz = tracy_zone!("vk.render_pass");
         self.barrier_before_render_pass();
-        let lowered = self.prepare_render_frame_table(graph_commands, render_cmds)?;
+        let (lowered, selector_switched) = self.prepare_render_frame_table(render_cmds)?;
         let scope = self.scope;
         let view = &self.scope.view;
         let device_handle = self.scope.device_handle;
@@ -182,6 +172,12 @@ impl<'a> GpuCommandRecorder<'a, '_, '_> {
             },
         )?;
         self.barrier_after_render_pass();
+        if selector_switched && let Some(row) = self.compute_frame_table_row {
+            super::super::super::frame_table::record_selector_restore(
+                self.prologue_recording(),
+                row,
+            )?;
+        }
         Ok(())
     }
 

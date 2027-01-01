@@ -84,30 +84,6 @@ pub(in crate::backend::vulkan) fn allocate_compute_texture_staging(
     })
 }
 
-/// Does not touch the staging pool; safe before locking the context.
-pub(in crate::backend::vulkan) fn copy_buffer_to_texture_flat_bytes(
-    textures: &SharedTextureTable,
-    buffers: &super::super::types::SharedBufferTable,
-    src: crate::backend::BufferHandle,
-    src_offset: u64,
-    texture_handle: TextureHandle,
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>> {
-    let bpp = textures
-        .read_unpoisoned()
-        .entries
-        .get(&texture_handle)
-        .map(|texture| texture.format.bytes_per_pixel())
-        .context("copy_buffer_to_texture_flat_bytes: invalid texture")?;
-    let flat_len = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|h| h.checked_mul(bpp as usize))
-        .context("CopyBufferToTexture: flat byte size overflow")?;
-    let data = super::super::buffer::cpu_writable_flat_slice(buffers, src, src_offset, flat_len)?;
-    Ok(data.to_vec())
-}
-
 fn upload_source_sync(
     old_layout: sys::VkImageLayout,
 ) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
@@ -137,17 +113,45 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
     cmd: sys::CommandBuffer,
     scratch: &ComputeTextureScratch,
 ) -> Result<()> {
-    let region = &scratch.region;
+    record_copy_buffer_to_texture(
+        devices,
+        textures,
+        cmd,
+        scratch.entry.buffer,
+        0,
+        0,
+        scratch.texture_handle,
+        scratch.region,
+    )
+}
+
+/// Record a buffer-to-image copy from `src_buffer` at `src_offset`, rows
+/// `buffer_row_length` texels apart (`0` = tightly packed to the region
+/// width), transitioning the image to transfer-dst and back to its settled
+/// shader-read layout. The caller orders the copy after prior writes to
+/// the source buffer.
+#[expect(clippy::too_many_arguments)]
+pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
+    devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
+    textures: &SharedTextureTable,
+    cmd: sys::CommandBuffer,
+    src_buffer: sys::Buffer,
+    src_offset: u64,
+    buffer_row_length: u32,
+    texture_handle: TextureHandle,
+    region: TextureRegion,
+) -> Result<()> {
+    let region = &region;
     let ((width, height), device_handle, image, old_layout, settled_layout) = {
         let guard = textures.read_unpoisoned();
         let texture = guard
             .entries
-            .get(&scratch.texture_handle)
-            .context("record_compute_texture_upload: invalid texture")?;
+            .get(&texture_handle)
+            .context("record_copy_buffer_to_texture: invalid texture")?;
         let found = (
             texture
                 .mip_extent(region.mip_level)
-                .context("record_compute_texture_upload: mip_level out of range")?,
+                .context("record_copy_buffer_to_texture: mip_level out of range")?,
             texture.device_handle,
             texture.image,
             texture.image_layout(),
@@ -158,7 +162,7 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
     };
 
     if region.x + region.width > width || region.y + region.height > height {
-        anyhow::bail!("record_compute_texture_upload: scratch region out of bounds");
+        anyhow::bail!("record_copy_buffer_to_texture: region out of bounds");
     }
 
     let logical_device = devices
@@ -186,12 +190,14 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 
-    let copy = buffer_image_copy(region);
+    let mut copy = buffer_image_copy(region);
+    copy.bufferOffset = src_offset;
+    copy.bufferRowLength = buffer_row_length;
 
     unsafe {
         logical_device.device.cmd_copy_buffer_to_image(
             cmd,
-            scratch.entry.buffer,
+            src_buffer,
             image,
             sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             std::slice::from_ref(&copy),
@@ -217,11 +223,7 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info2);
     }
 
-    if let Some(tex) = textures
-        .read_unpoisoned()
-        .entries
-        .get(&scratch.texture_handle)
-    {
+    if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
         tex.set_image_layout(settled_layout);
     }
 

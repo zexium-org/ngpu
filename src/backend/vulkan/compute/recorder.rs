@@ -32,8 +32,10 @@ pub(super) struct GpuCommandRecorder<'a, 's, 'u> {
     belt_idx: usize,
     texture_upload_idx: usize,
     accel_uploads: Vec<super::super::accel::AccelUpload>,
-    frame_table_prologue_in_cb: bool,
-    frame_table_row: Option<u32>,
+    /// Row of the compute segment's frame-table payload, if any. A render
+    /// segment switches the selector to its own row; the recorder restores
+    /// this row afterwards so later compute binds read the right payload.
+    compute_frame_table_row: Option<u32>,
     row_guard: super::super::frame_table::RowReservation<'a>,
 }
 
@@ -159,8 +161,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
             belt_idx: 0,
             texture_upload_idx: 0,
             accel_uploads: Vec::new(),
-            frame_table_prologue_in_cb: false,
-            frame_table_row: None,
+            compute_frame_table_row: None,
             row_guard: super::super::frame_table::RowReservation::new(&scope.frame_table),
         })
     }
@@ -250,9 +251,16 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 offset,
                 data,
             } => self.write_buffer((buf_handle, offset, data))?,
-            GpuCommand::WriteTexture { .. }
-            | GpuCommand::WriteTextureRegion { .. }
-            | GpuCommand::CopyBufferToTexture { .. } => self.write_texture()?,
+            GpuCommand::WriteTexture { .. } | GpuCommand::WriteTextureRegion { .. } => {
+                self.write_texture()?
+            }
+            GpuCommand::CopyBufferToTexture {
+                src,
+                src_offset,
+                src_row_pitch,
+                dst,
+                region,
+            } => self.copy_buffer_to_texture((src, src_offset, src_row_pitch, dst, region))?,
             GpuCommand::CopyTexture { src, dst } => self.copy_texture((src, dst))?,
             GpuCommand::CopyTextureRegion {
                 src,

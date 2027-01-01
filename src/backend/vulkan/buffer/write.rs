@@ -134,33 +134,6 @@ pub(in crate::backend::vulkan) fn ensure_staging(
     Ok(())
 }
 
-pub(in crate::backend::vulkan) fn cpu_writable_flat_slice(
-    buffers: &SharedBufferTable,
-    buffer_handle: BufferHandle,
-    offset: u64,
-    len: usize,
-) -> Result<&[u8]> {
-    let (host_mapped, size, flags) = buffers
-        .read_unpoisoned()
-        .entries
-        .get(&buffer_handle)
-        .map(|buffer| (buffer.host_mapped, buffer.size, buffer.flags))
-        .context("cpu_writable_flat_slice: invalid buffer handle")?;
-    if !flags.contains(BufferFlags::CPU_WRITABLE) {
-        anyhow::bail!("cpu_writable_flat_slice: buffer is not CPU_WRITABLE");
-    }
-    if offset + len as u64 > size {
-        anyhow::bail!("cpu_writable_flat_slice: slice exceeds buffer bounds");
-    }
-    let host_mapped = host_mapped.context("cpu_writable_flat_slice: missing host mapping")?;
-    Ok(unsafe {
-        std::slice::from_raw_parts(
-            (host_mapped as *const u8).add(usize::try_from(offset)?),
-            len,
-        )
-    })
-}
-
 /// `DEVICE_LOCAL` storage writes go through lazily created staging; host-visible
 /// uniform buffers are mapped directly.
 pub(in crate::backend::vulkan) fn write(

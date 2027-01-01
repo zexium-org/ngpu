@@ -54,37 +54,51 @@ pub(in super::super) fn submit_graph_with_scope(
     let route_device = commands
         .iter()
         .any(|c| matches!(c, GraphCommand::Render { .. }));
-    let uploads = stage_graph_uploads(scope, commands)?;
-    let cmd = begin_command_buffer(scope, route_device)?;
-
-    let (dispatch_count, dispatch_labels) = collect_dispatch_labels_graph(commands);
-    let vk_gpu_profile = unsafe {
-        let ld = scope
-            .view
-            .devices
-            .get(&scope.device_handle)
-            .context("Invalid device handle")?;
-        create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
-    };
-
-    let mut recorder =
-        GpuCommandRecorder::for_graph(scope, cmd, route_device, vk_gpu_profile.as_ref(), &uploads)?;
-    recorder.begin(sync);
-    for graph_cmd in commands {
-        match graph_cmd {
-            GraphCommand::Compute(gpu_cmd) => recorder.record_gpu_command(gpu_cmd)?,
-            GraphCommand::Render {
-                target,
-                colors,
-                commands: render_cmds,
-                ..
-            } => recorder.record_render_pass(
-                commands,
-                (target, colors.as_slice(), render_cmds.as_slice()),
-            )?,
+    let mut uploads = stage_graph_uploads(scope, commands)?;
+    let recorded = (|| -> Result<_> {
+        let cmd = begin_command_buffer(scope, route_device)?;
+        let (dispatch_count, dispatch_labels) = collect_dispatch_labels_graph(commands);
+        let vk_gpu_profile = unsafe {
+            let ld = scope
+                .view
+                .devices
+                .get(&scope.device_handle)
+                .context("Invalid device handle")?;
+            create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
+        };
+        let mut recorder = GpuCommandRecorder::for_graph(
+            scope,
+            cmd,
+            route_device,
+            vk_gpu_profile.as_ref(),
+            &uploads,
+        )?;
+        recorder.begin(sync);
+        for graph_cmd in commands {
+            match graph_cmd {
+                GraphCommand::Compute(gpu_cmd) => recorder.record_gpu_command(gpu_cmd)?,
+                GraphCommand::Render {
+                    target,
+                    colors,
+                    commands: render_cmds,
+                    ..
+                } => recorder.record_render_pass((
+                    target,
+                    colors.as_slice(),
+                    render_cmds.as_slice(),
+                ))?,
+            }
         }
-    }
-    let finished = recorder.finish()?;
+        let finished = recorder.finish()?;
+        Ok((finished, vk_gpu_profile))
+    })();
+    let (finished, vk_gpu_profile) = match recorded {
+        Ok(parts) => parts,
+        Err(e) => {
+            uploads.release_belt_session(scope);
+            return Err(e);
+        }
+    };
     enqueue_graph_submission(
         scope,
         ctx,

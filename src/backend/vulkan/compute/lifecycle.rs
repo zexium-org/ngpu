@@ -120,40 +120,52 @@ pub(in super::super) fn submit_with_scope(
     let has_write_texture = commands.iter().any(|c| {
         matches!(
             c,
-            GpuCommand::WriteTexture { .. }
-                | GpuCommand::WriteTextureRegion { .. }
-                | GpuCommand::CopyBufferToTexture { .. }
+            GpuCommand::WriteTexture { .. } | GpuCommand::WriteTextureRegion { .. }
         )
     });
-    if has_write_buffer || has_write_texture {
-        let _rz = tracy_zone!("vk.submit.belt_reclaim");
-        reclaim_upload_staging(scope, has_write_buffer, has_write_texture)?;
-    }
     let mut uploads = StagedUploads::default();
-    for command in &commands {
-        uploads.stage_write_buffer(scope, command)?;
-    }
-    for command in &commands {
-        uploads.stage_texture_upload(scope, command)?;
+    let staged = (|| -> Result<()> {
+        if has_write_buffer || has_write_texture {
+            let _rz = tracy_zone!("vk.submit.belt_reclaim");
+            reclaim_upload_staging(scope, has_write_buffer, has_write_texture)?;
+        }
+        for command in &commands {
+            uploads.stage_write_buffer(scope, command)?;
+            uploads.stage_texture_upload(scope, command)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = staged {
+        uploads.release_belt_session(scope);
+        return Err(e);
     }
 
-    let (dispatch_count, dispatch_labels) = collect_dispatch_labels_compute(&commands);
-    let vk_gpu_profile = unsafe {
-        let ld = view
-            .devices
-            .get(&scope.device_handle)
-            .context("Invalid device handle")?;
-        create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
+    let recorded = (|| -> Result<_> {
+        let (dispatch_count, dispatch_labels) = collect_dispatch_labels_compute(&commands);
+        let vk_gpu_profile = unsafe {
+            let ld = view
+                .devices
+                .get(&scope.device_handle)
+                .context("Invalid device handle")?;
+            create_vulkan_gpu_profile_pool(ld, false, dispatch_count, dispatch_labels)?
+        };
+        let cmd = begin_command_buffer(scope, false)?;
+        let mut recorder =
+            GpuCommandRecorder::for_compute(scope, cmd, vk_gpu_profile.as_ref(), &uploads)?;
+        recorder.begin(sync);
+        for command in &commands {
+            recorder.record_gpu_command(command)?;
+        }
+        let finished = recorder.finish()?;
+        Ok((finished, vk_gpu_profile))
+    })();
+    let (finished, vk_gpu_profile) = match recorded {
+        Ok(parts) => parts,
+        Err(e) => {
+            uploads.release_belt_session(scope);
+            return Err(e);
+        }
     };
-    let cmd = begin_command_buffer(scope, false)?;
-
-    let mut recorder =
-        GpuCommandRecorder::for_compute(scope, cmd, vk_gpu_profile.as_ref(), &uploads)?;
-    recorder.begin(sync);
-    for command in &commands {
-        recorder.record_gpu_command(command)?;
-    }
-    let finished = recorder.finish()?;
     enqueue_compute_submission(
         scope,
         ctx,
@@ -192,7 +204,7 @@ pub(in super::super) fn submit_empty_compute(
         signals,
         None,
         sync,
-        false,
+        super::super::staging::BeltSession::new(),
         Vec::new(),
         None,
     )?;

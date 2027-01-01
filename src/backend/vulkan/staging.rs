@@ -2,7 +2,7 @@
 //! memory is never reused before its GPU copy finishes.
 
 use super::super::DeviceHandle;
-use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
+use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore, StagingBeltSession};
 use super::types::{ComputeFencePool, LogicalDevice};
 use super::utils::{find_memory_type, with_buffer_sharing};
 use crate::backend::vulkan::sys;
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
-struct VkBeltChunk {
+pub(super) struct VkBeltChunk {
     buffer: sys::Buffer,
     memory: sys::DeviceMemory,
     capacity: u64,
@@ -46,6 +46,11 @@ impl VkBeltChunk {
         }
     }
 }
+
+/// One submission's belt chunks; see `StagingBeltSession`. Parallel
+/// submissions never share the active set, so one finishing cannot tag
+/// (and later reclaim) chunks another is still staging into.
+pub(super) type BeltSession = StagingBeltSession<VkBeltChunk>;
 
 pub(super) struct StagingBelt {
     core: StagingBeltCore<VkBeltChunk>,
@@ -100,13 +105,14 @@ impl StagingBelt {
         Ok(())
     }
 
-    pub fn write(
+    pub fn write_session(
         &mut self,
+        session: &mut BeltSession,
         instance: &sys::Instance,
         logical_device: &LogicalDevice,
         data: &[u8],
     ) -> Result<(sys::Buffer, u64)> {
-        let (idx, start) = self.core.write(data, |size| {
+        let (idx, start) = self.core.write_session(session, data, |size| {
             allocate_chunk(
                 instance,
                 logical_device,
@@ -114,11 +120,18 @@ impl StagingBelt {
                 size,
             )
         })?;
-        Ok((self.core.active.at(idx)?.buffer, start))
+        Ok((session.active.at(idx)?.buffer, start))
     }
 
-    pub fn finish(&mut self, fence_token: u64) {
-        self.core.finish(fence_token);
+    /// Tag only `session`'s chunks with the submission's timeline value.
+    pub fn finish_session(&mut self, session: BeltSession, fence_token: u64) {
+        self.core.finish_session(session, fence_token);
+    }
+
+    /// Return an unsubmitted session's chunks to the free list; only valid
+    /// when no recorded GPU work reads them (submission aborted pre-enqueue).
+    pub fn release_session(&mut self, session: BeltSession) {
+        self.core.release_session(session);
     }
 
     /// Safe anytime: free chunks have signaled fences, so no GPU wait is needed.
