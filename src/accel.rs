@@ -3,7 +3,7 @@
 use crate::backend::{GpuAccelCreate, SharedBackend};
 use crate::error::Result;
 use crate::handles::AccelerationStructureHandle;
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, SlotPolicy};
 use crate::sync::MutexExt;
 use crate::types::{ResourceAccess, ResourceCategory, ResourceHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +71,22 @@ impl AccelerationStructure {
         max_vertices: u32,
         vertex_stride: u32,
     ) -> Result<Self> {
+        Self::blas_triangles_with_policy(
+            device,
+            max_triangles,
+            max_vertices,
+            vertex_stride,
+            SlotPolicy::Wait,
+        )
+    }
+
+    pub(crate) fn blas_triangles_with_policy(
+        device: &Runtime,
+        max_triangles: u32,
+        max_vertices: u32,
+        vertex_stride: u32,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
         if !(device.capabilities().features.intersects(
             crate::runtime::RuntimeFeatures::RAY_QUERY
                 | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
@@ -92,16 +108,20 @@ impl AccelerationStructure {
         }
         let (handle, bindless) = {
             let backend = &device.inner.backend;
-            let handle = backend
-                .create_acceleration_structure(
-                    device.inner.handle,
-                    &GpuAccelCreate::BlasTriangles {
-                        max_triangles,
-                        max_vertices,
-                        vertex_stride,
-                    },
-                )
-                .map_err(crate::error::NgpuError::from_backend)?;
+            let handle = device.create_with_slot_policy(
+                policy,
+                |_| 1,
+                || {
+                    backend.create_acceleration_structure(
+                        device.inner.handle,
+                        &GpuAccelCreate::BlasTriangles {
+                            max_triangles,
+                            max_vertices,
+                            vertex_stride,
+                        },
+                    )
+                },
+            )?;
             let bindless = backend.accel_bindless_index(handle);
             (handle, bindless)
         };
@@ -124,6 +144,14 @@ impl AccelerationStructure {
     /// # Errors
     /// Operation fails.
     pub fn tlas(device: &Runtime, max_instances: u32) -> Result<Self> {
+        Self::tlas_with_policy(device, max_instances, SlotPolicy::Wait)
+    }
+
+    pub(crate) fn tlas_with_policy(
+        device: &Runtime,
+        max_instances: u32,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
         if !(device.capabilities().features.intersects(
             crate::runtime::RuntimeFeatures::RAY_QUERY
                 | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
@@ -141,12 +169,16 @@ impl AccelerationStructure {
         }
         let (handle, bindless) = {
             let backend = &device.inner.backend;
-            let handle = backend
-                .create_acceleration_structure(
-                    device.inner.handle,
-                    &GpuAccelCreate::Tlas { max_instances },
-                )
-                .map_err(crate::error::NgpuError::from_backend)?;
+            let handle = device.create_with_slot_policy(
+                policy,
+                |_| 1,
+                || {
+                    backend.create_acceleration_structure(
+                        device.inner.handle,
+                        &GpuAccelCreate::Tlas { max_instances },
+                    )
+                },
+            )?;
             let bindless = backend.accel_bindless_index(handle);
             (handle, bindless)
         };

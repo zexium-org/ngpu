@@ -15,8 +15,29 @@ use std::hash::Hash;
 /// resource last used long ago queues behind one used recently) and a
 /// not-yet-retired epoch never blocks retired entries behind it.
 pub struct DeferredQueue<K, V> {
-    buckets: BTreeMap<K, Vec<V>>,
+    buckets: BTreeMap<K, Vec<(V, u64)>>,
     len: usize,
+    /// Sum of caller-supplied estimated bytes over pending entries.
+    pending_bytes: u64,
+}
+
+/// Estimated resident bytes of a texture: every mip level at
+/// `width * height * bytes_per_pixel`, ignoring tiling/alignment
+/// padding. An estimate for retained-pressure accounting, not an
+/// allocation size.
+#[must_use]
+pub fn estimated_texture_bytes(
+    width: u32,
+    height: u32,
+    format: crate::types::TextureFormat,
+    mip_levels: u32,
+) -> u64 {
+    let bpp = u64::from(format.bytes_per_pixel());
+    (0..mip_levels.max(1)).fold(0u64, |total, level| {
+        let w = u64::from((width >> level).max(1));
+        let h = u64::from((height >> level).max(1));
+        total.saturating_add(w.saturating_mul(h).saturating_mul(bpp))
+    })
 }
 
 impl<K, V> Default for DeferredQueue<K, V> {
@@ -30,6 +51,7 @@ impl<K, V> DeferredQueue<K, V> {
         Self {
             buckets: BTreeMap::new(),
             len: 0,
+            pending_bytes: 0,
         }
     }
 
@@ -39,17 +61,39 @@ impl<K, V> DeferredQueue<K, V> {
 
     pub fn flush_all(&mut self) -> Vec<V> {
         self.len = 0;
+        self.pending_bytes = 0;
         std::mem::take(&mut self.buckets)
             .into_values()
             .flatten()
+            .map(|(value, _)| value)
             .collect()
+    }
+
+    /// Estimated bytes held by pending entries (see `push_sized`).
+    pub const fn pending_bytes(&self) -> u64 {
+        self.pending_bytes
     }
 }
 
 impl<K: Ord, V> DeferredQueue<K, V> {
     pub fn push(&mut self, key: K, value: V) {
-        self.buckets.entry(key).or_default().push(value);
+        self.push_sized(key, value, 0);
+    }
+
+    /// Like `push`, recording `estimated_bytes` (the caller's estimate
+    /// of the resource size this entry retains) for pressure queries.
+    pub fn push_sized(&mut self, key: K, value: V, estimated_bytes: u64) {
+        self.buckets
+            .entry(key)
+            .or_default()
+            .push((value, estimated_bytes));
         self.len += 1;
+        self.pending_bytes = self.pending_bytes.saturating_add(estimated_bytes);
+    }
+
+    /// Smallest pending epoch, if any.
+    pub fn oldest_epoch(&self) -> Option<&K> {
+        self.buckets.first_key_value().map(|(key, _)| key)
     }
 
     /// Take every value whose epoch is `<= threshold`. Each bucket is
@@ -66,7 +110,10 @@ impl<K: Ord, V> DeferredQueue<K, V> {
                 break;
             };
             self.len -= values.len();
-            drained.extend(values);
+            for (value, bytes) in values {
+                self.pending_bytes = self.pending_bytes.saturating_sub(bytes);
+                drained.push(value);
+            }
         }
         drained
     }
@@ -74,6 +121,8 @@ impl<K: Ord, V> DeferredQueue<K, V> {
 
 struct RequirementEntry<C, V> {
     requirements: Vec<(C, u64)>,
+    /// Caller-supplied estimated retained bytes; see `push_sized`.
+    estimated_bytes: u64,
     /// Requirements not yet observed retired. Decremented exactly once
     /// per requirement, when its epoch bucket drains.
     remaining: usize,
@@ -105,6 +154,7 @@ pub struct RequirementQueue<C, V> {
     /// means no context could reference the slot).
     empty_waits_for_no_contexts: bool,
     len: usize,
+    pending_bytes: u64,
 }
 
 impl<C, V> RequirementQueue<C, V> {
@@ -116,11 +166,17 @@ impl<C, V> RequirementQueue<C, V> {
             empty_ids: Vec::new(),
             empty_waits_for_no_contexts,
             len: 0,
+            pending_bytes: 0,
         }
     }
 
     pub const fn len(&self) -> usize {
         self.len
+    }
+
+    /// Estimated bytes held by pending entries (see `push_sized`).
+    pub const fn pending_bytes(&self) -> u64 {
+        self.pending_bytes
     }
 
     /// Take every entry, retired or not. Teardown only: scans the slab,
@@ -130,6 +186,7 @@ impl<C, V> RequirementQueue<C, V> {
         self.empty_ids.clear();
         self.free_ids.clear();
         self.len = 0;
+        self.pending_bytes = 0;
         self.entries
             .drain(..)
             .flatten()
@@ -139,7 +196,35 @@ impl<C, V> RequirementQueue<C, V> {
 }
 
 impl<C: Copy + Eq + Hash, V> RequirementQueue<C, V> {
+    /// Unfulfilled requirements across pending entries, max seq per
+    /// context. Exhaustion-only scan: `O(pending requirements)`, never
+    /// on the drain path. `completed` must snapshot every live context;
+    /// a context absent from it counts as retired (destroyed), matching
+    /// [`Self::drain_ready`]. Empty-requirement entries contribute
+    /// nothing: no submission retirement can release them.
+    pub fn pending_requirements(&self, completed: &HashMap<C, u64>) -> Vec<(C, u64)> {
+        let mut merged: HashMap<C, u64> = HashMap::new();
+        for entry in self.entries.iter().flatten() {
+            for &(ctx, seq) in &entry.requirements {
+                if seq == 0 || completed.get(&ctx).is_none_or(|&done| seq <= done) {
+                    continue;
+                }
+                merged
+                    .entry(ctx)
+                    .and_modify(|held| *held = (*held).max(seq))
+                    .or_insert(seq);
+            }
+        }
+        merged.into_iter().collect()
+    }
+
     pub fn push(&mut self, requirements: Vec<(C, u64)>, value: V) {
+        self.push_sized(requirements, value, 0);
+    }
+
+    /// Like `push`, recording `estimated_bytes` (the caller's estimate
+    /// of the resource size this entry retains) for pressure queries.
+    pub fn push_sized(&mut self, requirements: Vec<(C, u64)>, value: V, estimated_bytes: u64) {
         let id = if let Some(id) = self.free_ids.pop() {
             id
         } else {
@@ -162,10 +247,12 @@ impl<C: Copy + Eq + Hash, V> RequirementQueue<C, V> {
             *slot = Some(RequirementEntry {
                 remaining: requirements.len(),
                 requirements,
+                estimated_bytes,
                 value,
             });
         }
         self.len += 1;
+        self.pending_bytes = self.pending_bytes.saturating_add(estimated_bytes);
     }
 
     /// Take every entry whose requirements have all retired in
@@ -180,6 +267,7 @@ impl<C: Copy + Eq + Hash, V> RequirementQueue<C, V> {
                 if let Some(entry) = self.entries.get_mut(id).and_then(Option::take) {
                     self.free_ids.push(id);
                     self.len -= 1;
+                    self.pending_bytes = self.pending_bytes.saturating_sub(entry.estimated_bytes);
                     ready.push((entry.requirements, entry.value));
                 }
             }
@@ -209,6 +297,8 @@ impl<C: Copy + Eq + Hash, V> RequirementQueue<C, V> {
                     {
                         self.free_ids.push(id);
                         self.len -= 1;
+                        self.pending_bytes =
+                            self.pending_bytes.saturating_sub(entry.estimated_bytes);
                         ready.push((entry.requirements, entry.value));
                     }
                 }
@@ -222,4 +312,22 @@ impl<C: Copy + Eq + Hash, V> RequirementQueue<C, V> {
         }
         ready
     }
+}
+
+/// Union of requirement lists, max seq per context. Exhaustion-only:
+/// combines the slot-reclamation and device-deletion blocker scans.
+pub fn union_requirements<C: Copy + Eq + Hash>(
+    lists: impl IntoIterator<Item = Vec<(C, u64)>>,
+) -> Vec<(C, u64)> {
+    let mut merged: HashMap<C, u64> = HashMap::new();
+    for (ctx, seq) in lists.into_iter().flatten() {
+        if seq == 0 {
+            continue;
+        }
+        merged
+            .entry(ctx)
+            .and_modify(|held| *held = (*held).max(seq))
+            .or_insert(seq);
+    }
+    merged.into_iter().collect()
 }

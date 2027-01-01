@@ -145,6 +145,15 @@ impl DescriptorRegistry {
         }
     }
 
+    /// Unfulfilled slot-reclamation requirements; exhaustion scan only.
+    pub(crate) fn pending_slot_requirements(
+        &self,
+        completed_values: &HashMap<super::super::ContextHandle, u64>,
+    ) -> Vec<(super::super::ContextHandle, u64)> {
+        self.pending_slot_reclamations
+            .pending_requirements(completed_values)
+    }
+
     /// `base` merged with live `slot_last_seen` entries for this buffer's slots.
     pub(crate) fn bindless_retirement_requirements_for_buffer(
         &self,
@@ -306,12 +315,16 @@ pub struct ResourceRegistry {
     shards: [Mutex<HandleShard>; REGISTRY_SHARD_COUNT],
 }
 
-/// Exhaustion is an error, never a panic or an out-of-heap descriptor write.
-/// The message carries the OOM classification substring.
-fn try_alloc_slot(allocator: &SlotAllocator, category: &str) -> anyhow::Result<u32> {
-    allocator.try_alloc().ok_or_else(|| {
-        anyhow::anyhow!("Vulkan {category} bindless slots exhausted ({MAX_BINDLESS_RESOURCES} max)")
-    })
+/// Exhaustion is an error, never a panic or an out-of-heap descriptor
+/// write. The typed marker lets the frontend wait for retirement or
+/// report `SlotExhausted`; blockers come from its backend scan.
+fn try_alloc_slot(
+    allocator: &SlotAllocator,
+    category: crate::error::SlotCategory,
+) -> anyhow::Result<u32> {
+    allocator
+        .try_alloc()
+        .ok_or_else(|| anyhow::Error::new(crate::error::SlotExhaustion::new(category)))
 }
 
 impl ResourceRegistry {
@@ -346,9 +359,9 @@ impl ResourceRegistry {
 
     pub fn register_buffer(&self, handle: BufferHandle, is_storage: bool) -> anyhow::Result<u32> {
         let (allocator, category) = if is_storage {
-            (&self.storage_buffer, "storage buffer")
+            (&self.storage_buffer, crate::error::SlotCategory::Scattered)
         } else {
-            (&self.uniform_buffer, "uniform buffer")
+            (&self.uniform_buffer, crate::error::SlotCategory::Broadcast)
         };
         let index = try_alloc_slot(allocator, category)?;
         self.shard(handle)
@@ -364,7 +377,7 @@ impl ResourceRegistry {
 
     /// A texture holds at most one sampled slot.
     pub fn register_sampled_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
-        let index = try_alloc_slot(&self.sampled_texture, "sampled texture")?;
+        let index = try_alloc_slot(&self.sampled_texture, crate::error::SlotCategory::Texture)?;
         let previous = self
             .shard(handle)
             .textures
@@ -381,7 +394,10 @@ impl ResourceRegistry {
 
     /// Next mip level, in `storage[mip]` order.
     pub fn register_storage_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
-        let index = try_alloc_slot(&self.storage_image, "storage image")?;
+        let index = try_alloc_slot(
+            &self.storage_image,
+            crate::error::SlotCategory::StorageImage,
+        )?;
         self.shard(handle)
             .textures
             .entry(handle)
@@ -392,13 +408,13 @@ impl ResourceRegistry {
     }
 
     pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
-        let index = try_alloc_slot(&self.sampler, "sampler")?;
+        let index = try_alloc_slot(&self.sampler, crate::error::SlotCategory::Sampler)?;
         self.shard(handle).samplers.insert(handle, index);
         Ok(index)
     }
 
     pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
-        let index = try_alloc_slot(&self.accel, "acceleration structure")?;
+        let index = try_alloc_slot(&self.accel, crate::error::SlotCategory::Accel)?;
         self.shard(handle).accels.insert(handle, index);
         Ok(index)
     }

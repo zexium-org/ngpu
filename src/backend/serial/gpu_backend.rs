@@ -274,6 +274,15 @@ pub trait GpuBackend: Send + Sync + GpuBackendGraphicsShared {
 
     fn in_flight_command_buffer_count(&self, ctx: ContextHandle) -> usize;
 
+    fn retained_pressure(
+        &self,
+        ctx: ContextHandle,
+        device: DeviceHandle,
+    ) -> super::super::RetainedPressureRaw;
+
+    /// See `GpuBackendMut::slot_exhaustion_blockers`.
+    fn slot_exhaustion_blockers(&self, device: DeviceHandle) -> Vec<(ContextHandle, u64)>;
+
     fn take_timeline_submission_epoch_wait(
         &self,
         ctx: ContextHandle,

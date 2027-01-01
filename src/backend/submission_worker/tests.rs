@@ -27,7 +27,7 @@ fn job(f: impl FnOnce() -> Result<()> + Send + 'static) -> Box<dyn PendingSubmit
 }
 
 fn worker() -> Arc<SubmissionWorker> {
-    Arc::new(SubmissionWorker::new(8).expect("spawn worker"))
+    Arc::new(SubmissionWorker::new().expect("spawn worker"))
 }
 
 #[test]
@@ -347,4 +347,52 @@ fn dropping_the_worker_drains_queued_jobs() {
         }
     }
     assert_eq!(executed.load(Ordering::Relaxed), JOBS_PER_THREAD);
+}
+
+#[test]
+fn enqueue_never_blocks_on_a_full_queue() {
+    // The channel is unbounded: with the worker parked inside the
+    // first job, far more than the old 128-slot capacity must still
+    // enqueue without the producer blocking.
+    let worker = worker();
+    let release = Arc::new(AtomicBool::new(false));
+    let hold = Arc::clone(&release);
+    worker
+        .enqueue(
+            1,
+            job(move || {
+                while !hold.load(Ordering::Acquire) {
+                    thread::yield_now();
+                }
+                Ok(())
+            }),
+        )
+        .expect("enqueue blocking job");
+    let executed = Arc::new(AtomicUsize::new(0));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let producer = {
+        let worker = Arc::clone(&worker);
+        let executed = Arc::clone(&executed);
+        thread::spawn(move || {
+            for tv in 2..=1025 {
+                let executed = Arc::clone(&executed);
+                worker
+                    .enqueue(
+                        tv,
+                        job(move || {
+                            executed.fetch_add(1, Ordering::Relaxed);
+                            Ok(())
+                        }),
+                    )
+                    .expect("enqueue");
+            }
+            let _ = done_tx.send(());
+        })
+    };
+    let enqueued = done_rx.recv_timeout(Duration::from_secs(10));
+    release.store(true, Ordering::Release);
+    enqueued.expect("producer blocked on a full submission queue");
+    producer.join().expect("producer panicked");
+    worker.flush().expect("flush");
+    assert_eq!(executed.load(Ordering::Relaxed), 1024);
 }

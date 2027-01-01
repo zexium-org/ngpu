@@ -6,7 +6,9 @@ use crate::barrier::UsageTracker;
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::sync::MutexExt;
-use crate::timeline::TimelineValue;
+use crate::timeline::{SubmissionIndex, TimelineValue};
+use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -105,6 +107,98 @@ impl GpuTimingAccumulator {
     }
 }
 
+/// Opt-in cap on submissions in flight on one queue.
+///
+/// Set via `Queue::set_in_flight_budget`. The default (no budget) is
+/// unlimited, matching historical behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InFlightBudget {
+    /// Maximum submissions not yet retired on the GPU (including
+    /// submissions currently being recorded by concurrent callers).
+    pub max_submissions: NonZeroU32,
+    /// Maximum total host payload bytes in flight: the sum of the
+    /// `Arc<[u8]>` payloads carried by in-flight submissions (buffer /
+    /// texture writes, dispatch-batch arguments, frame-table staging).
+    /// This counts host payload only, not GPU-side allocations.
+    /// `None` leaves payload bytes uncapped. A single submission whose
+    /// payload alone exceeds the cap is still admitted when nothing
+    /// else is in flight, so `submit` can never deadlock on it.
+    pub max_bytes: Option<u64>,
+}
+
+/// Opt-in cap on retained (deferred-deletion) pressure.
+///
+/// Set via `Queue::set_retained_budget`. The default (no budget) never waits
+/// for reclamation. When set, a blocking `submit` that finds pressure
+/// over budget flushes retired deletions, then waits for the oldest
+/// pending epoch and flushes again before deriving barriers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetainedBudget {
+    /// Maximum estimated retained bytes; `None` leaves bytes uncapped.
+    pub max_bytes: Option<u64>,
+    /// Maximum pending deferred-deletion entries (context + device);
+    /// `None` leaves the count uncapped.
+    pub max_count: Option<usize>,
+}
+
+/// Snapshot of deferred deletions awaiting GPU retirement, from
+/// `Queue::retained_pressure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetainedPressure {
+    /// Pending entries on this context's deletion queue plus the
+    /// device deletion queue.
+    pub pending_count: usize,
+    /// Estimated bytes those entries retain. Estimated from resource
+    /// sizes recorded at destroy time (buffers, textures, acceleration
+    /// structures); entries queued without a size (pipelines, samplers,
+    /// slot reclamations, staging) count as 0, and texture estimates
+    /// ignore tiling/alignment padding.
+    pub pending_bytes: u64,
+    /// Oldest pending epoch on this context's deletion queue, as a
+    /// submission index on this queue; waiting for it and flushing
+    /// retires at least that entry. `None` when the context queue is
+    /// empty (device-queue entries may still be pending).
+    pub oldest: Option<SubmissionIndex>,
+}
+
+/// One tracked in-flight submission; `tv` is `None` while the
+/// submission is reserved but not yet issued to the backend.
+struct InFlightEntry {
+    id: u64,
+    tv: Option<TimelineValue>,
+    payload_bytes: u64,
+}
+
+#[derive(Default)]
+struct BudgetState {
+    in_flight: Option<InFlightBudget>,
+    retained: Option<RetainedBudget>,
+    /// FIFO by reservation order. Only tracked while an in-flight
+    /// budget is set; submissions issued before it was set are not
+    /// counted.
+    entries: VecDeque<InFlightEntry>,
+    next_entry_id: u64,
+}
+
+impl BudgetState {
+    /// Drop the retired prefix (`tv <= progress`).
+    fn pop_retired(&mut self, progress: TimelineValue) {
+        while self
+            .entries
+            .front()
+            .is_some_and(|entry| entry.tv.is_some_and(|tv| tv <= progress))
+        {
+            self.entries.pop_front();
+        }
+    }
+
+    fn pending_bytes(&self) -> u64 {
+        self.entries.iter().fold(0u64, |total, entry| {
+            total.saturating_add(entry.payload_bytes)
+        })
+    }
+}
+
 /// Submission/timeline context; clones share. Each context owns its
 /// timeline; [`Runtime`] substrate stays device-scoped.
 pub struct Context {
@@ -121,6 +215,7 @@ pub struct ContextInner {
     reclamation_scope: Option<Arc<dyn crate::backend::ContextReclamationScope>>,
     submit_session: Option<Arc<dyn crate::backend::ContextSubmitSession>>,
     high_water_timeline: AtomicU64,
+    budgets: Mutex<BudgetState>,
     /// Barrier-derivation state, weakly registered so destruction forgets
     /// the handle in every context.
     usage_tracker: Arc<Mutex<UsageTracker<BarrierResource>>>,
@@ -149,6 +244,9 @@ impl Drop for ContextInner {
         self.gpu_progress.take();
         self.reclamation_scope.take();
         self.submit_session.take();
+        // Before destroy: the backend handle may be reused by a later
+        // context, which registers its own frontend id.
+        self.device.unregister_frontend_context(self.handle);
         self.device.inner.backend.destroy_context(self.handle);
     }
 }
@@ -183,9 +281,11 @@ impl Context {
         };
         let usage_tracker = Arc::new(Mutex::new(UsageTracker::new()));
         device.register_usage_tracker(&usage_tracker);
+        let id = NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed);
+        device.register_frontend_context(handle, id);
         Ok(Self {
             inner: Arc::new(ContextInner {
-                id: NEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
+                id,
                 device,
                 handle,
                 deletion_flush: Some(deletion_flush),
@@ -194,6 +294,7 @@ impl Context {
                 reclamation_scope: Some(reclamation_scope),
                 submit_session: Some(submit_session),
                 high_water_timeline: AtomicU64::new(0),
+                budgets: Mutex::new(BudgetState::default()),
                 usage_tracker,
                 #[cfg(test)]
                 submit_hook: Mutex::new(None),
@@ -431,6 +532,127 @@ impl Context {
     /// Pull-side reclamation using this context's current GPU progress.
     pub fn flush_deferred_deletions(&self) {
         self.boundary_crossed(self.gpu_progress());
+    }
+
+    pub(crate) fn set_in_flight_budget(&self, budget: Option<InFlightBudget>) {
+        self.inner.budgets.lock_unpoisoned().in_flight = budget;
+    }
+
+    pub(crate) fn set_retained_budget(&self, budget: Option<RetainedBudget>) {
+        self.inner.budgets.lock_unpoisoned().retained = budget;
+    }
+
+    /// Reserve one in-flight slot for a submission carrying
+    /// `payload_bytes` host payload. `Ok(None)` means no budget is set
+    /// (untracked); `Ok(Some(id))` must be confirmed with the issued
+    /// timeline value or released on failure. `Err(retry_after)` means
+    /// the budget is exhausted: waiting for `retry_after` and retrying
+    /// may succeed (a concurrent reservation that has not issued yet
+    /// can still block the retry, in which case `retry_after` is the
+    /// latest issued submission).
+    pub(crate) fn reserve_in_flight(
+        &self,
+        payload_bytes: u64,
+    ) -> Result<Option<u64>, SubmissionIndex> {
+        let progress = self.gpu_progress();
+        let mut state = self.inner.budgets.lock_unpoisoned();
+        let Some(budget) = state.in_flight else {
+            return Ok(None);
+        };
+        state.pop_retired(progress);
+        let count_ok = state.entries.len() < budget.max_submissions.get() as usize;
+        let bytes_ok = budget.max_bytes.is_none_or(|max| {
+            state.entries.is_empty() || state.pending_bytes().saturating_add(payload_bytes) <= max
+        });
+        if count_ok && bytes_ok {
+            let id = state.next_entry_id;
+            state.next_entry_id = state.next_entry_id.wrapping_add(1);
+            state.entries.push_back(InFlightEntry {
+                id,
+                tv: None,
+                payload_bytes,
+            });
+            return Ok(Some(id));
+        }
+        let retry_after = state
+            .entries
+            .front()
+            .and_then(|entry| entry.tv)
+            .unwrap_or_else(|| self.high_water_timeline());
+        drop(state);
+        Err(SubmissionIndex::new(self.inner.id, retry_after))
+    }
+
+    pub(crate) fn confirm_in_flight(&self, id: u64, tv: TimelineValue) {
+        let mut state = self.inner.budgets.lock_unpoisoned();
+        if let Some(entry) = state.entries.iter_mut().find(|entry| entry.id == id) {
+            entry.tv = Some(tv);
+        }
+    }
+
+    pub(crate) fn release_in_flight(&self, id: u64) {
+        let mut state = self.inner.budgets.lock_unpoisoned();
+        state.entries.retain(|entry| entry.id != id);
+    }
+
+    /// Retained-pressure snapshot for this context plus its device.
+    #[must_use]
+    pub fn retained_pressure(&self) -> RetainedPressure {
+        let raw = self
+            .inner
+            .device
+            .inner
+            .backend
+            .retained_pressure(self.inner.handle, self.inner.device.inner.handle);
+        RetainedPressure {
+            pending_count: raw.pending_count,
+            pending_bytes: raw.pending_bytes,
+            oldest: raw
+                .oldest_epoch
+                .map(|epoch| SubmissionIndex::new(self.inner.id, epoch)),
+        }
+    }
+
+    fn retained_over_budget(&self, pressure: &RetainedPressure) -> bool {
+        let state = self.inner.budgets.lock_unpoisoned();
+        state.retained.is_some_and(|budget| {
+            budget
+                .max_bytes
+                .is_some_and(|max| pressure.pending_bytes > max)
+                || budget
+                    .max_count
+                    .is_some_and(|max| pressure.pending_count > max)
+        })
+    }
+
+    /// Non-blocking retained-budget relief: flush retired deletions
+    /// when over budget. Safe under caller locks that must not wait
+    /// (surface present); never blocks.
+    pub(crate) fn flush_retained_if_over_budget(&self) {
+        if self.retained_over_budget(&self.retained_pressure()) {
+            self.flush_deferred_deletions();
+        }
+    }
+
+    /// Blocking retained-budget enforcement for `submit`: when over
+    /// budget, flush, then wait for the oldest pending epoch and
+    /// flush again. No-op without a retained budget or under it.
+    /// Device-queue-only pressure (no context epoch to wait on) is
+    /// flushed but not waited on.
+    pub(crate) fn enforce_retained_budget(&self) -> Result<(), NgpuError> {
+        if !self.retained_over_budget(&self.retained_pressure()) {
+            return Ok(());
+        }
+        self.flush_deferred_deletions();
+        let pressure = self.retained_pressure();
+        if self.retained_over_budget(&pressure)
+            && let Some(oldest) = pressure.oldest
+            && oldest.value() > self.gpu_progress()
+        {
+            self.wait_until(oldest.value())?;
+            self.flush_deferred_deletions();
+        }
+        Ok(())
     }
 
     #[doc(hidden)]

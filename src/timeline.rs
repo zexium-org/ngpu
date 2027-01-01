@@ -4,6 +4,28 @@ use crate::backend::ContextHandle;
 
 pub type TimelineValue = u64;
 
+/// Timeline value for submission-completion checks, qualified by the
+/// frontend context that issued it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SubmissionIndex {
+    value: TimelineValue,
+    context_id: u64,
+}
+
+impl SubmissionIndex {
+    pub(crate) const fn new(context_id: u64, value: TimelineValue) -> Self {
+        Self { value, context_id }
+    }
+
+    pub(crate) const fn value(self) -> TimelineValue {
+        self.value
+    }
+
+    pub(crate) const fn belongs_to(self, context_id: u64) -> bool {
+        self.context_id == context_id
+    }
+}
+
 /// A context-qualified timeline stamp: which context's semaphore must reach `value`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Epoch {

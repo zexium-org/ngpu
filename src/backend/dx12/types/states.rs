@@ -224,6 +224,8 @@ pub struct AccelState {
     pub vertex_stride: u32,
     /// Rebuilds must use `AS_READ` before-state or DX12 can TDR.
     pub built: std::sync::atomic::AtomicBool,
+    /// AS + scratch allocation bytes, for retained-pressure estimates.
+    pub estimated_bytes: u64,
 }
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;

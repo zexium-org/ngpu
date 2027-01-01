@@ -22,13 +22,20 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, texture_handle: Textu
             let registry = dev.descriptors.lock_unpoisoned();
             registry.bindless_retirement_requirements_for_texture(texture_handle, base)
         };
-        dev.deletion_queue.lock_unpoisoned().queue(
+        let estimated_bytes = super::super::super::shared::estimated_texture_bytes(
+            tex.width,
+            tex.height,
+            tex.format,
+            tex.mip_levels,
+        );
+        dev.deletion_queue.lock_unpoisoned().queue_sized(
             requirements,
             PendingDeletion::Texture {
                 texture_handle,
                 resource: tex.resource,
                 heap_slot: tex.heap_slot,
             },
+            estimated_bytes,
         );
     }
 }

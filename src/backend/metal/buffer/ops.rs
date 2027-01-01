@@ -56,14 +56,14 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, buffer_handle: 
             sc_arc
                 .lock_unpoisoned()
                 .deletion_queue
-                .queue(barrier, deletion);
+                .queue_sized(barrier, deletion, buffer.size);
             return;
         }
         if let Some(device) = state.devices.logical.get(&device_handle) {
             device
                 .deletion_queue
                 .lock_unpoisoned()
-                .queue(barrier, deletion);
+                .queue_sized(barrier, deletion, buffer.size);
         }
     }
 }

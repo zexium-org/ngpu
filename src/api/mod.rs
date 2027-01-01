@@ -39,7 +39,7 @@ pub mod video;
 pub use crate::accel::{AccelInstance, AccelKind, AccelerationStructure};
 pub use crate::buffer::StructuredBufferElement;
 pub use crate::context::ContextGpuTiming;
-pub use crate::error::{BackendErrorSource, NgpuError, SurfaceError};
+pub use crate::error::{BackendErrorSource, NgpuError, SlotCategory, SlotExhausted, SurfaceError};
 pub use crate::rt_pipeline::{MAX_RAY_PAYLOAD_BYTES, RayTracingPipelineDesc};
 pub use crate::runtime::{
     Adapter, AdapterInfo, BufferHeapStats, ComputePartitionSplit, Instance, PowerPreference,
@@ -76,7 +76,10 @@ pub use pipeline::{
     RenderTargetDesc,
 };
 pub use pool::{PooledTexture, TexturePool, TexturePoolStats};
-pub use queue::{Maintain, Queue, SubmissionIndex};
+pub use queue::{
+    InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex,
+    TrySubmitError,
+};
 pub(crate) use resource::backend_of;
 pub use resource::{
     BindlessId, Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture,

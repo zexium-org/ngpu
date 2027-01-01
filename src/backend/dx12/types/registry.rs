@@ -71,19 +71,17 @@ impl ResourceRegistry {
 
     fn alloc_cbv_srv_uav(&self) -> anyhow::Result<u32> {
         self.cbv_srv_uav.try_alloc().ok_or_else(|| {
-            anyhow::anyhow!(
-                "DX12 CBV/SRV/UAV descriptor heap exhausted: bindless slots exhausted \
-                 ({MAX_BINDLESS_CBV_SRV_UAV} slots)"
-            )
+            anyhow::Error::new(crate::error::SlotExhaustion::new(
+                crate::error::SlotCategory::CbvSrvUav,
+            ))
         })
     }
 
     fn alloc_sampler(&self) -> anyhow::Result<u32> {
         self.sampler.try_alloc().ok_or_else(|| {
-            anyhow::anyhow!(
-                "DX12 sampler descriptor heap exhausted: bindless slots exhausted \
-                 ({MAX_BINDLESS_SAMPLERS} slots)"
-            )
+            anyhow::Error::new(crate::error::SlotExhaustion::new(
+                crate::error::SlotCategory::Sampler,
+            ))
         })
     }
 

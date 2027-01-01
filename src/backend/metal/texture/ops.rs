@@ -94,6 +94,12 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, texture_handle:
         } else {
             base_barrier
         };
+        let estimated_bytes = super::super::super::shared::estimated_texture_bytes(
+            texture.width,
+            texture.height,
+            texture.format,
+            texture.mip_levels,
+        );
         let deletion = super::super::types::PendingDeletion::Texture {
             texture: texture.texture,
             views: texture.storage_views,
@@ -104,14 +110,14 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, texture_handle:
             sc_arc
                 .lock_unpoisoned()
                 .deletion_queue
-                .queue(barrier, deletion);
+                .queue_sized(barrier, deletion, estimated_bytes);
             return;
         }
         if let Some(device) = state.devices.logical.get(&device_handle) {
             device
                 .deletion_queue
                 .lock_unpoisoned()
-                .queue(barrier, deletion);
+                .queue_sized(barrier, deletion, estimated_bytes);
         }
     }
 }

@@ -6,6 +6,8 @@ use super::resource::check_same_runtime;
 #[cfg(feature = "graphics")]
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
+#[cfg(feature = "graphics")]
+use crate::runtime::SlotPolicy;
 use crate::shader::ShaderModule;
 use crate::types::{ResourceAccess, ResourceCategory};
 #[cfg(feature = "graphics")]
@@ -288,15 +290,36 @@ pub struct RenderTarget {
 #[cfg(feature = "graphics")]
 impl RenderTarget {
     pub(super) fn create(runtime: &Runtime, desc: &RenderTargetDesc) -> Result<Self> {
-        let inner = crate::render_target::RenderTarget::new_with_depth(
-            runtime,
-            desc.width,
-            desc.height,
-            &desc.color_formats,
-            desc.depth,
-            desc.sample_count,
-        )
-        .map_err(crate::error::NgpuError::from_backend)?;
+        Self::create_with_policy(runtime, desc, SlotPolicy::Wait)
+    }
+
+    pub(super) fn create_with_policy(
+        runtime: &Runtime,
+        desc: &RenderTargetDesc,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
+        // One RTV (DX12) or attachment texture slot per color format.
+        let colors = u32::try_from(desc.color_formats.len()).unwrap_or(u32::MAX);
+        let inner = runtime.create_with_slot_policy(
+            policy,
+            |category| match category {
+                crate::error::SlotCategory::RenderTarget
+                | crate::error::SlotCategory::Texture
+                | crate::error::SlotCategory::StorageImage
+                | crate::error::SlotCategory::CbvSrvUav => colors.max(1),
+                _ => 1,
+            },
+            || {
+                crate::render_target::RenderTarget::new_with_depth(
+                    runtime,
+                    desc.width,
+                    desc.height,
+                    &desc.color_formats,
+                    desc.depth,
+                    desc.sample_count,
+                )
+            },
+        )?;
         Ok(Self {
             inner: Arc::new(inner),
         })

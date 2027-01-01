@@ -2,7 +2,7 @@ use super::super::Result;
 use super::common::{BindlessId, Owned, backend_of};
 use crate::backend::BarrierResource;
 use crate::error::NgpuError;
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{BufferFlags, BufferKind, ResourceAccess, ResourceCategory};
 use std::sync::Arc;
 
@@ -45,6 +45,14 @@ pub struct Buffer {
 
 impl Buffer {
     pub(in super::super) fn create(runtime: &Runtime, desc: &BufferDesc<'_>) -> Result<Self> {
+        Self::create_with_policy(runtime, desc, SlotPolicy::Wait)
+    }
+
+    pub(in super::super) fn create_with_policy(
+        runtime: &Runtime,
+        desc: &BufferDesc<'_>,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
         if desc.size == 0 {
             return Err(NgpuError::Validation(
                 "buffer size must be non-zero".to_owned(),
@@ -52,15 +60,28 @@ impl Buffer {
         }
         tracing::trace!(label = ?desc.label, size = desc.size, "creating buffer");
         let backend = backend_of(runtime);
-        let handle = backend
-            .create_buffer(
-                runtime.inner.handle,
-                desc.size,
-                desc.kind,
-                desc.element_stride,
-                desc.flags,
-            )
-            .map_err(crate::error::NgpuError::from_backend)?;
+        // DX12 scattered buffers hold UAV+SRV descriptors in the
+        // unified heap; every other category takes one slot.
+        let scattered = desc.kind == BufferKind::Scattered;
+        let handle = runtime.create_with_slot_policy(
+            policy,
+            |category| {
+                if scattered && category == crate::error::SlotCategory::CbvSrvUav {
+                    2
+                } else {
+                    1
+                }
+            },
+            || {
+                backend.create_buffer(
+                    runtime.inner.handle,
+                    desc.size,
+                    desc.kind,
+                    desc.element_stride,
+                    desc.flags,
+                )
+            },
+        )?;
         let (uav, srv, cbv) = match desc.kind {
             BufferKind::Broadcast => (None, None, backend.buffer_bindless_index(handle)),
             BufferKind::Scattered => (

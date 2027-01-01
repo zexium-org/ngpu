@@ -286,10 +286,12 @@ fn sampler_slot_exhaustion_is_an_error() {
     let error = reg
         .register_sampler(u64::from(MAX_RESOURCES_PER_CATEGORY))
         .expect_err("exhausted category must error");
-    assert!(
-        format!("{error:#}").contains("bindless slots exhausted"),
-        "unexpected error: {error:#}"
-    );
+    let marker = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::error::SlotExhaustion>())
+        .expect("typed exhaustion marker");
+    assert_eq!(marker.category, crate::error::SlotCategory::Sampler);
+    assert_eq!(marker.needed, 1);
 }
 
 /// Mid-creation cleanup: extracted texture slots return to their categories.

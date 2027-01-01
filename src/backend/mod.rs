@@ -173,7 +173,7 @@ mod validation;
 #[cfg(test)]
 mod validation_tests;
 
-pub use backend_trait::GpuBackendMut;
+pub use backend_trait::{GpuBackendMut, RetainedPressureRaw};
 pub use factory::create_shared_backend;
 #[expect(
     unused_imports,

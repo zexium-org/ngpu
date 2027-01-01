@@ -40,6 +40,23 @@ impl DeletionQueue {
         self.inner.push(barrier, resource);
     }
 
+    pub fn queue_sized(
+        &mut self,
+        barrier: TimelineValue,
+        resource: PendingDeletion,
+        estimated_bytes: u64,
+    ) {
+        self.inner.push_sized(barrier, resource, estimated_bytes);
+    }
+
+    pub const fn pending_bytes(&self) -> u64 {
+        self.inner.pending_bytes()
+    }
+
+    pub fn oldest_epoch(&self) -> Option<TimelineValue> {
+        self.inner.oldest_epoch().copied()
+    }
+
     /// Drop resources whose barrier signaled, releasing MTL objects.
     pub fn process_up_to(&mut self, signaled: TimelineValue) {
         drop(self.inner.drain_up_to(&signaled));
@@ -72,13 +89,14 @@ impl TimelineWaiter {
     }
 
     pub fn signal(&self, value: u64) {
-        if let Some(queue) = &self.signal_queue {
-            let mut last = self.last_emitted.load(Ordering::Acquire);
-            while last < value {
-                last += 1;
-                queue.push_boundary_crossed(last);
-                self.last_emitted.store(last, Ordering::Release);
-            }
+        if let Some(queue) = &self.signal_queue
+            && self.last_emitted.fetch_max(value, Ordering::AcqRel) < value
+        {
+            // One push per advance: the queue coalesces
+            // BoundaryCrossed to the maximum epoch, so enumerating
+            // every crossed epoch would only churn the slot, and
+            // concurrent signal() calls may push out of order safely.
+            queue.push_boundary_crossed(value);
         }
         let (lock, cvar) = &*self.inner;
         let mut signaled = lock.lock_unpoisoned();

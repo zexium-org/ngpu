@@ -127,6 +127,9 @@ pub(super) fn create(
             max_vertices,
             vertex_stride,
             arg_buffer_index: local,
+            estimated_bytes: u64::try_from(sizes.accelerationStructureSize)
+                .unwrap_or(u64::MAX)
+                .saturating_add(u64::try_from(sizes.buildScratchBufferSize).unwrap_or(u64::MAX)),
         },
     );
     let _ = max_vertices;
@@ -168,17 +171,19 @@ pub(super) fn destroy(state: &mut MetalState, handle: AccelerationStructureHandl
     if let Some(h) = ctx_h
         && let Some(sc_arc) = state.contexts.map.get(&h)
     {
-        sc_arc
-            .lock_unpoisoned()
-            .deletion_queue
-            .queue(barrier, deletion);
+        sc_arc.lock_unpoisoned().deletion_queue.queue_sized(
+            barrier,
+            deletion,
+            accel.estimated_bytes,
+        );
         return;
     }
     if let Some(device) = state.devices.logical.get(&device_handle) {
-        device
-            .deletion_queue
-            .lock_unpoisoned()
-            .queue(barrier, deletion);
+        device.deletion_queue.lock_unpoisoned().queue_sized(
+            barrier,
+            deletion,
+            accel.estimated_bytes,
+        );
     }
 }
 

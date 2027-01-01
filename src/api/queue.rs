@@ -1,20 +1,16 @@
 //! Submission and host writes.
 
+use super::encoder::CommandBuffer;
 use crate::context::Context;
-use crate::timeline::TimelineValue;
+pub use crate::context::{InFlightBudget, RetainedBudget, RetainedPressure};
+use crate::error::NgpuError;
+pub use crate::timeline::SubmissionIndex;
 use std::time::Duration;
 
 mod derive;
 mod submit;
 #[cfg(test)]
 mod tests;
-
-/// Timeline value for submission-completion checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SubmissionIndex {
-    value: TimelineValue,
-    context_id: u64,
-}
 
 /// [`Queue::poll`] behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,4 +33,60 @@ pub enum Maintain {
 #[derive(Clone)]
 pub struct Queue {
     context: Context,
+}
+
+/// Failure of [`Queue::try_submit`].
+pub enum TrySubmitError {
+    /// The in-flight budget ([`InFlightBudget`]) is exhausted; nothing
+    /// was submitted and the buffers are handed back for retry.
+    /// Waiting for `retry_after` (e.g. via
+    /// [`Maintain::WaitForSubmission`]) and retrying may succeed; a
+    /// concurrent submission that has reserved budget but not yet
+    /// issued can still block the retry.
+    WouldBlock {
+        retry_after: SubmissionIndex,
+        buffers: Vec<CommandBuffer>,
+    },
+    /// Submission failed for a reason other than the budget; the
+    /// buffers were consumed.
+    Failed(NgpuError),
+}
+
+impl std::fmt::Debug for TrySubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WouldBlock {
+                retry_after,
+                buffers,
+            } => f
+                .debug_struct("WouldBlock")
+                .field("retry_after", retry_after)
+                .field("buffers", &buffers.len())
+                .finish(),
+            Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
+        }
+    }
+}
+
+impl std::fmt::Display for TrySubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WouldBlock { .. } => {
+                write!(
+                    f,
+                    "in-flight budget exhausted; retry after the oldest submission retires"
+                )
+            }
+            Self::Failed(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for TrySubmitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::WouldBlock { .. } => None,
+            Self::Failed(error) => Some(error),
+        }
+    }
 }

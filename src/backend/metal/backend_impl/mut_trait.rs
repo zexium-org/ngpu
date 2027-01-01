@@ -446,12 +446,61 @@ impl GpuBackendMut for MetalBackend {
             .map_or(0, |d| d.deletion_queue.lock_unpoisoned().pending_len())
     }
 
+    fn slot_exhaustion_blockers(&self, device: DeviceHandle) -> Vec<(ContextHandle, u64)> {
+        let Some(ld) = self
+            .shared
+            .read()
+            .devices
+            .logical
+            .get(&device)
+            .map(std::sync::Arc::clone)
+        else {
+            return Vec::new();
+        };
+        // Waiter values lag GPU progress, so a blocker may already be
+        // retired; waiting on it is then a no-op finish, never early.
+        let completed: std::collections::HashMap<ContextHandle, u64> = ld
+            .context_waiters
+            .lock_unpoisoned()
+            .iter()
+            .map(|(&ctx, waiter)| (ctx, waiter.completed_value()))
+            .collect();
+        ld.slot_exhaustion_blockers(&completed)
+    }
+
     fn buffer_heap_stats(&self, device: DeviceHandle) -> Option<crate::backend::BufferHeapStats> {
         mut_helpers::buffer_heap_stats(self, device)
     }
     fn texture_heap_stats(&self, device: DeviceHandle) -> Option<crate::backend::TextureHeapStats> {
         mut_helpers::texture_heap_stats(self, device)
     }
+    fn retained_pressure(
+        &self,
+        ctx: ContextHandle,
+        device: DeviceHandle,
+    ) -> crate::backend::RetainedPressureRaw {
+        let state = self.shared.read();
+        let (ctx_count, ctx_bytes, oldest_epoch) =
+            state.contexts.map.get(&ctx).map_or((0, 0, None), |sc_arc| {
+                let sc = sc_arc.lock_unpoisoned();
+                (
+                    sc.deletion_queue.pending_len(),
+                    sc.deletion_queue.pending_bytes(),
+                    sc.deletion_queue.oldest_epoch(),
+                )
+            });
+        let (device_count, device_bytes) = state.devices.logical.get(&device).map_or((0, 0), |d| {
+            let queue = d.deletion_queue.lock_unpoisoned();
+            (queue.pending_len(), queue.pending_bytes())
+        });
+        drop(state);
+        crate::backend::RetainedPressureRaw {
+            pending_count: ctx_count.saturating_add(device_count),
+            pending_bytes: ctx_bytes.saturating_add(device_bytes),
+            oldest_epoch,
+        }
+    }
+
     fn in_flight_command_buffer_count(&self, ctx: ContextHandle) -> usize {
         let state = self.shared.read();
         state.contexts.map.get(&ctx).map_or(0, |sc_arc| {

@@ -119,6 +119,8 @@ pub struct AccelState {
     pub max_vertices: u32,
     pub vertex_stride: u32,
     pub arg_buffer_index: u32,
+    /// AS + scratch allocation bytes, for retained-pressure estimates.
+    pub estimated_bytes: u64,
 }
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 3;

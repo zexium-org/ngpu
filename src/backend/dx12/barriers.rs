@@ -203,6 +203,23 @@ pub fn texture_barrier_full(
         "texture SyncBefore/AccessBefore",
     );
     assert_sync_access_pairing(sync_after, access_after, "texture SyncAfter/AccessAfter");
+    // Spec: an UNDEFINED layout has no accesses; the paired access
+    // must be NO_ACCESS. Catches barriers recorded against a texture
+    // whose initial DISCARD transition was never claimed.
+    if layout_before == D3D12_BARRIER_LAYOUT_UNDEFINED {
+        assert!(
+            access_before == D3D12_BARRIER_ACCESS_NO_ACCESS,
+            "texture LayoutBefore UNDEFINED requires ACCESS_NO_ACCESS, got access {:#x}",
+            access_before.0,
+        );
+    }
+    if layout_after == D3D12_BARRIER_LAYOUT_UNDEFINED {
+        assert!(
+            access_after == D3D12_BARRIER_ACCESS_NO_ACCESS,
+            "texture LayoutAfter UNDEFINED requires ACCESS_NO_ACCESS, got access {:#x}",
+            access_after.0,
+        );
+    }
     D3D12_TEXTURE_BARRIER {
         SyncBefore: sync_before,
         SyncAfter: sync_after,

@@ -23,7 +23,7 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, buffer_handle: Buffer
     };
     if buffer.traits.contains(BufferTraits::VIEW) {
         let deletion = super::super::types::PendingDeletion::BufferView { buffer_handle };
-        queue_pending_deletion(device, requirements, deletion);
+        queue_pending_deletion(device, requirements, deletion, 0);
         return;
     }
 
@@ -53,7 +53,7 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, buffer_handle: Buffer
             None
         },
     };
-    queue_pending_deletion(device, requirements, deletion);
+    queue_pending_deletion(device, requirements, deletion, buffer.allocation_size);
 }
 
 /// Always device-level: `requirements` may list several contexts, and a
@@ -62,9 +62,10 @@ fn queue_pending_deletion(
     device: &super::super::types::LogicalDevice,
     requirements: Vec<(super::super::ContextHandle, u64)>,
     deletion: super::super::types::PendingDeletion,
+    estimated_bytes: u64,
 ) {
     device
         .deletion_queue
         .lock_unpoisoned()
-        .queue(requirements, deletion);
+        .queue_sized(requirements, deletion, estimated_bytes);
 }

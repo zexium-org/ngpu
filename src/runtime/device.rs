@@ -2,7 +2,7 @@ use super::adapter::Adapter;
 use super::partition::ComputePartitionSplit;
 use super::registry::ShaderLibraryRegistry;
 use super::submit_lock::SubmitLockEntry;
-use crate::backend::{BarrierResource, SharedBackend};
+use crate::backend::{BarrierResource, ContextHandle, SharedBackend};
 use crate::barrier::UsageTracker;
 use crate::handles::DeviceHandle;
 use crate::slang::SlangCompiler;
@@ -50,6 +50,10 @@ pub struct DeviceInner {
     /// Populated at `bindless_id` issue only when that check is on, so normal
     /// mode never locks or allocates here; empty otherwise.
     pub(super) bindless_resources: Mutex<HashMap<(ResourceCategory, u32), BarrierResource>>,
+    /// Backend context handle -> frontend context id, for converting
+    /// slot-exhaustion blockers into `SubmissionIndex` retry hints.
+    /// Registered at `Context::new`, removed on context drop.
+    pub(super) frontend_contexts: Mutex<HashMap<ContextHandle, u64>>,
 }
 
 impl Clone for Runtime {

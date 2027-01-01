@@ -437,9 +437,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             vk_timestamp_compute_and_graphics,
             vk_timestamp_period_ns,
             legacy_frame_table: Mutex::new(None),
-            submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
-                crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-            )?),
+            submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new()?),
             device_lost: std::sync::atomic::AtomicBool::new(false),
             submit_order_lock: Mutex::new(()),
             burned_timeline_values: Mutex::new(std::collections::HashSet::new()),

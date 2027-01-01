@@ -96,6 +96,14 @@ impl DeletionQueue {
         self.inner.push(barrier, resource);
     }
 
+    pub const fn pending_bytes(&self) -> u64 {
+        self.inner.pending_bytes()
+    }
+
+    pub fn oldest_epoch(&self) -> Option<TimelineValue> {
+        self.inner.oldest_epoch().copied()
+    }
+
     pub fn drain_up_to(&mut self, completed: TimelineValue) -> Vec<PendingDeletion> {
         self.inner.drain_up_to(&completed)
     }
@@ -133,6 +141,20 @@ impl DeviceDeletionQueue {
         self.inner.push(requirements, resource);
     }
 
+    pub fn queue_sized(
+        &mut self,
+        requirements: Vec<(super::super::ContextHandle, u64)>,
+        resource: PendingDeletion,
+        estimated_bytes: u64,
+    ) {
+        self.inner
+            .push_sized(requirements, resource, estimated_bytes);
+    }
+
+    pub(crate) const fn pending_bytes(&self) -> u64 {
+        self.inner.pending_bytes()
+    }
+
     pub(crate) fn drain_ready(
         &mut self,
         completed_values: &HashMap<super::super::ContextHandle, u64>,
@@ -154,6 +176,16 @@ impl DeviceDeletionQueue {
 
     pub(crate) const fn pending_len(&self) -> usize {
         self.inner.len()
+    }
+
+    /// Unfulfilled deletion requirements; exhaustion scan only. Slots
+    /// held by these entries reach the slot queue only when the entry
+    /// drains, so exhaustion blockers must include them.
+    pub(crate) fn pending_requirements(
+        &self,
+        completed_values: &HashMap<super::super::ContextHandle, u64>,
+    ) -> Vec<(super::super::ContextHandle, u64)> {
+        self.inner.pending_requirements(completed_values)
     }
 }
 

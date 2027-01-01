@@ -1,4 +1,96 @@
+use crate::timeline::SubmissionIndex;
 use std::time::Duration;
+
+/// Bindless slot allocator identity for [`SlotExhausted`].
+///
+/// Mirrors the
+/// backend allocators, not the shader-facing resource categories: DX12
+/// shares one CBV/SRV/UAV heap across categories, and its RTV/DSV heaps
+/// are separate allocators again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlotCategory {
+    Scattered,
+    Broadcast,
+    StorageImage,
+    Texture,
+    Sampler,
+    Accel,
+    /// DX12 unified CBV/SRV/UAV descriptor heap.
+    CbvSrvUav,
+    /// DX12 render-target view heap.
+    RenderTarget,
+    /// DX12 depth-stencil view heap.
+    DepthStencil,
+}
+
+impl SlotCategory {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Scattered => "scattered",
+            Self::Broadcast => "broadcast",
+            Self::StorageImage => "storage image",
+            Self::Texture => "sampled texture",
+            Self::Sampler => "sampler",
+            Self::Accel => "acceleration structure",
+            Self::CbvSrvUav => "CBV/SRV/UAV",
+            Self::RenderTarget => "render target",
+            Self::DepthStencil => "depth stencil",
+        }
+    }
+}
+
+/// Descriptor-slot exhaustion.
+///
+/// Every slot in `category` is live or
+/// awaiting GPU retirement. `retry_after` lists submissions whose
+/// retirement may free slots (wait for all of them, then retry);
+/// empty means in-flight retirement cannot free enough slots, so
+/// only destroying live resources helps.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "bindless {category} slots exhausted (needed {needed}); {}",
+    if retry_after.is_empty() {
+        "destroy live resources to free slots"
+    } else {
+        "retry after the listed submissions retire"
+    },
+    category = category.name()
+)]
+pub struct SlotExhausted {
+    pub category: SlotCategory,
+    /// Slots the failed creation needed in `category`.
+    pub needed: u32,
+    pub retry_after: Vec<SubmissionIndex>,
+}
+
+/// Internal exhaustion marker carried through backend `anyhow` chains.
+/// `blockers` are `(backend context, timeline value)` pairs whose
+/// retirement may free slots; the frontend converts the ones it knows
+/// into [`SlotExhausted::retry_after`] and waits on the full list for
+/// the waiting `create_*` forms.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("bindless {} slots exhausted", category.name())]
+pub struct SlotExhaustion {
+    pub category: SlotCategory,
+    pub needed: u32,
+    pub blockers: Vec<(u64, u64)>,
+}
+
+impl SlotExhaustion {
+    /// One slot, blockers unknown at the allocator: the frontend
+    /// queries the backend's pending-requirement scan on catching
+    /// this marker. Creation sites that know the full slot count
+    /// (texture mips, import planes) override `needed` there.
+    #[must_use]
+    pub const fn new(category: SlotCategory) -> Self {
+        Self {
+            category,
+            needed: 1,
+            blockers: Vec::new(),
+        }
+    }
+}
 
 /// Recoverable swapchain acquisition failure; restored to this typed
 /// variant at the public boundary.
@@ -28,6 +120,11 @@ pub enum NgpuError {
     /// Out of memory; operation did not complete.
     #[error("GPU out of memory: {0:#}")]
     OutOfMemory(#[source] BackendErrorSource),
+
+    /// Descriptor slots exhausted; see [`SlotExhausted`] for whether
+    /// waiting for in-flight retirement can free enough.
+    #[error(transparent)]
+    SlotExhausted(#[from] SlotExhausted),
 
     /// Submission exceeded the caller timeout; may still complete.
     #[error("GPU submission did not complete within {timeout:?}")]
@@ -86,6 +183,18 @@ impl NgpuError {
         {
             return Self::Surface(surface);
         }
+        if let Some(exhaustion) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<SlotExhaustion>())
+        {
+            // No frontend context mapping here; resource creation
+            // intercepts the marker earlier to fill `retry_after`.
+            return Self::SlotExhausted(SlotExhausted {
+                category: exhaustion.category,
+                needed: exhaustion.needed,
+                retry_after: Vec::new(),
+            });
+        }
         if error.chain().any(|cause| {
             cause
                 .downcast_ref::<BackendFailure>()
@@ -126,8 +235,6 @@ impl NgpuError {
                 "0x8007000e",
                 "out of memory",
                 "not enough memory resources",
-                "descriptor heap exhausted",
-                "bindless slots exhausted",
             ],
         ) {
             return Self::OutOfMemory(BackendErrorSource(error));
@@ -143,7 +250,9 @@ impl NgpuError {
                 error.to_string()
             }
             Self::Validation(message) => message.clone(),
-            Self::SubmitTimeout { .. } | Self::Surface(_) => self.to_string(),
+            Self::SubmitTimeout { .. } | Self::Surface(_) | Self::SlotExhausted(_) => {
+                self.to_string()
+            }
         }
     }
 }
@@ -211,7 +320,6 @@ mod tests {
         for message in [
             "vkCreateBuffer failed: ERROR_OUT_OF_DEVICE_MEMORY",
             "CreateCommittedResource failed: 0x8007000E",
-            "DX12 RTV descriptor heap exhausted (256 slots)",
         ] {
             let error = NgpuError::from_backend(anyhow::anyhow!(message).context("allocating"));
             assert!(matches!(error, NgpuError::OutOfMemory(_)), "{error:?}");
@@ -236,6 +344,28 @@ mod tests {
         let error =
             NgpuError::from_backend(anyhow::anyhow!("GPU device removed (TDR) after fence wait"));
         assert!(matches!(error, NgpuError::DeviceLost(_)));
+    }
+
+    #[test]
+    fn from_backend_restores_slot_exhaustion_marker() {
+        let wrapped = anyhow::Error::new(SlotExhaustion {
+            category: SlotCategory::RenderTarget,
+            needed: 3,
+            blockers: vec![(7, 9)],
+        })
+        .context("creating render target");
+        let error = NgpuError::from_backend(wrapped);
+        assert!(
+            matches!(
+                error,
+                NgpuError::SlotExhausted(SlotExhausted {
+                    category: SlotCategory::RenderTarget,
+                    needed: 3,
+                    ref retry_after,
+                }) if retry_after.is_empty()
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

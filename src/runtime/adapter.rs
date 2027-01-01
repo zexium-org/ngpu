@@ -108,6 +108,7 @@ impl Adapter {
                 bindless_device_id: next_bindless_device_id(),
                 bindless_leases: Mutex::new(HashMap::new()),
                 bindless_resources: Mutex::new(HashMap::new()),
+                frontend_contexts: Mutex::new(HashMap::new()),
             }),
         })
     }

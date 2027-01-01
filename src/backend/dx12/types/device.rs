@@ -1,8 +1,8 @@
 use super::{
     Arc, AtomicU64, ContextHandle, DescriptorRegistry, DeviceDeletionQueue, Direct3D12,
     Dx12SubmissionContext, HashMap, Mutex, MutexExt, PendingBufferGpuRelease, PendingDeletion,
-    PsoCache, RTV_DSV_HEAP_CAPACITY, ResourceRegistry, RtvDsvSlots, RwLock, RwLockExt,
-    SharedContextFences, snapshot_context_completed_values,
+    PsoCache, ResourceRegistry, RtvDsvSlots, RwLock, RwLockExt, SharedContextFences,
+    snapshot_context_completed_values,
 };
 
 pub struct DeviceDirectSlot {
@@ -98,16 +98,17 @@ pub type SharedContextFrameTable = Arc<super::super::frame_table::ContextFrameTa
 impl LogicalDevice {
     pub(crate) fn alloc_rtv_slot(&self) -> anyhow::Result<u32> {
         self.rtv_dsv.lock_unpoisoned().rtv.alloc().ok_or_else(|| {
-            anyhow::anyhow!(
-                "DX12 RTV descriptor heap exhausted ({RTV_DSV_HEAP_CAPACITY} slots); \
-                 offscreen RenderTargets were likely dropped without destroy_render_target"
-            )
+            anyhow::Error::new(crate::error::SlotExhaustion::new(
+                crate::error::SlotCategory::RenderTarget,
+            ))
         })
     }
 
     pub(crate) fn alloc_dsv_slot(&self) -> anyhow::Result<u32> {
         self.rtv_dsv.lock_unpoisoned().dsv.alloc().ok_or_else(|| {
-            anyhow::anyhow!("DX12 DSV descriptor heap exhausted ({RTV_DSV_HEAP_CAPACITY} slots)")
+            anyhow::Error::new(crate::error::SlotExhaustion::new(
+                crate::error::SlotCategory::DepthStencil,
+            ))
         })
     }
 
@@ -131,6 +132,30 @@ impl LogicalDevice {
         self.descriptors
             .lock_unpoisoned()
             .drain_ready_slot_reclamations(&completed);
+    }
+
+    /// Exhaustion blockers: unfulfilled requirements of the slot
+    /// queue plus the device deletion queue (its entries hold
+    /// CBV/SRV/UAV, sampler, and RTV/DSV slots until they drain).
+    /// Locks taken sequentially, never nested; the completed
+    /// snapshot is taken before either lock.
+    pub(crate) fn slot_exhaustion_blockers(
+        &self,
+        context_fences: &SharedContextFences,
+    ) -> Vec<(ContextHandle, u64)> {
+        let completed = {
+            let fences = context_fences.read_unpoisoned();
+            snapshot_context_completed_values(&fences)
+        };
+        let slots = self
+            .descriptors
+            .lock_unpoisoned()
+            .pending_slot_requirements(&completed);
+        let deletions = self
+            .deletion_queue
+            .lock_unpoisoned()
+            .pending_requirements(&completed);
+        super::super::super::shared::union_requirements([slots, deletions])
     }
 
     pub(crate) fn process_deletion_queue_up_to(&self, context_fences: &SharedContextFences) {

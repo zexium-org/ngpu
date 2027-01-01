@@ -131,6 +131,15 @@ impl DescriptorRegistry {
         }
     }
 
+    /// Unfulfilled slot-reclamation requirements; exhaustion scan only.
+    pub(crate) fn pending_slot_requirements(
+        &self,
+        completed_values: &HashMap<super::super::ContextHandle, u64>,
+    ) -> Vec<(super::super::ContextHandle, u64)> {
+        self.pending_slot_reclamations
+            .pending_requirements(completed_values)
+    }
+
     /// `base` merged with live `slot_last_seen` entries for this buffer's slots.
     pub(crate) fn bindless_retirement_requirements_for_buffer(
         &self,

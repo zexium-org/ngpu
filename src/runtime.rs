@@ -19,6 +19,7 @@ pub use instance::{
     AdapterInfo, BufferHeapStats, Instance, PowerPreference, RequestAdapterOptions,
     RuntimeDescriptor, TextureHeapStats, VideoMemoryInfo,
 };
+pub use methods::SlotPolicy;
 pub use partition::ComputePartitionSplit;
 
 #[cfg(test)]

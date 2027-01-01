@@ -62,9 +62,7 @@ impl MockBackend {
                 adapter_id,
                 timeline_next: Arc::new(std::sync::atomic::AtomicU64::new(1)),
                 submission_worker: Arc::new(
-                    crate::backend::submission_worker::SubmissionWorker::new(
-                        crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
-                    )?,
+                    crate::backend::submission_worker::SubmissionWorker::new()?,
                 ),
             },
         );

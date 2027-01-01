@@ -153,7 +153,10 @@ fn acquire_release_pairs_on_mock() {
     assert_eq!(mock_pending_acquire(&backend, surface), 0);
 
     let signals = backend.poll_signals(ctx, backend.gpu_progress(ctx));
-    assert!(signals.iter().any(|s| {
+    // Swapchain signals coalesce per image_index: the acquire is
+    // superseded by the return of the same image before this drain,
+    // so only the latest state is delivered.
+    assert!(!signals.iter().any(|s| {
         matches!(
             s,
             crate::signal::QueuedSignal::Client(crate::signal::Signal::SwapchainAcquired { .. })
