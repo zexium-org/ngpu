@@ -65,15 +65,23 @@ impl DescriptorRegistry {
         });
     }
 
-    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
+    pub(crate) fn reclaim_buffer_slots(
+        &mut self,
+        handle: BufferHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot, &[]);
+            self.queue_slot_reclamation(slot, fallback);
         }
     }
 
-    pub(crate) fn reclaim_texture_slot(&mut self, key: MetalSlotKey) {
-        self.queue_slot_reclamation(key, &[]);
+    pub(crate) fn reclaim_texture_slot(
+        &mut self,
+        key: MetalSlotKey,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
+        self.queue_slot_reclamation(key, fallback);
     }
 
     pub(crate) fn reclaim_sampler_slots(
@@ -134,7 +142,7 @@ impl DescriptorRegistry {
 
     #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn unregister_buffer(&mut self, handle: BufferHandle) {
-        let () = self.reclaim_buffer_slots(handle);
+        let () = self.reclaim_buffer_slots(handle, &[]);
     }
 
     pub(crate) fn unregister_texture(&self, handle: TextureHandle) {
@@ -143,20 +151,25 @@ impl DescriptorRegistry {
 
     #[expect(dead_code)]
     pub(crate) fn release_texture_slot(&mut self, local_index: u32) {
-        self.reclaim_texture_slot(MetalSlotKey::Texture(local_index));
+        self.reclaim_texture_slot(MetalSlotKey::Texture(local_index), &[]);
     }
 
-    pub(crate) fn release_storage_image_slot(&mut self, local_index: u32) {
-        self.reclaim_texture_slot(MetalSlotKey::StorageImage(local_index));
+    pub(crate) fn release_storage_image_slot(
+        &mut self,
+        local_index: u32,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
+        self.reclaim_texture_slot(MetalSlotKey::StorageImage(local_index), fallback);
     }
 
     pub(crate) fn reclaim_accel_slots(
         &mut self,
         handle: AccelerationStructureHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
     ) -> Vec<MetalSlotKey> {
         let slots = self.resource_registry.extract_accel_slots(handle);
         for slot in slots.iter().copied() {
-            self.queue_slot_reclamation(slot, &[]);
+            self.queue_slot_reclamation(slot, fallback);
         }
         slots
     }

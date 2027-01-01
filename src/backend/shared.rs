@@ -39,7 +39,10 @@ pub use slot::SlotAllocator;
 #[expect(unused_imports)]
 pub use staging::STAGING_COPY_ALIGN;
 #[cfg_attr(
-    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    all(
+        not(test),
+        not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+    ),
     expect(unused_imports)
 )]
 pub use staging::StagingBeltSession;

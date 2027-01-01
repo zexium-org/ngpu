@@ -28,7 +28,10 @@ pub struct StagingBeltCore<C> {
 /// hold their own session, so finishing one can never tag (and later
 /// reclaim) a chunk another submission is still writing or reading.
 #[cfg_attr(
-    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    all(
+        not(test),
+        not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+    ),
     expect(dead_code)
 )]
 pub struct StagingBeltSession<C> {
@@ -36,7 +39,10 @@ pub struct StagingBeltSession<C> {
 }
 
 #[cfg_attr(
-    not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+    all(
+        not(test),
+        not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+    ),
     expect(dead_code)
 )]
 impl<C> StagingBeltSession<C> {
@@ -77,7 +83,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// Like [`Self::write`], but bump-allocates inside `session` instead of
     /// the core-wide active set; see [`StagingBeltSession`].
     #[cfg_attr(
-        not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+        all(
+            not(test),
+            not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+        ),
         expect(dead_code)
     )]
     pub fn write_session(
@@ -150,7 +159,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// Tag only `session`'s chunks with `token`; other sessions and the
     /// core-wide active set are untouched.
     #[cfg_attr(
-        not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+        all(
+            not(test),
+            not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+        ),
         expect(dead_code)
     )]
     pub fn finish_session(&mut self, session: StagingBeltSession<C>, token: u64) {
@@ -163,7 +175,10 @@ impl<C: BeltChunk> StagingBeltCore<C> {
     /// Return an unsubmitted session's chunks to the free list. Only valid
     /// when no recorded GPU work reads them (submission aborted pre-commit).
     #[cfg_attr(
-        not(all(feature = "metal", any(target_os = "macos", target_os = "ios"))),
+        all(
+            not(test),
+            not(all(feature = "metal", any(target_os = "macos", target_os = "ios")))
+        ),
         expect(dead_code)
     )]
     pub fn release_session(&mut self, session: StagingBeltSession<C>) {

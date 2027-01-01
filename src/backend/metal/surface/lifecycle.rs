@@ -165,9 +165,12 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, surface: Surfac
     if let (Some(dev), Some(slot_arr)) = (device_handle, slots)
         && let Some(logical_device) = state.devices.logical.get(&dev)
     {
+        // Cross-context submissions may still read these slots through
+        // unrecorded paths; gate reuse on every context's last submission.
+        let fallback = super::super::context::snapshot_context_submitted_values(state, dev);
         let mut registry = logical_device.descriptors.lock_unpoisoned();
         for &local in &slot_arr {
-            registry.release_storage_image_slot(local);
+            registry.release_storage_image_slot(local, &fallback);
         }
     }
 

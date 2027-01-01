@@ -108,9 +108,8 @@ impl HeapAllocator {
         let buf = new_heap
             .newBufferWithLength_options(mtl::ns_uint(size), options)
             .map(mtl::Buffer::from);
-        self.overflow.push(new_heap);
-
         if buf.is_some() {
+            self.overflow.push(new_heap);
             self.buffer_count += 1;
             self.update_high_water_mark();
         }
@@ -328,7 +327,13 @@ impl TextureHeapAllocator {
                 .heapTextureSizeAndAlignWithDescriptor(descriptor)
                 .size,
         );
-        let overflow_size = (alloc_size * 2).max(MIN_OVERFLOW_HEAP_SIZE);
+        if alloc_size > MAX_HEAP_SIZE {
+            return None;
+        }
+        let overflow_size = alloc_size
+            .saturating_mul(2)
+            .clamp(MIN_OVERFLOW_HEAP_SIZE, MAX_HEAP_SIZE)
+            .max(alloc_size);
         let new_heap = self.create_heap(overflow_size)?;
         tracing::info!(
             target: "ngpu::diag::alloc",
@@ -339,9 +344,8 @@ impl TextureHeapAllocator {
         let tex = new_heap
             .newTextureWithDescriptor(descriptor)
             .map(mtl::Texture::from);
-        self.overflow.push(new_heap);
-
         if tex.is_some() {
+            self.overflow.push(new_heap);
             self.texture_count += 1;
         }
         tex

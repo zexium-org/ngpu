@@ -25,6 +25,48 @@ fn wait_shared_event(fence: &crate::types::ExternalFence) -> Result<()> {
     Ok(())
 }
 
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceGetPlaneCount(surface: *mut std::ffi::c_void) -> usize;
+    fn IOSurfaceGetWidthOfPlane(surface: *mut std::ffi::c_void, plane: usize) -> usize;
+    fn IOSurfaceGetHeightOfPlane(surface: *mut std::ffi::c_void, plane: usize) -> usize;
+}
+
+/// Descriptor planes against the surface itself, before any fence wait:
+/// plane count and per-plane dimensions must match the `IOSurface`, or the
+/// texture descriptor describes memory the surface does not have.
+/// (Pixel format is not checked: `OSType` mapping per plane format is not
+/// one-to-one, and `newTextureWithDescriptor:iosurface:plane:` rejects
+/// incompatible formats with nil.)
+fn validate_external_planes(
+    desc: &crate::types::ExternalTextureDesc<'_>,
+    surface: *mut std::ffi::c_void,
+) -> Result<()> {
+    anyhow::ensure!(!desc.planes.is_empty(), "external planes are empty");
+    // Non-planar surfaces report 0 planes; plane 0 is the surface itself.
+    let plane_count = unsafe { IOSurfaceGetPlaneCount(surface) }.max(1);
+    anyhow::ensure!(
+        desc.planes.len() <= plane_count,
+        "descriptor has {} planes, IOSurface has {plane_count}",
+        desc.planes.len()
+    );
+    for (index, plane) in desc.planes.iter().enumerate() {
+        anyhow::ensure!(
+            plane.width > 0 && plane.height > 0,
+            "external plane {index} extent must be non-zero"
+        );
+        let width = unsafe { IOSurfaceGetWidthOfPlane(surface, index) };
+        let height = unsafe { IOSurfaceGetHeightOfPlane(surface, index) };
+        anyhow::ensure!(
+            width == plane.width as usize && height == plane.height as usize,
+            "external plane {index} is {width}x{height}, descriptor says {}x{}",
+            plane.width,
+            plane.height
+        );
+    }
+    Ok(())
+}
+
 /// Wrap each `IOSurface` plane as a sampled texture. The texture retains the
 /// surface, so the caller's `IOSurfaceRef` may be released after return.
 pub(in crate::backend::metal) fn import_external(
@@ -38,6 +80,7 @@ pub(in crate::backend::metal) fn import_external(
         anyhow::bail!("Metal imports IOSurface handles only");
     };
     super::super::drain_slot_reclamations(state, device_handle);
+    validate_external_planes(desc, surface.get() as *mut std::ffi::c_void)?;
     if let Some(fence) = desc.acquire {
         wait_shared_event(fence)?;
     }
@@ -99,12 +142,20 @@ fn import_planes(
         // On exhaustion this plane's texture drops; earlier planes are
         // destroyed by the caller.
         let local = logical_device.resource_registry.register_texture(handle)?;
-        encode_texture_slot(
+        if let Err(error) = encode_texture_slot(
             &logical_device.argument_buffer,
             &logical_device.texture_encoder,
             ResourceRegistry::texture_global_index(local),
             &texture,
-        );
+        ) {
+            for key in logical_device
+                .resource_registry
+                .extract_texture_slots(handle)
+            {
+                logical_device.resource_registry.free_slot(key);
+            }
+            return Err(error);
+        }
         state.resources.next_texture_handle += 1;
         state.resources.textures.insert(
             &handle,

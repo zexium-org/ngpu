@@ -76,7 +76,7 @@ fn register_texture_slots_inner(
             let global = ResourceRegistry::storage_image_global_index(local);
             let encoder = &logical_device.storage_image_encoder;
             if mip_levels == 1 {
-                encode_texture_slot(&logical_device.argument_buffer, encoder, global, texture);
+                encode_texture_slot(&logical_device.argument_buffer, encoder, global, texture)?;
             } else {
                 let view = unsafe {
                     texture.newTextureViewWithPixelFormat_textureType_levels_slices(
@@ -88,7 +88,7 @@ fn register_texture_slots_inner(
                 }
                 .map(mtl::Texture::from)
                 .context("newTextureViewWithPixelFormat returned nil")?;
-                encode_texture_slot(&logical_device.argument_buffer, encoder, global, &view);
+                encode_texture_slot(&logical_device.argument_buffer, encoder, global, &view)?;
                 storage_views.push(view);
             }
             storage_arg_indices.push(local);
@@ -106,7 +106,7 @@ fn register_texture_slots_inner(
             &logical_device.texture_encoder,
             ResourceRegistry::texture_global_index(local),
             texture,
-        );
+        )?;
         Some(local)
     } else {
         None
@@ -129,6 +129,12 @@ pub(in crate::backend::metal) fn create(
     flags: TextureFlags,
 ) -> Result<TextureHandle> {
     extent.validate()?;
+    anyhow::ensure!(
+        extent.width <= 16384 && extent.height <= 16384,
+        "texture extent {}x{} exceeds Metal 2D limit 16384",
+        extent.width,
+        extent.height
+    );
     super::super::drain_slot_reclamations(state, device_handle);
     let (width, height) = (extent.width, extent.height);
     let handle = state.resources.next_texture_handle;

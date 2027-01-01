@@ -134,16 +134,20 @@ pub(super) fn allocate_mtl_texture(
     Ok((tex, false))
 }
 
-/// Encode at global slot `global`; skipped if beyond the argument buffer.
+/// Encode at global slot `global`; beyond the argument buffer is an error,
+/// never a silently unencoded (stale) binding.
 pub(super) fn encode_texture_slot(
     argument_buffer: &mtl::BufferRef,
     encoder: &mtl::SyncArgumentEncoder,
     global: u32,
     texture: &mtl::TextureRef,
-) {
+) -> Result<()> {
     let encoded_length = mtl::u64_from_ns(encoder.encoded_length());
     let offset = u64::from(global) * encoded_length;
-    if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        encoder.encode_texture(argument_buffer, offset, texture);
-    }
+    anyhow::ensure!(
+        offset + encoded_length <= ARGUMENT_BUFFER_SIZE,
+        "texture argument buffer overflow: offset {offset} + encoded_length          {encoded_length} exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}"
+    );
+    encoder.encode_texture(argument_buffer, offset, texture);
+    Ok(())
 }

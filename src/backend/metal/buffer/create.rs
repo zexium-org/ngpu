@@ -32,6 +32,12 @@ fn allocate_mtl_storage_buffer(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
+    anyhow::ensure!(allocation_size > 0, "buffer size must be non-zero");
+    let max_buffer = mtl::u64_from_ns(logical_device.device.maxBufferLength());
+    anyhow::ensure!(
+        allocation_size <= max_buffer,
+        "buffer size {allocation_size} exceeds maxBufferLength {max_buffer}"
+    );
     let discrete = logical_device.memory.discrete;
     let host = buffer_is_host_visible(kind, flags, discrete);
     let oversize = allocation_size > MAX_HEAP_SIZE;
@@ -161,19 +167,28 @@ fn insert_buffer_common(
 
     let encoded_length = mtl::u64_from_ns(logical_device.argument_encoder.encoded_length());
     let offset = u64::from(encoding_index) * encoded_length;
-    if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
-        logical_device.argument_encoder.encode_buffer(
-            logical_device.argument_buffer.as_ref(),
-            offset,
-            buffer.as_ref(),
-        );
-        tracing::trace!(
-            "Encoded buffer {} at arg buffer offset {} (slot {})",
-            handle,
-            offset,
-            arg_buffer_index,
+    if offset + encoded_length > ARGUMENT_BUFFER_SIZE {
+        for key in logical_device
+            .resource_registry
+            .extract_buffer_slots(handle)
+        {
+            logical_device.resource_registry.free_slot(key);
+        }
+        anyhow::bail!(
+            "buffer argument buffer overflow: offset {offset} + encoded_length              {encoded_length} exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}"
         );
     }
+    logical_device.argument_encoder.encode_buffer(
+        logical_device.argument_buffer.as_ref(),
+        offset,
+        buffer.as_ref(),
+    );
+    tracing::trace!(
+        "Encoded buffer {} at arg buffer offset {} (slot {})",
+        handle,
+        offset,
+        arg_buffer_index,
+    );
 
     state.resources.buffers.insert(
         &handle,
