@@ -173,27 +173,22 @@ impl Drop for RowReservation<'_> {
     }
 }
 
-fn wait_for_timeline(device: &sys::Device, semaphore: sys::Semaphore, token: u64) -> Result<()> {
+fn wait_for_timeline(ld: &LogicalDevice, semaphore: sys::Semaphore, token: u64) -> Result<()> {
     if token == 0 {
         return Ok(());
     }
-    let completed = unsafe { device.get_semaphore_counter_value(semaphore) }.unwrap_or(0);
+    let completed = unsafe { ld.device.get_semaphore_counter_value(semaphore) }.unwrap_or(0);
     if completed >= token {
         return Ok(());
     }
-    let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-        semaphoreCount: sys::slice_len(std::slice::from_ref(&semaphore)),
-        pSemaphores: sys::slice_ptr(std::slice::from_ref(&semaphore)).cast(),
-        pValues: sys::slice_ptr(std::slice::from_ref(&token))
-    });
-    unsafe { device.wait_semaphores(&wait, u64::MAX) }.context("frame table row timeline wait")?;
-    Ok(())
+    ld.wait_timeline_sliced(semaphore, token)
+        .context("frame table row timeline wait")
 }
 
 fn reserve_row_with_backpressure(
     ft: &ContextFrameTable,
     row: u32,
-    device: &sys::Device,
+    ld: &LogicalDevice,
     semaphore: sys::Semaphore,
 ) -> Result<()> {
     loop {
@@ -206,7 +201,7 @@ fn reserve_row_with_backpressure(
             continue;
         }
         if prev > 0 {
-            wait_for_timeline(device, semaphore, prev)?;
+            wait_for_timeline(ld, semaphore, prev)?;
         }
         if ft
             .last_token_for_row
@@ -282,8 +277,7 @@ fn write_staging_for_submission(
         .cloned()
         .with_context(|| format!("frame table staging: invalid context {ctx}"))?;
     let semaphore = sc_arc.lock_unpoisoned().timeline_semaphore;
-    let device = ld.device.clone();
-    reserve_row_with_backpressure(ft, row, &device, semaphore)?;
+    reserve_row_with_backpressure(ft, row, ld, semaphore)?;
     write_row_payload(ft, data, row);
     Ok(row)
 }

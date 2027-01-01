@@ -17,8 +17,8 @@ pub(in crate::backend::vulkan) fn register_timeline_wait_target(
         .insert(value, target);
 }
 
-/// Caller must hold the device `queue_lock`, so owner signals cannot be
-/// enqueued out of order.
+/// Caller must hold the device `submit_order_lock` through enqueue, so
+/// owner signals cannot be enqueued out of order.
 pub(in crate::backend::vulkan) fn reserve_device_owner_timeline_locked(
     ld: &super::super::types::LogicalDevice,
 ) -> u64 {
@@ -139,12 +139,9 @@ pub(in crate::backend::vulkan) fn wait_until_owner_seq_at_least(
     let Some(ld) = state.devices.logical.get(&device) else {
         return;
     };
-    let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-        semaphoreCount: sys::slice_len(std::slice::from_ref(&sem)),
-        pSemaphores: sys::slice_ptr(std::slice::from_ref(&sem)).cast(),
-        pValues: sys::slice_ptr(std::slice::from_ref(&seq))
-    });
-    let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
+    if let Err(e) = ld.wait_timeline_sliced(sem, seq) {
+        tracing::warn!("wait_until_owner_seq_at_least({seq}) failed: {e}");
+    }
 }
 
 /// Waits on the semaphore signalled for `seq`; waiting on an arbitrary context
@@ -172,12 +169,9 @@ pub(in crate::backend::vulkan) fn wait_until_device_seq_at_least(
     if let Some(target) = target
         && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
     {
-        let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-            semaphoreCount: sys::slice_len(std::slice::from_ref(&sem)),
-            pSemaphores: sys::slice_ptr(std::slice::from_ref(&sem)).cast(),
-            pValues: sys::slice_ptr(std::slice::from_ref(&seq))
-        });
-        let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
+        if let Err(e) = ld.wait_timeline_sliced(sem, seq) {
+            tracing::warn!("wait_until_device_seq_at_least({seq}) failed: {e}");
+        }
         let _ = advance_timeline_retired(state, device);
         return;
     }
@@ -194,12 +188,9 @@ pub(in crate::backend::vulkan) fn wait_until_device_seq_at_least(
         if let Some(target) = lookup_timeline_wait_target(ld, seq)
             && let Some(sem) = resolve_timeline_wait_semaphore(state, device, target)
         {
-            let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-                semaphoreCount: sys::slice_len(std::slice::from_ref(&sem)),
-                pSemaphores: sys::slice_ptr(std::slice::from_ref(&sem)).cast(),
-                pValues: sys::slice_ptr(std::slice::from_ref(&seq))
-            });
-            let _ = unsafe { ld.device.wait_semaphores(&wait, u64::MAX) };
+            if let Err(e) = ld.wait_timeline_sliced(sem, seq) {
+                tracing::warn!("wait_until_device_seq_at_least({seq}) failed: {e}");
+            }
             let _ = advance_timeline_retired(state, device);
             return;
         }

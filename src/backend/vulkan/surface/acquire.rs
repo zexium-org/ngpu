@@ -133,11 +133,10 @@ pub(super) fn wait_frame_fence(
         .logical
         .get(&device_handle)
         .context("Surface's device is invalid")?;
+    logical_device
+        .wait_fences_sliced(&[in_flight_fence])
+        .context("Failed to wait on in-flight fence")?;
     unsafe {
-        logical_device
-            .device
-            .wait_for_fences(&[in_flight_fence], true, u64::MAX)
-            .context("Failed to wait on in-flight fence")?;
         logical_device
             .device
             .reset_fences(&[in_flight_fence])
@@ -267,14 +266,26 @@ pub(in crate::backend::vulkan) fn acquire(
         logical_device.process_deletion_queue_for_device(&state.contexts.map, device_handle);
     }
     let acquire_result = {
-        let swapchain_loader = logical_device.device.clone();
-        unsafe {
-            swapchain_loader.acquire_next_image(
-                frame.swapchain,
-                u64::MAX,
-                frame.image_available_semaphore,
-                sys::Fence::NULL,
-            )
+        // Sliced acquire: a lost device surfaces instead of blocking in
+        // the WSI call forever; a merely busy swapchain keeps waiting.
+        loop {
+            let result = unsafe {
+                logical_device.device.acquire_next_image(
+                    frame.swapchain,
+                    5_000_000_000,
+                    frame.image_available_semaphore,
+                    sys::Fence::NULL,
+                )
+            };
+            match result {
+                Err(sys::Error::TIMEOUT) if !logical_device.is_device_lost() => {}
+                other => {
+                    if let Err(e) = &other {
+                        logical_device.note_sys_result(&Err::<(), _>(*e));
+                    }
+                    break other;
+                }
+            }
         }
     };
 

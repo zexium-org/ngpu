@@ -310,8 +310,6 @@ pub(in super::super) struct VulkanState {
     pub staging: StagingState,
     /// Per-backend instance, avoiding global state in tests.
     pub slang_compiler: crate::slang::SlangCompiler,
-    /// Set on `VK_ERROR_DEVICE_LOST`; polled without locks.
-    pub device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Guards debug naming so a null function pointer is never called.
     pub enable_validation: bool,
     pub debug_utils: Option<sys::ext::DebugUtils>,

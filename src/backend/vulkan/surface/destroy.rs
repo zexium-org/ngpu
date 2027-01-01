@@ -43,11 +43,7 @@ pub(super) fn wait_surface_gpu_idle(
 
     for frame in &surface_state.frame_sync {
         if frame.fence_pending {
-            unsafe {
-                let _ = ld
-                    .device
-                    .wait_for_fences(&[frame.in_flight_fence], true, u64::MAX);
-            }
+            let _ = ld.wait_fences_sliced(&[frame.in_flight_fence]);
         }
     }
 

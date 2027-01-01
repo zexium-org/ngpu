@@ -252,7 +252,7 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
                 data,
             } => self.write_buffer((buf_handle, offset, data))?,
             GpuCommand::WriteTexture { .. } | GpuCommand::WriteTextureRegion { .. } => {
-                self.write_texture()?
+                self.write_texture()?;
             }
             GpuCommand::CopyBufferToTexture {
                 src,

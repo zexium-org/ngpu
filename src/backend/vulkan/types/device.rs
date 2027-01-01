@@ -4,8 +4,8 @@ use super::state::{PendingBufferGpuRelease, SharedContextFrameTable};
 use crate::backend::vulkan::sys;
 use crate::checked::sat_u32;
 use crate::sync::MutexExt;
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicU64;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct PhysicalDeviceInfo {
@@ -156,6 +156,16 @@ pub struct LogicalDevice {
     pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
     /// Render thread enqueues; the worker runs submits.
     pub submission_worker: Arc<super::super::super::submission_worker::SubmissionWorker>,
+    /// Set on `VK_ERROR_DEVICE_LOST` for this device only; polled lock-free.
+    pub device_lost: AtomicBool,
+    /// Serialises timeline-value allocation with worker enqueue (and with
+    /// direct synchronous submits), so signal order on every queue matches
+    /// allocation order. Held only across enqueue, never across GPU waits
+    /// except the synchronous direct paths, which stall submits anyway.
+    pub submit_order_lock: Mutex<()>,
+    /// Timeline values whose retire submit also failed; sliced waits error
+    /// on these instead of hanging. Empty in normal operation.
+    pub burned_timeline_values: Mutex<HashSet<u64>>,
 }
 
 impl LogicalDevice {
@@ -239,39 +249,142 @@ impl LogicalDevice {
         Ok(())
     }
 
-    pub(crate) fn synchronized_device_wait_idle(&self) -> sys::Result<()> {
-        let _ = self.submission_worker.flush();
-        let _ = self.submission_worker.check_error();
-        self.device_wait_idle_locked()
+    pub(crate) fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn synchronized_queue_wait_idle(&self) -> sys::Result<()> {
-        let _ = self.submission_worker.flush();
-        let _ = self.submission_worker.check_error();
-        let _guard = self.queue_lock.lock_unpoisoned();
-        unsafe { self.device.queue_wait_idle(self.queue) }
+    /// Latch device-lost from any Vulkan call result on this device.
+    pub(crate) fn note_sys_result<T>(&self, result: &sys::Result<T>) {
+        if matches!(result, Err(sys::Error::ERROR_DEVICE_LOST)) {
+            self.device_lost.store(true, Ordering::Relaxed);
+        }
     }
 
+    fn sys_result<T>(&self, result: sys::Result<T>) -> anyhow::Result<T> {
+        self.note_sys_result(&result);
+        result.map_err(|e| anyhow::anyhow!("{e:?}"))
+    }
+
+    /// Timeline wait in slices: a burned value or a lost device must surface
+    /// as an error instead of an unbounded `u64::MAX` wait. Long kernels are
+    /// not failed; slices only re-check the lost latch and worker failure.
+    pub(crate) fn wait_timeline_sliced(
+        &self,
+        semaphore: sys::Semaphore,
+        value: u64,
+    ) -> anyhow::Result<()> {
+        const SLICE_NS: u64 = 5_000_000_000;
+        if value == 0 {
+            return Ok(());
+        }
+        let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
+            semaphoreCount: sys::slice_len(std::slice::from_ref(&semaphore)),
+            pSemaphores: sys::slice_ptr(std::slice::from_ref(&semaphore)).cast(),
+            pValues: sys::slice_ptr(std::slice::from_ref(&value))
+        });
+        loop {
+            match unsafe { self.device.wait_semaphores(&wait, SLICE_NS) } {
+                Ok(()) => return Ok(()),
+                Err(sys::Error::TIMEOUT) => {
+                    if self.is_device_lost() {
+                        anyhow::bail!("device lost while waiting for timeline value {value}");
+                    }
+                    if self
+                        .burned_timeline_values
+                        .lock_unpoisoned()
+                        .contains(&value)
+                    {
+                        anyhow::bail!(
+                            "submission for timeline value {value} failed before signalling"
+                        );
+                    }
+                }
+                Err(e) => {
+                    self.note_sys_result(&Err::<(), _>(e));
+                    anyhow::bail!("wait_semaphores: {e:?}");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn note_burned_timeline_value(&self, value: u64) {
+        if value != 0 {
+            self.burned_timeline_values.lock_unpoisoned().insert(value);
+        }
+    }
+
+    pub(crate) fn wait_fences_sliced(&self, fences: &[sys::Fence]) -> anyhow::Result<()> {
+        const SLICE_NS: u64 = 5_000_000_000;
+        loop {
+            match unsafe { self.device.wait_for_fences(fences, true, SLICE_NS) } {
+                Ok(()) => return Ok(()),
+                Err(sys::Error::TIMEOUT) => {
+                    if self.is_device_lost() {
+                        anyhow::bail!("device lost while waiting for fence");
+                    }
+                }
+                Err(e) => {
+                    self.note_sys_result(&Err::<(), _>(e));
+                    anyhow::bail!("wait_for_fences: {e:?}");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn synchronized_device_wait_idle(&self) -> anyhow::Result<()> {
+        let _order = self.submit_order_lock.lock_unpoisoned();
+        // Idle must be attempted even when a prior submit latched an error,
+        // so destroy paths can still release resources; the latched error is
+        // surfaced afterwards instead of being swallowed.
+        let flush_result = self.submission_worker.flush();
+        let idle_result = self.sys_result(self.device_wait_idle_locked());
+        idle_result?;
+        flush_result
+    }
+
+    pub(crate) fn synchronized_queue_wait_idle(&self) -> anyhow::Result<()> {
+        let _order = self.submit_order_lock.lock_unpoisoned();
+        let flush_result = self.submission_worker.flush();
+        // All queues, not just graphics: prior compute-queue work is
+        // unordered with graphics work without a semaphore wait.
+        let idle_result = self.sys_result(self.queues_wait_idle_locked());
+        idle_result?;
+        flush_result
+    }
+
+    /// Direct synchronous submit: flush the worker and drain every queue
+    /// first so prior compute-queue work cannot race this graphics copy,
+    /// then submit and wait before releasing the order lock so a parallel
+    /// submit cannot overtake it on another queue. Latched worker errors
+    /// surface instead of being swallowed.
     pub(crate) fn synchronized_queue_submit(
         &self,
         submit_infos: &[sys::VkSubmitInfo],
         fence: sys::Fence,
-    ) -> sys::Result<()> {
-        let _ = self.submission_worker.flush();
-        let _ = self.submission_worker.check_error();
-        let _guard = self.queue_lock.lock_unpoisoned();
-        unsafe { self.device.queue_submit(self.queue, submit_infos, fence) }
+    ) -> anyhow::Result<()> {
+        let _order = self.submit_order_lock.lock_unpoisoned();
+        self.submission_worker.flush()?;
+        self.sys_result(self.queues_wait_idle_locked())?;
+        {
+            let _guard = self.queue_lock.lock_unpoisoned();
+            self.sys_result(unsafe { self.device.queue_submit(self.queue, submit_infos, fence) })?;
+        }
+        self.sys_result(self.queues_wait_idle_locked())
     }
 
     pub(crate) fn synchronized_queue_submit2(
         &self,
         submit_infos: &[sys::VkSubmitInfo2],
         fence: sys::Fence,
-    ) -> sys::Result<()> {
-        let _ = self.submission_worker.flush();
-        let _ = self.submission_worker.check_error();
-        let _guard = self.queue_lock.lock_unpoisoned();
-        unsafe { self.device.queue_submit2(self.queue, submit_infos, fence) }
+    ) -> anyhow::Result<()> {
+        let _order = self.submit_order_lock.lock_unpoisoned();
+        self.submission_worker.flush()?;
+        self.sys_result(self.queues_wait_idle_locked())?;
+        {
+            let _guard = self.queue_lock.lock_unpoisoned();
+            self.sys_result(unsafe { self.device.queue_submit2(self.queue, submit_infos, fence) })?;
+        }
+        self.sys_result(self.queues_wait_idle_locked())
     }
 
     /// Free-list and allocation share one mutex, so one-shot paths cannot race

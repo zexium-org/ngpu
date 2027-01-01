@@ -2,7 +2,7 @@ use super::types::{
     self, SharedBufferTable, SharedContextMap, SharedLogicalDevice, SharedSubmissionContext,
 };
 use super::{ContextHandle, DeviceHandle};
-use crate::backend::submission_worker::PendingSubmit;
+use crate::backend::submission_worker::{ImmediateSubmit, PendingSubmit};
 use crate::backend::vulkan::sys;
 use crate::backend::{DeferredHostWrite, SubmitSync};
 use crate::sync::{MutexExt, RwLockExt};
@@ -153,12 +153,7 @@ fn apply_host_sidecar_before_gpu(
 ) -> Result<()> {
     let _tz = crate::tracy_zone!("ngpu.vk.pending_submit.apply_host_sidecar_before_gpu");
     for wait in host_waits {
-        let info = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-            semaphoreCount: sys::slice_len(std::slice::from_ref(&wait.semaphore)),
-            pSemaphores: sys::slice_ptr(std::slice::from_ref(&wait.semaphore)).cast(),
-            pValues: sys::slice_ptr(std::slice::from_ref(&wait.value))
-        });
-        unsafe { ld.device.wait_semaphores(&info, u64::MAX) }
+        ld.wait_timeline_sliced(wait.semaphore, wait.value)
             .context("host wait on timeline semaphore")?;
     }
     apply_deferred_host_writes(buffers, deferred_writes)
@@ -250,6 +245,115 @@ pub(super) fn vulkan_finish_staging_after_enqueue(
     }
 }
 
+/// One queue submit batch; `cmd: None` is the retire form that only waits
+/// and signals, so a dropped submission still advances its timeline value
+/// in queue order instead of burning it.
+fn submit_batch(
+    ld: &types::LogicalDevice,
+    queue: sys::Queue,
+    queue_lock: &std::sync::Mutex<()>,
+    cmd: Option<sys::CommandBuffer>,
+    waits: &[(sys::Semaphore, u64, sys::PipelineStageFlags2)],
+    signals: &[SemaphoreSignal],
+) -> sys::Result<()> {
+    let signal_infos = SemaphoreSignal::submit_infos(signals);
+    let wait_infos: Vec<sys::VkSemaphoreSubmitInfo> = waits
+        .iter()
+        .map(|(sem, val, stage)| {
+            sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
+                semaphore: (*sem).raw(),
+                value: *val,
+                stageMask: stage.bits()
+            })
+        })
+        .collect();
+    let cmd_infos: Vec<sys::VkCommandBufferSubmitInfo> = cmd
+        .map(|cmd| {
+            sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
+                commandBuffer: cmd.raw()
+            })
+        })
+        .into_iter()
+        .collect();
+    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
+        waitSemaphoreInfoCount: sys::slice_len(&wait_infos),
+        pWaitSemaphoreInfos: sys::slice_ptr(&wait_infos),
+        commandBufferInfoCount: sys::slice_len(&cmd_infos),
+        pCommandBufferInfos: sys::slice_ptr(&cmd_infos),
+        signalSemaphoreInfoCount: sys::slice_len(&signal_infos),
+        pSignalSemaphoreInfos: sys::slice_ptr(&signal_infos)
+    });
+    let _queue_guard = queue_lock.lock_unpoisoned();
+    let result = unsafe {
+        ld.device
+            .queue_submit2(queue, std::slice::from_ref(&submit_info2), sys::Fence::NULL)
+    };
+    ld.note_sys_result(&result);
+    result
+}
+
+fn retire_signals(
+    ld: &types::LogicalDevice,
+    queue: sys::Queue,
+    queue_lock: &std::sync::Mutex<()>,
+    waits: &[(sys::Semaphore, u64, sys::PipelineStageFlags2)],
+    signals: &[SemaphoreSignal],
+) -> Result<()> {
+    submit_batch(ld, queue, queue_lock, None, waits, signals).map_err(|e| {
+        // Mark timeline values burned so sliced waits error instead of
+        // hanging; device-lost is also latched by submit_batch.
+        for signal in signals {
+            ld.note_burned_timeline_value(signal.value);
+        }
+        anyhow::anyhow!("Vulkan retire submit failed: {e:?}")
+    })
+}
+
+struct VulkanRetirePending {
+    ld: SharedLogicalDevice,
+    queue: sys::Queue,
+    queue_lock: Arc<std::sync::Mutex<()>>,
+    waits: Vec<(sys::Semaphore, u64, sys::PipelineStageFlags2)>,
+    signals: Vec<SemaphoreSignal>,
+}
+
+impl PendingSubmit for VulkanRetirePending {
+    fn execute(self: Box<Self>) -> Result<()> {
+        retire_signals(
+            &self.ld,
+            self.queue,
+            &self.queue_lock,
+            &self.waits,
+            &self.signals,
+        )
+    }
+}
+
+/// Enqueue a retire job for a value whose real submission never ran. FIFO
+/// worker order keeps the signal behind every earlier submission.
+pub(super) fn enqueue_retire(
+    ld: &SharedLogicalDevice,
+    queue: sys::Queue,
+    queue_lock: Arc<std::sync::Mutex<()>>,
+    signal_value: TimelineValue,
+    waits: Vec<(sys::Semaphore, u64, sys::PipelineStageFlags2)>,
+    signals: Vec<SemaphoreSignal>,
+) {
+    if let Err(e) = ld.submission_worker.enqueue_retire(
+        signal_value,
+        Box::new(VulkanRetirePending {
+            ld: Arc::clone(ld),
+            queue,
+            queue_lock,
+            waits,
+            signals,
+        }),
+    ) {
+        ld.note_burned_timeline_value(signal_value);
+        tracing::warn!("Vulkan retire enqueue failed for value {signal_value}: {e}");
+    }
+}
+
 pub(super) struct VulkanQueueSubmitPending {
     ld: SharedLogicalDevice,
     queue: sys::Queue,
@@ -271,98 +375,40 @@ pub(super) struct VulkanGpuProfileWork {
 impl PendingSubmit for VulkanQueueSubmitPending {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit");
-        apply_host_sidecar_before_gpu(
+        let waits: Vec<_> = self
+            .wait_semaphores
+            .iter()
+            .map(|(sem, val)| (*sem, *val, sys::PipelineStageFlags2::ALL_COMMANDS))
+            .collect();
+        let result = apply_host_sidecar_before_gpu(
             &self.ld,
             &self.host_waits,
             &self.buffers,
             &self.deferred_host_writes,
-        )?;
-        let signal_infos = SemaphoreSignal::submit_infos(&self.signals);
-        let wait_infos: Vec<sys::VkSemaphoreSubmitInfo> = self
-            .wait_semaphores
-            .iter()
-            .map(|(sem, val)| {
-                sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-                    semaphore: (*sem).raw(),
-                    value: *val,
-                    stageMask: sys::PipelineStageFlags2::ALL_COMMANDS.bits()
-                })
-            })
-            .collect();
-        let queue_submit_result = {
-            let _queue_guard = self.queue_lock.lock_unpoisoned();
-            let _submit = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit2");
-            match (self.cmd, wait_infos.is_empty()) {
-                (Some(cmd), true) => {
-                    let cmd_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
-                        commandBuffer: cmd.raw()
-                    });
-                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
-                        commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cmd_info)),
-                        pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cmd_info)),
-                        signalSemaphoreInfoCount: sys::slice_len(&signal_infos),
-                        pSignalSemaphoreInfos: sys::slice_ptr(&signal_infos)
-                    });
-                    unsafe {
-                        self.ld.device.queue_submit2(
-                            self.queue,
-                            std::slice::from_ref(&submit_info2),
-                            sys::Fence::NULL,
-                        )
-                    }
-                }
-                (Some(cmd), false) => {
-                    let cmd_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
-                        commandBuffer: cmd.raw()
-                    });
-                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
-                        commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cmd_info)),
-                        pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cmd_info)),
-                        waitSemaphoreInfoCount: sys::slice_len(&wait_infos),
-                        pWaitSemaphoreInfos: sys::slice_ptr(&wait_infos),
-                        signalSemaphoreInfoCount: sys::slice_len(&signal_infos),
-                        pSignalSemaphoreInfos: sys::slice_ptr(&signal_infos)
-                    });
-                    unsafe {
-                        self.ld.device.queue_submit2(
-                            self.queue,
-                            std::slice::from_ref(&submit_info2),
-                            sys::Fence::NULL,
-                        )
-                    }
-                }
-                (None, true) => {
-                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
-                        signalSemaphoreInfoCount: sys::slice_len(&signal_infos),
-                        pSignalSemaphoreInfos: sys::slice_ptr(&signal_infos)
-                    });
-                    unsafe {
-                        self.ld.device.queue_submit2(
-                            self.queue,
-                            std::slice::from_ref(&submit_info2),
-                            sys::Fence::NULL,
-                        )
-                    }
-                }
-                (None, false) => {
-                    let submit_info2 = sys::vk_struct!(sys::VkSubmitInfo2 {
-                        waitSemaphoreInfoCount: sys::slice_len(&wait_infos),
-                        pWaitSemaphoreInfos: sys::slice_ptr(&wait_infos),
-                        signalSemaphoreInfoCount: sys::slice_len(&signal_infos),
-                        pSignalSemaphoreInfos: sys::slice_ptr(&signal_infos)
-                    });
-                    unsafe {
-                        self.ld.device.queue_submit2(
-                            self.queue,
-                            std::slice::from_ref(&submit_info2),
-                            sys::Fence::NULL,
-                        )
-                    }
-                }
-            }
-        };
-        queue_submit_result.context("Failed queue_submit2 on submission worker")?;
-        Ok(())
+        )
+        .and_then(|()| {
+            submit_batch(
+                &self.ld,
+                self.queue,
+                &self.queue_lock,
+                self.cmd,
+                &waits,
+                &self.signals,
+            )
+            .map_err(|e| anyhow::anyhow!("Failed queue_submit2 on submission worker: {e:?}"))
+        });
+        if result.is_err() {
+            // The work was dropped; signal the timeline value in queue order
+            // so waits, deletion, and row reservation do not stall forever.
+            let _ = retire_signals(
+                &self.ld,
+                self.queue,
+                &self.queue_lock,
+                &waits,
+                &self.signals,
+            );
+        }
+        result
     }
 }
 
@@ -380,17 +426,40 @@ pub(super) fn enqueue_vulkan_submit(
     sync: Option<&SubmitSync>,
     after: Option<(sys::Semaphore, u64)>,
 ) -> Result<()> {
-    ld.submission_worker.check_error()?;
-    let mut wait_semaphores = resolve_cross_submit_waits(contexts, sync)?;
-    wait_semaphores.extend(after);
-    let host_waits = resolve_host_waits(contexts, sync)?;
+    if ld.is_device_lost() {
+        let waits = after
+            .map_or_default(|(sem, val)| vec![(sem, val, sys::PipelineStageFlags2::ALL_COMMANDS)]);
+        enqueue_retire(ld, queue, queue_lock, signal_value, waits, signals);
+        anyhow::bail!(crate::error::BackendFailure::DeviceLost);
+    }
+    let resolved = (|| -> Result<_> {
+        let mut wait_semaphores = resolve_cross_submit_waits(contexts, sync)?;
+        wait_semaphores.extend(after);
+        let host_waits = resolve_host_waits(contexts, sync)?;
+        Ok((wait_semaphores, host_waits))
+    })();
+    let (wait_semaphores, host_waits) = match resolved {
+        Ok(parts) => parts,
+        Err(e) => {
+            let waits = after.map_or_default(|(sem, val)| {
+                vec![(sem, val, sys::PipelineStageFlags2::ALL_COMMANDS)]
+            });
+            enqueue_retire(ld, queue, queue_lock, signal_value, waits, signals);
+            return Err(e);
+        }
+    };
     let deferred_host_writes = sync.map_or_default(|s| s.deferred_host_writes.clone());
     let inline =
         host_waits.is_empty() && deferred_host_writes.is_empty() && ld.submission_worker.is_idle();
+    let retire_waits: Vec<_> = wait_semaphores
+        .iter()
+        .map(|(sem, val)| (*sem, *val, sys::PipelineStageFlags2::ALL_COMMANDS))
+        .collect();
+    let retire_signals_list = signals.clone();
     let work = Box::new(VulkanQueueSubmitPending {
         ld: Arc::clone(ld),
         queue,
-        queue_lock,
+        queue_lock: Arc::clone(&queue_lock),
         signals,
         cmd,
         wait_semaphores,
@@ -398,11 +467,31 @@ pub(super) fn enqueue_vulkan_submit(
         deferred_host_writes,
         buffers: Arc::clone(buffers),
     });
-    if inline {
-        ld.submission_worker.execute_immediately(signal_value, work)
+    let rejected = if inline {
+        match ld
+            .submission_worker
+            .execute_immediately_checked(signal_value, work)
+        {
+            ImmediateSubmit::Executed(result) => return result,
+            ImmediateSubmit::Rejected(error) => error,
+        }
     } else {
-        ld.submission_worker.enqueue(signal_value, work)
-    }
+        match ld.submission_worker.enqueue(signal_value, work) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        }
+    };
+    // Never ran: retire the value in worker FIFO order. The latched error
+    // that rejected it has been consumed into `rejected` for this caller.
+    enqueue_retire(
+        ld,
+        queue,
+        queue_lock,
+        signal_value,
+        retire_waits,
+        retire_signals_list,
+    );
+    Err(rejected)
 }
 
 struct VulkanPresentCopyPendingSubmit {
@@ -419,40 +508,41 @@ struct VulkanPresentCopyPendingSubmit {
 impl PendingSubmit for VulkanPresentCopyPendingSubmit {
     fn execute(self: Box<Self>) -> Result<()> {
         let _tz = crate::tracy_zone!("ngpu.submit_worker.vk.present_copy");
-        let _queue_guard = self.queue_lock.lock_unpoisoned();
-        let signal_infos = SemaphoreSignal::submit_infos(&self.signals);
-        let cmd_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
-            commandBuffer: self.copy_cb.raw()
+        let waits = [
+            (
+                self.timeline_sem,
+                self.frame_compute_timeline_value,
+                sys::PipelineStageFlags2::TRANSFER,
+            ),
+            (
+                self.image_available_sem,
+                0,
+                sys::PipelineStageFlags2::TRANSFER,
+            ),
+        ];
+        let result = submit_batch(
+            &self.ld,
+            self.queue,
+            &self.queue_lock,
+            Some(self.copy_cb),
+            &waits,
+            &self.signals,
+        )
+        .map_err(|e| {
+            anyhow::anyhow!("Failed queue_submit2 on submission worker (present copy): {e:?}")
         });
-        let wait_compute_done = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-            semaphore: self.timeline_sem.raw(),
-            value: self.frame_compute_timeline_value,
-            stageMask: sys::PipelineStageFlags2::TRANSFER.bits()
-        });
-        let wait_acq = sys::vk_struct!(sys::VkSemaphoreSubmitInfo {
-            semaphore: self.image_available_sem.raw(),
-            value: 0,
-            stageMask: sys::PipelineStageFlags2::TRANSFER.bits()
-        });
-        let waits = [wait_compute_done, wait_acq];
-        let submit = sys::vk_struct!(sys::VkSubmitInfo2 {
-            waitSemaphoreInfoCount: sys::slice_len(&waits),
-            pWaitSemaphoreInfos: sys::slice_ptr(&waits),
-            commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cmd_info)),
-            pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cmd_info)),
-            signalSemaphoreInfoCount: sys::slice_len(&signal_infos),
-            pSignalSemaphoreInfos: sys::slice_ptr(&signal_infos)
-        });
-        let _submit = crate::tracy_zone!("ngpu.submit_worker.vk.queue_submit2");
-        unsafe {
-            self.ld.device.queue_submit2(
+        if result.is_err() {
+            // Consume the acquire wait and signal render-finished + owner
+            // timeline so present and later frames do not hang.
+            let _ = retire_signals(
+                &self.ld,
                 self.queue,
-                std::slice::from_ref(&submit),
-                sys::Fence::NULL,
-            )
+                &self.queue_lock,
+                &waits,
+                &self.signals,
+            );
         }
-        .context("Failed queue_submit2 on submission worker (present copy)")?;
-        Ok(())
+        result
     }
 }
 
@@ -469,18 +559,56 @@ pub(super) fn enqueue_vulkan_present_copy(
     signal_timeline_value: TimelineValue,
     signals: Vec<SemaphoreSignal>,
 ) -> Result<()> {
-    ld.submission_worker.check_error()?;
-    ld.submission_worker.enqueue(
+    if ld.is_device_lost() {
+        enqueue_retire(
+            ld,
+            queue,
+            queue_lock,
+            signal_timeline_value,
+            vec![
+                (
+                    timeline_sem,
+                    frame_compute_timeline_value,
+                    sys::PipelineStageFlags2::TRANSFER,
+                ),
+                (image_available_sem, 0, sys::PipelineStageFlags2::TRANSFER),
+            ],
+            signals,
+        );
+        anyhow::bail!(crate::error::BackendFailure::DeviceLost);
+    }
+    let retire_waits = vec![
+        (
+            timeline_sem,
+            frame_compute_timeline_value,
+            sys::PipelineStageFlags2::TRANSFER,
+        ),
+        (image_available_sem, 0, sys::PipelineStageFlags2::TRANSFER),
+    ];
+    let retire_signals_list = signals.clone();
+    let result = ld.submission_worker.enqueue(
         signal_timeline_value,
         Box::new(VulkanPresentCopyPendingSubmit {
             ld: Arc::clone(ld),
             queue,
-            queue_lock,
+            queue_lock: Arc::clone(&queue_lock),
             copy_cb,
             timeline_sem,
             frame_compute_timeline_value,
             image_available_sem,
             signals,
         }),
-    )
+    );
+    if let Err(error) = result {
+        enqueue_retire(
+            ld,
+            queue,
+            queue_lock,
+            signal_timeline_value,
+            retire_waits,
+            retire_signals_list,
+        );
+        return Err(error);
+    }
+    Ok(())
 }

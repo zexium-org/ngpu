@@ -362,6 +362,9 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             submission_worker: Arc::new(crate::backend::submission_worker::SubmissionWorker::new(
                 crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,
             )?),
+            device_lost: std::sync::atomic::AtomicBool::new(false),
+            submit_order_lock: Mutex::new(()),
+            burned_timeline_values: Mutex::new(std::collections::HashSet::new()),
         }),
     );
 

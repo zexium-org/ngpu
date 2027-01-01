@@ -49,18 +49,11 @@ impl crate::backend::GpuBackendTimelineWait for VulkanBackend {
             .context("Invalid context handle")?
             .lock_unpoisoned()
             .timeline_semaphore;
-        let device = self
-            .state
-            .devices
-            .logical
-            .require(&device_handle)?
-            .device
-            .clone();
+        let ld = self.state.devices.logical.require(&device_handle)?.clone();
         Ok(Some(Box::new(VulkanTimelineBlockingWait {
-            device,
+            ld,
             semaphore: sem,
             value,
-            device_lost: std::sync::Arc::clone(&self.state.device_lost),
         })))
     }
 

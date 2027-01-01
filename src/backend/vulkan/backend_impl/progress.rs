@@ -2,30 +2,23 @@ use super::super::{ContextHandle, DeviceHandle, MutexExt, Result, submit_session
 use super::instance::VulkanBackend;
 
 pub(super) struct VulkanTimelineBlockingWait {
-    pub(super) device: sys::Device,
+    pub(super) ld: types::SharedLogicalDevice,
     pub(super) semaphore: sys::Semaphore,
     pub(super) value: crate::timeline::TimelineValue,
-    pub(super) device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl crate::backend::TimelineBlockingWait for VulkanTimelineBlockingWait {
     fn block(self: Box<Self>) -> Result<()> {
         let _wait = crate::tracy_zone!("vk.wait_until.wait_semaphores");
-        let wait = sys::vk_struct!(sys::VkSemaphoreWaitInfo {
-            semaphoreCount: sys::slice_len(std::slice::from_ref(&self.semaphore)),
-            pSemaphores: sys::slice_ptr(std::slice::from_ref(&self.semaphore)).cast(),
-            pValues: sys::slice_ptr(std::slice::from_ref(&self.value))
-        });
-        if let Err(e) = unsafe { self.device.wait_semaphores(&wait, u64::MAX) } {
-            if e == sys::Error::ERROR_DEVICE_LOST {
-                self.device_lost
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                return Err(anyhow::Error::new(crate::error::BackendFailure::DeviceLost)
-                    .context(format!("wait_semaphores: {e:?}")));
-            }
-            anyhow::bail!("wait_semaphores: {e:?}");
-        }
-        Ok(())
+        self.ld
+            .wait_timeline_sliced(self.semaphore, self.value)
+            .map_err(|e| {
+                if self.ld.is_device_lost() {
+                    anyhow::Error::new(crate::error::BackendFailure::DeviceLost).context(e)
+                } else {
+                    e
+                }
+            })
     }
 }
 
