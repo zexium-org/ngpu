@@ -52,10 +52,22 @@ pub(super) fn create_gpu_buffer(
     let buffer =
         unsafe { ld.device.create_buffer(&buffer_info) }.context("accel: create_buffer")?;
     let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory = alloc_device_address_memory(instance, ld, req, sys::MemoryProperty::DEVICE_LOCAL)?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("accel: bind_buffer_memory")?;
-    Ok((buffer, memory))
+    let bound = (|| -> Result<sys::DeviceMemory> {
+        let memory =
+            alloc_device_address_memory(instance, ld, req, sys::MemoryProperty::DEVICE_LOCAL)?;
+        if let Err(error) = unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) } {
+            unsafe { ld.device.free_memory(memory) };
+            return Err(anyhow::Error::from(error).context("accel: bind_buffer_memory"));
+        }
+        Ok(memory)
+    })();
+    match bound {
+        Ok(memory) => Ok((buffer, memory)),
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn write_accel_descriptor(
@@ -170,20 +182,46 @@ pub(super) fn create_host_upload(
         qf.as_ref(),
     );
     let buffer = unsafe { ld.device.create_buffer(&buffer_info) }?;
-    let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory = alloc_device_address_memory(
-        instance,
-        ld,
-        req,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }?;
-    let ptr = unsafe { ld.map_memory2(memory, 0, size.max(1)) }?;
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
-        ld.unmap_memory2(memory)?;
+    let filled = (|| -> Result<sys::DeviceMemory> {
+        let req = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
+        let memory = alloc_device_address_memory(
+            instance,
+            ld,
+            req,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )?;
+        let mut mapped = false;
+        let written = (|| -> Result<()> {
+            unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }?;
+            let ptr = unsafe { ld.map_memory2(memory, 0, size.max(1)) }?;
+            mapped = true;
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+                ld.unmap_memory2(memory)?;
+            }
+            mapped = false;
+            Ok(())
+        })();
+        match written {
+            Ok(()) => Ok(memory),
+            Err(error) => {
+                unsafe {
+                    if mapped {
+                        let _ = ld.unmap_memory2(memory);
+                    }
+                    ld.device.free_memory(memory);
+                }
+                Err(error)
+            }
+        }
+    })();
+    match filled {
+        Ok(memory) => Ok((buffer, memory)),
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            Err(error)
+        }
     }
-    Ok((buffer, memory))
 }
 
 /// 64-byte `VkAccelerationStructureInstanceKHR`, built field by field (native endian):

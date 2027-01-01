@@ -169,31 +169,46 @@ fn allocate_chunk(
     let buffer = unsafe { device.device.create_buffer(&info) }
         .context("StagingBelt: create_buffer failed")?;
 
-    let reqs = unsafe { device.device.get_buffer_memory_requirements(buffer) };
-    let mem_type = find_memory_type(
-        instance,
-        physical_device,
-        reqs.memoryTypeBits,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )
-    .context("StagingBelt: no HOST_VISIBLE|HOST_COHERENT memory type")?;
-
-    let alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: reqs.size,
-        memoryTypeIndex: mem_type
-    });
-
-    let memory = unsafe { device.device.allocate_memory(&alloc) }
-        .context("StagingBelt: allocate_memory failed")?;
-
-    unsafe { device.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("StagingBelt: bind_buffer_memory failed")?;
-
-    let mapped = unsafe {
-        device
-            .map_memory2(memory, 0, size)
-            .context("StagingBelt: map_memory2 failed")?
-    } as usize;
+    let mapped = (|| -> Result<(sys::DeviceMemory, usize)> {
+        let reqs = unsafe { device.device.get_buffer_memory_requirements(buffer) };
+        let mem_type = find_memory_type(
+            instance,
+            physical_device,
+            reqs.memoryTypeBits,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )
+        .context("StagingBelt: no HOST_VISIBLE|HOST_COHERENT memory type")?;
+        let alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: reqs.size,
+            memoryTypeIndex: mem_type
+        });
+        let memory = unsafe { device.device.allocate_memory(&alloc) }
+            .context("StagingBelt: allocate_memory failed")?;
+        let bound = (|| -> Result<usize> {
+            unsafe { device.device.bind_buffer_memory(buffer, memory, 0) }
+                .context("StagingBelt: bind_buffer_memory failed")?;
+            let mapped = unsafe {
+                device
+                    .map_memory2(memory, 0, size)
+                    .context("StagingBelt: map_memory2 failed")?
+            } as usize;
+            Ok(mapped)
+        })();
+        match bound {
+            Ok(mapped) => Ok((memory, mapped)),
+            Err(error) => {
+                unsafe { device.device.free_memory(memory) };
+                Err(error)
+            }
+        }
+    })();
+    let (memory, mapped) = match mapped {
+        Ok(mapped) => mapped,
+        Err(error) => {
+            unsafe { device.device.destroy_buffer(buffer) };
+            return Err(error);
+        }
+    };
 
     Ok(VkBeltChunk {
         buffer,
@@ -317,31 +332,46 @@ fn allocate_texture_staging_entry(
     let buffer = unsafe { logical_device.device.create_buffer(&info) }
         .context("TextureStagingPool: create_buffer failed")?;
 
-    let reqs = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
-    let mem_type = find_memory_type(
-        instance,
-        logical_device.physical_device,
-        reqs.memoryTypeBits,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )
-    .context("TextureStagingPool: no HOST_VISIBLE|HOST_COHERENT memory type")?;
-
-    let alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: reqs.size,
-        memoryTypeIndex: mem_type
-    });
-
-    let memory = unsafe { logical_device.device.allocate_memory(&alloc) }
-        .context("TextureStagingPool: allocate_memory failed")?;
-
-    unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("TextureStagingPool: bind_buffer_memory failed")?;
-
-    let mapped = unsafe {
-        logical_device
-            .map_memory2(memory, 0, size)
-            .context("TextureStagingPool: map_memory2 failed")?
-    } as usize;
+    let mapped = (|| -> Result<(sys::DeviceMemory, usize)> {
+        let reqs = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
+        let mem_type = find_memory_type(
+            instance,
+            logical_device.physical_device,
+            reqs.memoryTypeBits,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )
+        .context("TextureStagingPool: no HOST_VISIBLE|HOST_COHERENT memory type")?;
+        let alloc = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: reqs.size,
+            memoryTypeIndex: mem_type
+        });
+        let memory = unsafe { logical_device.device.allocate_memory(&alloc) }
+            .context("TextureStagingPool: allocate_memory failed")?;
+        let bound = (|| -> Result<usize> {
+            unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
+                .context("TextureStagingPool: bind_buffer_memory failed")?;
+            let mapped = unsafe {
+                logical_device
+                    .map_memory2(memory, 0, size)
+                    .context("TextureStagingPool: map_memory2 failed")?
+            } as usize;
+            Ok(mapped)
+        })();
+        match bound {
+            Ok(mapped) => Ok((memory, mapped)),
+            Err(error) => {
+                unsafe { logical_device.device.free_memory(memory) };
+                Err(error)
+            }
+        }
+    })();
+    let (memory, mapped) = match mapped {
+        Ok(mapped) => mapped,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_buffer(buffer) };
+            return Err(error);
+        }
+    };
 
     Ok(TextureStagingEntry {
         buffer,

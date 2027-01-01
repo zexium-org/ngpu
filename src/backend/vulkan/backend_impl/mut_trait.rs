@@ -155,6 +155,7 @@ impl GpuBackendMut for VulkanBackend {
         element_stride: Option<u32>,
         flags: crate::types::BufferFlags,
     ) -> Result<BufferHandle> {
+        self.drain_slots_before_create(device_handle);
         buffer::create(
             &self.state.devices.logical,
             &self.state.resources.buffers,
@@ -349,6 +350,7 @@ impl GpuBackendMut for VulkanBackend {
         device: DeviceHandle,
         desc: &crate::backend::GpuAccelCreate,
     ) -> Result<AccelerationStructureHandle> {
+        self.drain_slots_before_create(device);
         accel::create(&self.state, device, desc)
     }
 

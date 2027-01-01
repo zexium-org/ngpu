@@ -28,26 +28,45 @@ pub(in crate::backend::vulkan) fn alloc_readback_buffer(
     );
     let buffer = unsafe { logical_device.device.create_buffer(&buffer_info) }
         .context("Failed to create readback buffer")?;
-    let mem_requirements = unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
-    let desired_flags = sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT;
-    let memory_type = find_memory_type(
-        instance,
-        logical_device.physical_device,
-        mem_requirements.memoryTypeBits,
-        desired_flags,
-    )
-    .context("Failed to find readback memory type")?;
-    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: mem_requirements.size,
-        memoryTypeIndex: memory_type
-    });
-    let memory = unsafe { logical_device.device.allocate_memory(&alloc_info) }
-        .context("Failed to allocate readback buffer memory")?;
-    unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("Failed to bind readback buffer memory")?;
-    let ptr = unsafe { logical_device.map_memory2(memory, 0, size) }
-        .context("Failed to map withdraw staging buffer")?;
-    let host_mapped = Some(ptr as usize);
+    let mapped = (|| -> Result<(sys::DeviceMemory, usize)> {
+        let mem_requirements =
+            unsafe { logical_device.device.get_buffer_memory_requirements(buffer) };
+        let desired_flags = sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT;
+        let memory_type = find_memory_type(
+            instance,
+            logical_device.physical_device,
+            mem_requirements.memoryTypeBits,
+            desired_flags,
+        )
+        .context("Failed to find readback memory type")?;
+        let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: mem_requirements.size,
+            memoryTypeIndex: memory_type
+        });
+        let memory = unsafe { logical_device.device.allocate_memory(&alloc_info) }
+            .context("Failed to allocate readback buffer memory")?;
+        let bound = (|| -> Result<usize> {
+            unsafe { logical_device.device.bind_buffer_memory(buffer, memory, 0) }
+                .context("Failed to bind readback buffer memory")?;
+            let ptr = unsafe { logical_device.map_memory2(memory, 0, size) }
+                .context("Failed to map withdraw staging buffer")?;
+            Ok(ptr as usize)
+        })();
+        match bound {
+            Ok(ptr) => Ok((memory, ptr)),
+            Err(error) => {
+                unsafe { logical_device.device.free_memory(memory) };
+                Err(error)
+            }
+        }
+    })();
+    let (memory, host_mapped) = match mapped {
+        Ok((memory, ptr)) => (memory, Some(ptr)),
+        Err(error) => {
+            unsafe { logical_device.device.destroy_buffer(buffer) };
+            return Err(error);
+        }
+    };
 
     let handle = buffers.write_unpoisoned().alloc_handle();
     buffers.write_unpoisoned().entries.insert(

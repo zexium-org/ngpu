@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 pub const MAX_BINDLESS_RESOURCES: u32 = 16384;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SlotKey {
     StorageBuffer(u32),
     UniformBuffer(u32),
@@ -72,40 +72,72 @@ impl DescriptorRegistry {
         }
     }
 
-    pub(crate) fn queue_slot_reclamation(&mut self, slot: SlotKey) {
-        let requirements: Vec<_> = self
-            .slot_last_seen
-            .remove(&slot)
-            .map_or_default(|m| m.iter().collect());
-        self.pending_slot_reclamations
-            .push(PendingSlotReclamation { slot, requirements });
+    /// `fallback` (all-context last submissions at destroy) merges into the
+    /// recorded requirements, covering uses that escaped recording. Empty
+    /// only where retirement is already gated elsewhere or the resource was
+    /// never published to a submission.
+    pub(crate) fn queue_slot_reclamation(
+        &mut self,
+        slot: SlotKey,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
+        let mut merged: HashMap<super::super::ContextHandle, u64> =
+            fallback.iter().copied().collect();
+        if let Some(map) = self.slot_last_seen.remove(&slot) {
+            for (ctx, seq) in map.iter() {
+                merged
+                    .entry(ctx)
+                    .and_modify(|v| *v = (*v).max(seq))
+                    .or_insert(seq);
+            }
+        }
+        self.pending_slot_reclamations.push(PendingSlotReclamation {
+            slot,
+            requirements: merged.into_iter().collect(),
+        });
     }
 
-    pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
+    pub(crate) fn reclaim_buffer_slots(
+        &mut self,
+        handle: BufferHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, fallback);
         }
     }
 
-    pub(crate) fn reclaim_texture_slots(&mut self, handle: TextureHandle) {
+    pub(crate) fn reclaim_texture_slots(
+        &mut self,
+        handle: TextureHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_texture_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, fallback);
         }
     }
 
-    pub(crate) fn reclaim_sampler_slots(&mut self, handle: SamplerHandle) {
+    pub(crate) fn reclaim_sampler_slots(
+        &mut self,
+        handle: SamplerHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_sampler_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, fallback);
         }
     }
 
-    pub(crate) fn reclaim_accel_slots(&mut self, handle: AccelerationStructureHandle) {
+    pub(crate) fn reclaim_accel_slots(
+        &mut self,
+        handle: AccelerationStructureHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
         let slots = self.resource_registry.extract_accel_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, fallback);
         }
     }
 
@@ -275,6 +307,14 @@ pub struct ResourceRegistry {
     shards: [Mutex<HandleShard>; REGISTRY_SHARD_COUNT],
 }
 
+/// Exhaustion is an error, never a panic or an out-of-heap descriptor write.
+/// The message carries the OOM classification substring.
+fn try_alloc_slot(allocator: &SlotAllocator, category: &str) -> anyhow::Result<u32> {
+    allocator.try_alloc().ok_or_else(|| {
+        anyhow::anyhow!("Vulkan {category} bindless slots exhausted ({MAX_BINDLESS_RESOURCES} max)")
+    })
+}
+
 impl ResourceRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -290,16 +330,17 @@ impl ResourceRegistry {
             .lock_unpoisoned()
     }
 
-    pub fn register_buffer(&self, handle: BufferHandle, is_storage: bool) -> u32 {
-        let index = if is_storage {
-            self.storage_buffer.alloc()
+    pub fn register_buffer(&self, handle: BufferHandle, is_storage: bool) -> anyhow::Result<u32> {
+        let (allocator, category) = if is_storage {
+            (&self.storage_buffer, "storage buffer")
         } else {
-            self.uniform_buffer.alloc()
+            (&self.uniform_buffer, "uniform buffer")
         };
+        let index = try_alloc_slot(allocator, category)?;
         self.shard(handle)
             .buffers
             .insert(handle, (index, is_storage));
-        index
+        Ok(index)
     }
 
     /// Reserves `[0, min)` for frame-table protocol slots.
@@ -308,8 +349,8 @@ impl ResourceRegistry {
     }
 
     /// A texture holds at most one sampled slot.
-    pub fn register_sampled_texture(&self, handle: TextureHandle) -> u32 {
-        let index = self.sampled_texture.alloc();
+    pub fn register_sampled_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
+        let index = try_alloc_slot(&self.sampled_texture, "sampled texture")?;
         let previous = self
             .shard(handle)
             .textures
@@ -321,31 +362,31 @@ impl ResourceRegistry {
             previous.is_none(),
             "texture {handle} registered a second sampled slot"
         );
-        index
+        Ok(index)
     }
 
     /// Next mip level, in `storage[mip]` order.
-    pub fn register_storage_texture(&self, handle: TextureHandle) -> u32 {
-        let index = self.storage_image.alloc();
+    pub fn register_storage_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
+        let index = try_alloc_slot(&self.storage_image, "storage image")?;
         self.shard(handle)
             .textures
             .entry(handle)
             .or_default()
             .storage
             .push(index);
-        index
+        Ok(index)
     }
 
-    pub fn register_sampler(&self, handle: SamplerHandle) -> u32 {
-        let index = self.sampler.alloc();
+    pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
+        let index = try_alloc_slot(&self.sampler, "sampler")?;
         self.shard(handle).samplers.insert(handle, index);
-        index
+        Ok(index)
     }
 
-    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> u32 {
-        let index = self.accel.alloc();
+    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
+        let index = try_alloc_slot(&self.accel, "acceleration structure")?;
         self.shard(handle).accels.insert(handle, index);
-        index
+        Ok(index)
     }
 
     pub fn accel_slot_keys(&self, handle: AccelerationStructureHandle) -> Vec<SlotKey> {

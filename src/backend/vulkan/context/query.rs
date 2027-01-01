@@ -77,6 +77,24 @@ pub(in crate::backend::vulkan) fn reclamation_requirements_all_contexts(
         .collect()
 }
 
+/// All contexts on the device including the owner: slot-reuse fallback
+/// snapshot at destroy, covering uses that escaped recording.
+pub(in crate::backend::vulkan) fn slot_fallback_requirements(
+    state: &VulkanState,
+    device: DeviceHandle,
+) -> Vec<(ContextHandle, u64)> {
+    state
+        .contexts
+        .map
+        .read_unpoisoned()
+        .iter()
+        .filter_map(|(&h, sc_arc)| {
+            let sc = sc_arc.lock_unpoisoned();
+            (sc.device == device && sc.last_submitted_seq > 0).then_some((h, sc.last_submitted_seq))
+        })
+        .collect()
+}
+
 pub(in crate::backend::vulkan) fn reclamation_requirements(
     state: &VulkanState,
     device: DeviceHandle,

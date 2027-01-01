@@ -115,12 +115,19 @@ pub(super) fn enqueue_compute_submission(
     let signal_value = allocate_timeline_value(&ld.timeline_next);
     register_submit_timeline(ld, signal_value, false, ctx);
 
-    let used_slots = collect_slot_keys_from_gpu_commands(
+    let mut used_slots = collect_slot_keys_from_gpu_commands(
         commands,
         view.compute_pipelines,
         view.rt_pipelines,
         view.buffers,
     );
+    // Frame-table routing slots are pushed on every bind.
+    used_slots.push(super::super::types::SlotKey::StorageBuffer(
+        scope.frame_table.selector_slot,
+    ));
+    used_slots.push(super::super::types::SlotKey::StorageBuffer(
+        scope.frame_table.table_slot,
+    ));
     ld.descriptors
         .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots);
@@ -185,6 +192,26 @@ pub(super) fn enqueue_compute_submission(
     Ok(signal_value)
 }
 
+fn record_graph_cmd_buffer(
+    scope: &VulkanSubmitScope<'_>,
+    route_device: bool,
+    signal_value: TimelineValue,
+    cmd: sys::CommandBuffer,
+) {
+    let mut sc = scope.sc.lock_unpoisoned();
+    if route_device {
+        sc.graphics_timeline_cmd_buffers
+            .entry(signal_value)
+            .or_default()
+            .push(cmd);
+    } else {
+        sc.timeline_cmd_buffers
+            .entry(signal_value)
+            .or_default()
+            .push(cmd);
+    }
+}
+
 pub(super) fn enqueue_graph_submission(
     scope: &VulkanSubmitScope<'_>,
     ctx: super::super::ContextHandle,
@@ -208,13 +235,19 @@ pub(super) fn enqueue_graph_submission(
         belt_session,
         ..
     } = uploads;
-    let used_slots = collect_slot_keys_from_graph_commands(
+    let mut used_slots = collect_slot_keys_from_graph_commands(
         commands,
         view.compute_pipelines,
         view.rt_pipelines,
         view.pipelines,
         view.buffers,
     );
+    used_slots.push(super::super::types::SlotKey::StorageBuffer(
+        scope.frame_table.selector_slot,
+    ));
+    used_slots.push(super::super::types::SlotKey::StorageBuffer(
+        scope.frame_table.table_slot,
+    ));
 
     let submit_device = view
         .devices
@@ -259,20 +292,7 @@ pub(super) fn enqueue_graph_submission(
     row_guard.commit(signal_value);
     record_last_submitted(scope, route_device, signal_value);
     super::super::accel::queue_uploads(scope, signal_value, accel_uploads);
-    {
-        let mut sc = scope.sc.lock_unpoisoned();
-        if route_device {
-            sc.graphics_timeline_cmd_buffers
-                .entry(signal_value)
-                .or_default()
-                .push(cmd);
-        } else {
-            sc.timeline_cmd_buffers
-                .entry(signal_value)
-                .or_default()
-                .push(cmd);
-        }
-    }
+    record_graph_cmd_buffer(scope, route_device, signal_value, cmd);
 
     let texture_entries: Vec<staging::TextureStagingEntry> = texture_upload_scratch
         .into_iter()

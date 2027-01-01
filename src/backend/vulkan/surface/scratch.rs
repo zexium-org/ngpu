@@ -99,24 +99,47 @@ pub(super) fn create_scratch_image(
     let image = unsafe { ld.device.create_image(&image_info) }
         .context("Failed to create scratch texture image")?;
 
+    // Partial failure destroys the image (and frees bound memory): the
+    // scratch image is unpublished and never submitted against.
     let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
-    let mem_type = find_memory_type(
+    let mem_type = match find_memory_type(
         instance,
         ld.physical_device,
         mem_reqs.memoryTypeBits,
         sys::MemoryProperty::DEVICE_LOCAL,
     )
-    .context("Failed to find memory type for scratch texture")?;
+    .context("Failed to find memory type for scratch texture")
+    {
+        Ok(mem_type) => mem_type,
+        Err(error) => {
+            unsafe { ld.device.destroy_image(image) };
+            return Err(error);
+        }
+    };
 
     let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
         allocationSize: mem_reqs.size,
         memoryTypeIndex: mem_type
     });
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
-        .context("Failed to allocate scratch texture memory")?;
+    let memory = match unsafe { ld.device.allocate_memory(&alloc_info) }
+        .context("Failed to allocate scratch texture memory")
+    {
+        Ok(memory) => memory,
+        Err(error) => {
+            unsafe { ld.device.destroy_image(image) };
+            return Err(error);
+        }
+    };
 
-    unsafe { ld.device.bind_image_memory(image, memory, 0) }
-        .context("Failed to bind scratch texture memory")?;
+    if let Err(error) = unsafe { ld.device.bind_image_memory(image, memory, 0) }
+        .context("Failed to bind scratch texture memory")
+    {
+        unsafe {
+            ld.device.destroy_image(image);
+            ld.device.free_memory(memory);
+        }
+        return Err(error);
+    }
 
     Ok((image, memory))
 }
@@ -126,55 +149,74 @@ pub(super) fn transition_scratch_image_to_general(
     image: sys::Image,
 ) -> Result<()> {
     let cb = ld.acquire_device_cmd_buffer()?;
-    unsafe {
-        let begin = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
-            flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
-        });
-        ld.device
-            .begin_command_buffer(cb, &begin)
-            .context("begin scratch init CB")?;
+    let mut submit_attempted = false;
+    let submitted = (|| -> Result<()> {
+        unsafe {
+            let begin = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
+                flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
+            });
+            ld.device
+                .begin_command_buffer(cb, &begin)
+                .context("begin scratch init CB")?;
 
-        let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-            srcStageMask: sys::PipelineStageFlags2::TOP_OF_PIPE.bits(),
-            srcAccessMask: sys::AccessFlags2::NONE.bits(),
-            dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
-            dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE)
-                .bits(),
-            oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
-            newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
-            image: image.raw(),
-            subresourceRange: sys::VkImageSubresourceRange {
-                aspectMask: sys::ImageAspect::COLOR.bits(),
-                baseMipLevel: 0,
-                levelCount: 1,
-                baseArrayLayer: 0,
-                layerCount: 1
+            let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                srcStageMask: sys::PipelineStageFlags2::TOP_OF_PIPE.bits(),
+                srcAccessMask: sys::AccessFlags2::NONE.bits(),
+                dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
+                dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE)
+                    .bits(),
+                oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
+                newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
+                image: image.raw(),
+                subresourceRange: sys::VkImageSubresourceRange {
+                    aspectMask: sys::ImageAspect::COLOR.bits(),
+                    baseMipLevel: 0,
+                    levelCount: 1,
+                    baseArrayLayer: 0,
+                    layerCount: 1
+                }
+            });
+            let dep = sys::vk_struct!(sys::VkDependencyInfo {
+                imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+                pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+            });
+            ld.device.cmd_pipeline_barrier2(cb, &dep);
+
+            ld.device
+                .end_command_buffer(cb)
+                .context("end scratch init CB")?;
+
+            let cb_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
+                commandBuffer: cb.raw()
+            });
+            let submit = sys::vk_struct!(sys::VkSubmitInfo2 {
+                commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cb_info)),
+                pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cb_info))
+            });
+            submit_attempted = true;
+            ld.synchronized_queue_submit2(std::slice::from_ref(&submit), sys::Fence::NULL)
+                .context("Failed to submit scratch texture init")?;
+            ld.synchronized_queue_wait_idle()
+                .context("queue_wait_idle after scratch init")?;
+        }
+        Ok(())
+    })();
+    match submitted {
+        Ok(()) => {
+            ld.recycle_device_cmd_buffer(cb);
+            Ok(())
+        }
+        Err(error) => {
+            // Begin/end failure never submitted; a submit/wait failure may
+            // have left the CB pending, so drain the device before freeing
+            // it (and before the caller destroys the scratch image).
+            if submit_attempted {
+                let _ = ld.synchronized_device_wait_idle();
             }
-        });
-        let dep = sys::vk_struct!(sys::VkDependencyInfo {
-            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
-            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
-        });
-        ld.device.cmd_pipeline_barrier2(cb, &dep);
-
-        ld.device
-            .end_command_buffer(cb)
-            .context("end scratch init CB")?;
-
-        let cb_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
-            commandBuffer: cb.raw()
-        });
-        let submit = sys::vk_struct!(sys::VkSubmitInfo2 {
-            commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cb_info)),
-            pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cb_info))
-        });
-        ld.synchronized_queue_submit2(std::slice::from_ref(&submit), sys::Fence::NULL)
-            .context("Failed to submit scratch texture init")?;
-        ld.synchronized_queue_wait_idle()
-            .context("queue_wait_idle after scratch init")?;
-        ld.recycle_device_cmd_buffer(cb);
+            ld.free_device_cmd_buffers_now(&[cb]);
+            Err(error)
+        }
     }
-    Ok(())
 }
 
 pub(super) fn ensure_scratch_texture_slot(
@@ -185,6 +227,11 @@ pub(super) fn ensure_scratch_texture_slot(
 ) -> Result<super::super::TextureHandle> {
     let (width, height, format) = {
         let s = state.resources.surfaces.require(&surface_handle)?;
+        // Reject an out-of-range slot before creating anything, so the new
+        // image/entry cannot orphan when there is nowhere to store them.
+        if s.scratch_texture_slots.get(frame_slot).is_none() {
+            anyhow::bail!("scratch frame slot {frame_slot} out of range");
+        }
         (s.width, s.height, s.format)
     };
 
@@ -195,18 +242,23 @@ pub(super) fn ensure_scratch_texture_slot(
 
     release_scratch_slot(state, surface_handle, device_handle, frame_slot)?;
 
-    let (image, memory) = {
-        let ld = state
-            .devices
-            .logical
-            .get(&device_handle)
-            .context("Runtime invalid")?;
-        let (image, memory) = create_scratch_image(&state.instance, ld, format, width, height)?;
-        transition_scratch_image_to_general(ld, image)?;
-        (image, memory)
+    let ld = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Runtime invalid")?;
+    let destroy_scratch = |image: sys::Image, memory: sys::DeviceMemory| unsafe {
+        ld.device.destroy_image(image);
+        ld.device.free_memory(memory);
     };
 
-    let texture_handle = register_surface_texture(
+    let (image, memory) = create_scratch_image(&state.instance, ld, format, width, height)?;
+    if let Err(error) = transition_scratch_image_to_general(ld, image) {
+        destroy_scratch(image, memory);
+        return Err(error);
+    }
+
+    let texture_handle = match register_surface_texture(
         &state.devices.logical,
         &state.resources.textures,
         device_handle,
@@ -216,7 +268,13 @@ pub(super) fn ensure_scratch_texture_slot(
             .unwrap_or(crate::types::TextureFormat::Bgra8UnormSrgb),
         width,
         height,
-    )?;
+    ) {
+        Ok(handle) => handle,
+        Err(error) => {
+            destroy_scratch(image, memory);
+            return Err(error);
+        }
+    };
 
     let slot = types::ScratchTextureSlot {
         image,
@@ -224,9 +282,30 @@ pub(super) fn ensure_scratch_texture_slot(
         texture_handle,
     };
 
-    let surface_state = state.resources.surfaces.require_mut(&surface_handle)?;
-    if let Some(s) = surface_state.scratch_texture_slots.get_mut(frame_slot) {
-        *s = Some(slot);
+    // Storing the slot is the last fallible step; on failure the registered
+    // entry and the image/memory must not orphan.
+    let surface_state = match state.resources.surfaces.require_mut(&surface_handle) {
+        Ok(surface_state) => surface_state,
+        Err(error) => {
+            unregister_surface_texture(
+                &state.devices.logical,
+                &state.resources.textures,
+                texture_handle,
+            );
+            destroy_scratch(image, memory);
+            return Err(error);
+        }
+    };
+    if let Some(stored) = surface_state.scratch_texture_slots.get_mut(frame_slot) {
+        *stored = Some(slot);
+    } else {
+        unregister_surface_texture(
+            &state.devices.logical,
+            &state.resources.textures,
+            texture_handle,
+        );
+        destroy_scratch(image, memory);
+        anyhow::bail!("scratch frame slot {frame_slot} out of range");
     }
 
     tracing::debug!(

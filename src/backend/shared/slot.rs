@@ -89,19 +89,6 @@ impl SlotAllocator {
         }
     }
 
-    /// # Panics
-    /// On exhaustion: returning an out-of-heap slot would corrupt descriptor
-    /// writes, so fail fast. Callers that can report an error use
-    /// [`Self::try_alloc`] instead.
-    #[inline]
-    #[expect(
-        clippy::expect_used,
-        reason = "exhaustion must fail fast, never yield an out-of-heap slot"
-    )]
-    pub fn alloc(&self) -> u32 {
-        self.try_alloc().expect("bindless slots exhausted")
-    }
-
     /// Slots at or beyond `capacity` were never recyclable and are dropped.
     #[inline]
     pub fn free(&self, slot: u32) {

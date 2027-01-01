@@ -9,6 +9,66 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+/// Destroys a not-yet-published device and the objects created on it, in
+/// reverse creation order, unless disarmed once setup fully succeeds.
+/// The bindless descriptor set needs no entry: destroying its pool frees it
+/// (the pool is created without `FREE_DESCRIPTOR_SET`).
+struct DeviceSetupGuard {
+    device: sys::Device,
+    command_pool: Option<sys::CommandPool>,
+    descriptor_set_layout: Option<sys::DescriptorSetLayout>,
+    descriptor_pool: Option<sys::DescriptorPool>,
+    pipeline_layout: Option<sys::PipelineLayout>,
+    pipeline_cache: Option<sys::PipelineCache>,
+    armed: bool,
+}
+
+impl DeviceSetupGuard {
+    const fn new(device: sys::Device) -> Self {
+        Self {
+            device,
+            command_pool: None,
+            descriptor_set_layout: None,
+            descriptor_pool: None,
+            pipeline_layout: None,
+            pipeline_cache: None,
+            armed: true,
+        }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DeviceSetupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // Nothing here was published or submitted to, so immediate
+        // destruction needs no idle wait.
+        unsafe {
+            if let Some(cache) = self.pipeline_cache {
+                self.device.destroy_pipeline_cache(cache);
+            }
+            if let Some(layout) = self.pipeline_layout {
+                self.device.destroy_pipeline_layout(layout);
+            }
+            if let Some(pool) = self.descriptor_pool {
+                self.device.destroy_descriptor_pool(pool);
+            }
+            if let Some(layout) = self.descriptor_set_layout {
+                self.device.destroy_descriptor_set_layout(layout);
+            }
+            if let Some(pool) = self.command_pool {
+                self.device.destroy_command_pool(pool);
+            }
+            self.device.destroy_device();
+        }
+    }
+}
+
 #[expect(clippy::struct_excessive_bools)]
 pub(super) struct FinishParams<'a> {
     pub(super) adapter_id: u32,
@@ -54,6 +114,10 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         vk_timestamp_period_ns,
         ..
     } = params;
+    // Armed until the device and its owner context are fully set up; any
+    // `?` below (sparse probe, pools, layouts, cache, extension loaders,
+    // submission worker, owner context) tears down what was created.
+    let mut guard = DeviceSetupGuard::new(device.clone());
     let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
     let mut compute_queues = Vec::with_capacity(compute_pool_size as usize);
@@ -96,6 +160,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
 
     let command_pool = unsafe { device.create_command_pool(&pool_info) }
         .context("Failed to create command pool")?;
+    guard.command_pool = Some(command_pool);
 
     let (
         bindless_descriptor_pool,
@@ -167,6 +232,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
 
         let descriptor_set_layout = unsafe { device.create_descriptor_set_layout(&layout_info) }
             .context("Failed to create bindless descriptor set layout")?;
+        guard.descriptor_set_layout = Some(descriptor_set_layout);
 
         let mut pool_sizes = vec![
             sys::vk_plain!(sys::VkDescriptorPoolSize {
@@ -206,6 +272,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
 
         let descriptor_pool = unsafe { device.create_descriptor_pool(&pool_info) }
             .context("Failed to create bindless descriptor pool")?;
+        guard.descriptor_pool = Some(descriptor_pool);
 
         let set_layouts = [descriptor_set_layout];
         let alloc_info = sys::vk_struct!(sys::VkDescriptorSetAllocateInfo {
@@ -236,6 +303,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
 
         let pipeline_layout = unsafe { device.create_pipeline_layout(&pipeline_layout_info) }
             .context("Failed to create bindless pipeline layout")?;
+        guard.pipeline_layout = Some(pipeline_layout);
 
         tracing::info!(
             "Pipeline layout includes {} bytes of push constants for resource slot indices",
@@ -265,6 +333,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
     });
     let pipeline_cache = unsafe { device.create_pipeline_cache(&pipeline_cache_ci) }
         .context("Failed to create VkPipelineCache")?;
+    guard.pipeline_cache = Some(pipeline_cache);
 
     let handle = state.devices.next_handle;
     state.devices.next_handle += 1;
@@ -378,8 +447,42 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
     );
     if let Some(ld) = state.devices.logical.get(&handle).cloned() {
         super::super::frame_table::reserve_device_bindless_slots(&ld);
-        create_device_owner_context(state, handle, &ld)?;
+        if let Err(e) = create_device_owner_context(state, handle, &ld) {
+            // Unpublish before teardown so no registered orphan device (or
+            // owner context) outlives the guard destroying its objects.
+            if let Some(owner) = state.devices.owners.remove(&handle)
+                && let Some(sc_arc) = state.contexts.map.write_unpoisoned().remove(&owner)
+            {
+                match Arc::try_unwrap(sc_arc) {
+                    Ok(sc_mutex) => {
+                        let mut sc = sc_mutex
+                            .into_inner()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        crate::backend::signal_fence::join_fence_poller(
+                            &sc.fence_shutdown,
+                            sc.fence_thread.take(),
+                        );
+                        unsafe {
+                            ld.device.destroy_command_pool(sc.command_pool);
+                            ld.device.destroy_semaphore(sc.timeline_semaphore);
+                        }
+                    }
+                    Err(_) => {
+                        tracing::error!(
+                            "device-owner context {owner} still has extra Arc owners \
+                             after failed device setup; leaking its objects"
+                        );
+                    }
+                }
+            }
+            state.devices.logical.remove(&handle);
+            // Drops the submission worker before the guard destroys the
+            // device objects and the device itself on return.
+            drop(ld);
+            return Err(e);
+        }
     }
+    guard.disarm();
     Ok(handle)
 }
 
@@ -401,8 +504,15 @@ fn create_device_owner_context(
         queueFamilyIndex: ld.queue_family,
         flags: sys::CommandPoolCreate::RESET_COMMAND_BUFFER.bits()
     });
-    let command_pool = unsafe { ld.device.create_command_pool(&pool_info) }
-        .context("Failed to create device-owner command pool")?;
+    let command_pool = match unsafe { ld.device.create_command_pool(&pool_info) } {
+        Ok(pool) => pool,
+        Err(e) => {
+            unsafe {
+                ld.device.destroy_semaphore(timeline_semaphore);
+            }
+            return Err(e).context("Failed to create device-owner command pool");
+        }
+    };
 
     let owner_id = state.contexts.next_id;
     state.contexts.next_id = state.contexts.next_id.saturating_add(1);

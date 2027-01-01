@@ -58,6 +58,7 @@ pub fn init_context(
     device_handle: super::super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
+    ld.drain_slot_reclamations(&state.contexts.map, device_handle);
     let (selector, selector_slot) =
         create_scattered_u32_buffer_registered(state, instance, device_handle, ld, 1)?;
     let (device_table, table_slot) = create_scattered_u32_buffer_registered(
@@ -218,8 +219,8 @@ pub fn destroy_context_resources(
     }
     drop(buffers_write);
     let mut registry = ld.descriptors.lock_unpoisoned();
-    registry.reclaim_buffer_slots(ft.selector);
-    registry.reclaim_buffer_slots(ft.device_table);
+    registry.reclaim_buffer_slots(ft.selector, &[]);
+    registry.reclaim_buffer_slots(ft.device_table, &[]);
 }
 
 fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: &[BufferHandle]) {
@@ -235,7 +236,7 @@ fn release_registered_buffers(state: &VulkanState, ld: &LogicalDevice, handles: 
     drop(buffers);
     let mut registry = ld.descriptors.lock_unpoisoned();
     for &handle in handles {
-        registry.reclaim_buffer_slots(handle);
+        registry.reclaim_buffer_slots(handle, &[]);
     }
 }
 
@@ -257,33 +258,46 @@ fn create_upload_table_buffer(
         .context("frame table staging create_buffer")?;
 
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory_type = find_memory_type(
-        instance,
-        ld.physical_device,
-        mem_requirements.memoryTypeBits,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )
-    .context("frame table staging find_memory_type")?;
-
-    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: mem_requirements.size,
-        memoryTypeIndex: memory_type
-    });
-
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
-        .context("frame table staging allocate_memory")?;
-
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("frame table staging bind_buffer_memory")?;
-
-    let mapped =
-        unsafe { ld.map_memory2(memory, 0, size) }.context("frame table staging map_memory2")?;
-    let ptr = mapped.cast::<u8>();
-    if ptr.is_null() {
-        anyhow::bail!("frame table staging map returned null");
+    let bound = (|| -> Result<(sys::DeviceMemory, usize)> {
+        let memory_type = find_memory_type(
+            instance,
+            ld.physical_device,
+            mem_requirements.memoryTypeBits,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )
+        .context("frame table staging find_memory_type")?;
+        let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: mem_requirements.size,
+            memoryTypeIndex: memory_type
+        });
+        let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
+            .context("frame table staging allocate_memory")?;
+        let mapped = (|| -> Result<usize> {
+            unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
+                .context("frame table staging bind_buffer_memory")?;
+            let mapped = unsafe { ld.map_memory2(memory, 0, size) }
+                .context("frame table staging map_memory2")?;
+            let ptr = mapped.cast::<u8>();
+            if ptr.is_null() {
+                anyhow::bail!("frame table staging map returned null");
+            }
+            Ok(ptr as usize)
+        })();
+        match mapped {
+            Ok(ptr) => Ok((memory, ptr)),
+            Err(error) => {
+                unsafe { ld.device.free_memory(memory) };
+                Err(error)
+            }
+        }
+    })();
+    match bound {
+        Ok((memory, ptr)) => Ok((buffer, memory, ptr)),
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            Err(error)
+        }
     }
-
-    Ok((buffer, memory, ptr as usize))
 }
 
 fn create_scattered_u32_buffer_registered(
@@ -313,27 +327,45 @@ fn create_scattered_u32_buffer_registered(
         .context("frame table buffer create_buffer")?;
 
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory_type = find_memory_type(
-        instance,
-        ld.physical_device,
-        mem_requirements.memoryTypeBits,
-        sys::MemoryProperty::DEVICE_LOCAL,
-    )
-    .context("frame table buffer find_memory_type")?;
-
-    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: mem_requirements.size,
-        memoryTypeIndex: memory_type
-    });
-
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
-        .context("frame table buffer allocate_memory")?;
-
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("frame table buffer bind_buffer_memory")?;
+    let bound = (|| -> Result<sys::DeviceMemory> {
+        let memory_type = find_memory_type(
+            instance,
+            ld.physical_device,
+            mem_requirements.memoryTypeBits,
+            sys::MemoryProperty::DEVICE_LOCAL,
+        )
+        .context("frame table buffer find_memory_type")?;
+        let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: mem_requirements.size,
+            memoryTypeIndex: memory_type
+        });
+        let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
+            .context("frame table buffer allocate_memory")?;
+        if let Err(error) = unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) } {
+            unsafe { ld.device.free_memory(memory) };
+            return Err(anyhow::Error::from(error).context("frame table buffer bind_buffer_memory"));
+        }
+        Ok(memory)
+    })();
+    let memory = match bound {
+        Ok(memory) => memory,
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            return Err(error);
+        }
+    };
 
     let handle = state.resources.buffers.write_unpoisoned().alloc_handle();
-    let bindless_slot = ld.resource_registry.register_buffer(handle, true);
+    let bindless_slot = match ld.resource_registry.register_buffer(handle, true) {
+        Ok(slot) => slot,
+        Err(error) => {
+            unsafe {
+                ld.device.destroy_buffer(buffer);
+                ld.device.free_memory(memory);
+            }
+            return Err(error);
+        }
+    };
     state.resources.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {

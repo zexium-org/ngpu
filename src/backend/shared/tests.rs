@@ -10,7 +10,7 @@ fn slot_allocator_concurrent_alloc_free_yields_unique_live_slots() {
                 scope.spawn(|| {
                     let mut kept = Vec::new();
                     for round in 0..ROUNDS {
-                        let slot = allocator.alloc();
+                        let slot = allocator.try_alloc().expect("slot");
                         if round % 2 == 0 {
                             allocator.free(slot);
                         } else {

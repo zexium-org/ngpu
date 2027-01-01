@@ -37,29 +37,64 @@ pub(in crate::backend::vulkan) fn create(
             | sys::BufferUsage::SHADER_DEVICE_ADDRESS
             | sys::BufferUsage::STORAGE_BUFFER,
     )?;
-    let (scratch, scratch_memory) = create_gpu_buffer(
+    let (scratch, scratch_memory) = match create_gpu_buffer(
         &state.instance,
         &ld,
         scratch_size,
         sys::BufferUsage::STORAGE_BUFFER | sys::BufferUsage::SHADER_DEVICE_ADDRESS,
-    )?;
+    ) {
+        Ok(pair) => pair,
+        Err(error) => {
+            unsafe {
+                ld.device.destroy_buffer(buffer);
+                ld.device.free_memory(memory);
+            }
+            return Err(error);
+        }
+    };
 
     let create_info = sys::vk_struct!(sys::VkAccelerationStructureCreateInfoKHR {
         buffer: buffer.raw(),
         size: as_size,
         r#type: ty
     });
-    let as_handle = unsafe { accel_khr.create_acceleration_structure(&create_info) }
-        .context("vkCreateAccelerationStructureKHR")?;
+    let as_handle = match unsafe { accel_khr.create_acceleration_structure(&create_info) }
+        .context("vkCreateAccelerationStructureKHR")
+    {
+        Ok(handle) => handle,
+        Err(error) => {
+            unsafe {
+                ld.device.destroy_buffer(buffer);
+                ld.device.free_memory(memory);
+                ld.device.destroy_buffer(scratch);
+                ld.device.free_memory(scratch_memory);
+            }
+            return Err(error);
+        }
+    };
 
     let handle = state.resources.accels.write_unpoisoned().alloc_handle();
-    let bindless_index = (ty
-        == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
-        .then(|| {
-            let index = ld.resource_registry.register_accel(handle);
-            write_accel_descriptor(&ld, as_handle, index);
-            index
-        });
+    let bindless_index =
+        if ty == sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR {
+            match ld.resource_registry.register_accel(handle) {
+                Ok(index) => {
+                    write_accel_descriptor(&ld, as_handle, index);
+                    Some(index)
+                }
+                Err(error) => {
+                    unsafe {
+                        accel_khr.destroy_acceleration_structure(as_handle);
+                        ld.device.destroy_buffer(buffer);
+                        ld.device.free_memory(memory);
+                        ld.device.destroy_buffer(scratch);
+                        ld.device.free_memory(scratch_memory);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
 
     let device_address = {
         let info = sys::vk_struct!(sys::VkAccelerationStructureDeviceAddressInfoKHR {

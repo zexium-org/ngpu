@@ -297,7 +297,15 @@ fn register_planes(
             storage: Vec::new(),
         };
         let handle = textures.write_unpoisoned().alloc_handle();
-        let slots = super::super::texture::register_bindless(ld, handle, &views, (false, false));
+        let slots =
+            match super::super::texture::register_bindless(ld, handle, &views, (false, false)) {
+                Ok(slots) => slots,
+                Err(error) => {
+                    unsafe { views.destroy_all(&ld.device) };
+                    discard(ld, created);
+                    return Err(error);
+                }
+            };
         created.push((handle, views, slots));
     }
     let mut table = textures.write_unpoisoned();
@@ -343,7 +351,7 @@ fn discard(
     for (handle, views, _slots) in created {
         ld.descriptors
             .lock_unpoisoned()
-            .reclaim_texture_slots(handle);
+            .reclaim_texture_slots(handle, &[]);
         unsafe { views.destroy_all(&ld.device) };
     }
 }

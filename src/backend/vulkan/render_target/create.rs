@@ -47,25 +47,59 @@ fn create_attachment(
         qf.as_ref(),
     );
     let image = unsafe { ld.device.create_image(&image_info) }
-        .with_context(|| format!("Failed to create {label} image"))?;
-    let reqs = unsafe { ld.device.get_image_memory_requirements(image) };
-    let memory_type = find_memory_type(
-        instance,
-        ld.physical_device,
-        reqs.memoryTypeBits,
-        sys::MemoryProperty::DEVICE_LOCAL,
-    )
-    .with_context(|| format!("Failed to find memory type for {label}"))?;
-    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: reqs.size,
-        memoryTypeIndex: memory_type
-    });
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
-        .with_context(|| format!("Failed to allocate {label} memory"))?;
-    unsafe { ld.device.bind_image_memory(image, memory, 0) }
-        .with_context(|| format!("Failed to bind {label} memory"))?;
-    let view = create_view_2d(&ld.device, image, spec.format, spec.aspect, label)?;
+        .context(format!("Failed to create {label} image"))?;
+    let bound = (|| -> Result<sys::DeviceMemory> {
+        let reqs = unsafe { ld.device.get_image_memory_requirements(image) };
+        let memory_type = find_memory_type(
+            instance,
+            ld.physical_device,
+            reqs.memoryTypeBits,
+            sys::MemoryProperty::DEVICE_LOCAL,
+        )
+        .context(format!("Failed to find memory type for {label}"))?;
+        let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: reqs.size,
+            memoryTypeIndex: memory_type
+        });
+        let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
+            .context(format!("Failed to allocate {label} memory"))?;
+        if let Err(error) = unsafe { ld.device.bind_image_memory(image, memory, 0) } {
+            unsafe { ld.device.free_memory(memory) };
+            return Err(
+                anyhow::Error::from(error).context(format!("Failed to bind {label} memory"))
+            );
+        }
+        Ok(memory)
+    })();
+    let memory = match bound {
+        Ok(memory) => memory,
+        Err(error) => {
+            unsafe { ld.device.destroy_image(image) };
+            return Err(error);
+        }
+    };
+    let view = match create_view_2d(&ld.device, image, spec.format, spec.aspect, label) {
+        Ok(view) => view,
+        Err(error) => {
+            unsafe {
+                ld.device.destroy_image(image);
+                ld.device.free_memory(memory);
+            }
+            return Err(error);
+        }
+    };
     Ok((image, memory, view))
+}
+
+fn destroy_color_textures(state: &VulkanState, colors: Vec<TextureHandle>) {
+    for handle in colors {
+        super::super::texture::destroy(
+            state,
+            &state.devices.logical,
+            &state.resources.textures,
+            handle,
+        );
+    }
 }
 
 /// On error nothing stays allocated.
@@ -92,14 +126,7 @@ fn create_color_textures(
         match created {
             Ok(handle) => colors.push(handle),
             Err(error) => {
-                for handle in colors {
-                    super::super::texture::destroy(
-                        state,
-                        &state.devices.logical,
-                        &state.resources.textures,
-                        handle,
-                    );
-                }
+                destroy_color_textures(state, colors);
                 return Err(error.context("Failed to create render target color attachment"));
             }
         }
@@ -180,9 +207,7 @@ pub(in crate::backend::vulkan) fn create_with_depth(
     let depth = match depth {
         Ok(depth) => depth,
         Err(error) => {
-            for handle in colors {
-                super::super::texture::destroy(state, devices, &state.resources.textures, handle);
-            }
+            destroy_color_textures(state, colors);
             return Err(error);
         }
     };
@@ -193,16 +218,24 @@ pub(in crate::backend::vulkan) fn create_with_depth(
             if let Some((image, memory, view)) = depth {
                 destroy_image(logical_device, image, memory, view);
             }
-            for handle in colors {
-                super::super::texture::destroy(state, devices, &state.resources.textures, handle);
-            }
+            destroy_color_textures(state, colors);
             return Err(error);
         }
     };
 
+    let command_buffer = match logical_device.acquire_device_cmd_buffer() {
+        Ok(command_buffer) => command_buffer,
+        Err(error) => {
+            destroy_msaa(logical_device, &msaa);
+            if let Some((image, memory, view)) = depth {
+                destroy_image(logical_device, image, memory, view);
+            }
+            destroy_color_textures(state, colors);
+            return Err(error);
+        }
+    };
     let (depth_image, depth_memory, depth_view) =
         depth.map_or((None, None, None), |(i, m, v)| (Some(i), Some(m), Some(v)));
-    let command_buffer = logical_device.acquire_device_cmd_buffer()?;
     let handle = render_targets.write_unpoisoned().alloc_handle();
     let color_count = colors.len();
 

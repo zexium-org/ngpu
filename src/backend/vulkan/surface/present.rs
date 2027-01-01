@@ -82,34 +82,43 @@ pub(super) fn alloc_and_record_present_cbs(
         .context("Failed to allocate barrier command buffers")?;
 
     let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {});
-    for (&cb, &image) in cbs.iter().zip(swapchain_images.iter()) {
-        unsafe { logical_device.device.begin_command_buffer(cb, &begin_info) }
-            .context("Failed to begin barrier command buffer")?;
+    // Begin/end failure frees the whole set: none of it was submitted, so
+    // immediate free is safe even for the buffers already recorded.
+    let recorded = (|| -> Result<()> {
+        for (&cb, &image) in cbs.iter().zip(swapchain_images.iter()) {
+            unsafe { logical_device.device.begin_command_buffer(cb, &begin_info) }
+                .context("Failed to begin barrier command buffer")?;
 
-        let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-            srcStageMask: src_stage.bits(),
-            srcAccessMask: src_access.bits(),
-            dstStageMask: dst_stage.bits(),
-            dstAccessMask: dst_access.bits(),
-            oldLayout: old_layout,
-            newLayout: new_layout,
-            image: image.raw(),
-            subresourceRange: sys::VkImageSubresourceRange {
-                aspectMask: sys::ImageAspect::COLOR.bits(),
-                baseMipLevel: 0,
-                levelCount: 1,
-                baseArrayLayer: 0,
-                layerCount: 1
-            }
-        });
-        let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-            imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
-            pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
-        });
-        unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info) };
+            let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
+                srcStageMask: src_stage.bits(),
+                srcAccessMask: src_access.bits(),
+                dstStageMask: dst_stage.bits(),
+                dstAccessMask: dst_access.bits(),
+                oldLayout: old_layout,
+                newLayout: new_layout,
+                image: image.raw(),
+                subresourceRange: sys::VkImageSubresourceRange {
+                    aspectMask: sys::ImageAspect::COLOR.bits(),
+                    baseMipLevel: 0,
+                    levelCount: 1,
+                    baseArrayLayer: 0,
+                    layerCount: 1
+                }
+            });
+            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
+                imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
+                pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
+            });
+            unsafe { logical_device.device.cmd_pipeline_barrier2(cb, &dep_info) };
 
-        unsafe { logical_device.device.end_command_buffer(cb) }
-            .context("Failed to end barrier command buffer")?;
+            unsafe { logical_device.device.end_command_buffer(cb) }
+                .context("Failed to end barrier command buffer")?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = recorded {
+        logical_device.free_device_cmd_buffers_now(&cbs);
+        return Err(error);
     }
 
     Ok(cbs)

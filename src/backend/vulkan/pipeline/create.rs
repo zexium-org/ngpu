@@ -190,7 +190,13 @@ pub(in crate::backend::vulkan) fn create_with_depth(
     let pipeline_info = sys::chain!(sys::vk_struct!(sys::VkGraphicsPipelineCreateInfo { stageCount: sys::slice_len(&shader_stages), pStages: sys::slice_ptr(&shader_stages), pVertexInputState: &raw const vertex_input, pInputAssemblyState: &raw const input_assembly, pViewportState: &raw const viewport_state, pRasterizationState: &raw const rasterization, pMultisampleState: &raw const multisampling, pDepthStencilState: &raw const depth_stencil_state, pColorBlendState: &raw const color_blending, pDynamicState: &raw const dynamic_state, layout: layout.raw() }); &mut rendering_info);
     let pipeline_info = pipeline_info.push(&mut robustness);
 
-    let pipeline = submit_pipeline(logical_device, &pipeline_info, "pipeline")?;
+    let pipeline = match submit_pipeline(logical_device, &pipeline_info, "pipeline") {
+        Ok(pipeline) => pipeline,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_pipeline_layout(layout) };
+            return Err(error);
+        }
+    };
 
     let handle = register_pipeline(
         pipelines,

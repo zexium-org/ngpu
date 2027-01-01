@@ -20,7 +20,7 @@ use super::present::{
     alloc_and_record_compute_present_cbs, alloc_and_record_prep_cbs,
     alloc_and_record_render_present_cbs,
 };
-use super::registry::register_surface_texture;
+use super::registry::{register_surface_texture, unregister_swapchain_texture};
 
 pub(super) struct PresentCommandBuffers {
     pub(super) prep: Vec<sys::CommandBuffer>,
@@ -33,6 +33,35 @@ pub(super) struct DepthAttachment {
     pub(super) image: sys::Image,
     pub(super) memory: sys::DeviceMemory,
     pub(super) view: sys::ImageView,
+}
+
+/// Immediate teardown of unpublished frame-sync objects (never submitted).
+pub(super) fn destroy_frame_sync(logical_device: &LogicalDevice, frame_sync: Vec<FrameSync>) {
+    for frame in frame_sync {
+        logical_device
+            .free_device_cmd_buffers_now(&[frame.command_buffer, frame.copy_command_buffer]);
+        unsafe {
+            logical_device
+                .device
+                .destroy_semaphore(frame.image_available_semaphore);
+            logical_device
+                .device
+                .destroy_semaphore(frame.work_done_semaphore);
+            logical_device
+                .device
+                .destroy_semaphore(frame.render_finished_semaphore);
+            logical_device.device.destroy_fence(frame.in_flight_fence);
+        }
+    }
+}
+
+/// Immediate teardown of an unpublished depth attachment.
+pub(super) fn destroy_depth_attachment(logical_device: &LogicalDevice, depth: DepthAttachment) {
+    unsafe {
+        logical_device.device.destroy_image_view(depth.view);
+        logical_device.device.destroy_image(depth.image);
+        logical_device.device.free_memory(depth.memory);
+    }
 }
 
 pub(super) struct RecreatedSwapchain {
@@ -210,49 +239,115 @@ pub(super) fn create_swapchain_image_views(
     images: &[sys::Image],
     format: sys::VkFormat,
 ) -> Result<Vec<sys::ImageView>> {
-    images
-        .iter()
-        .map(|&image| {
-            let view_info = sys::vk_struct!(sys::VkImageViewCreateInfo {
-                image: image.raw(),
-                viewType: sys::VkImageViewType::IMAGE_VIEW_TYPE_2D,
-                format: format,
-                subresourceRange: sys::VkImageSubresourceRange {
-                    aspectMask: sys::ImageAspect::COLOR.bits(),
-                    baseMipLevel: 0,
-                    levelCount: 1,
-                    baseArrayLayer: 0,
-                    layerCount: 1
+    let mut views = Vec::with_capacity(images.len());
+    for &image in images {
+        let view_info = sys::vk_struct!(sys::VkImageViewCreateInfo {
+            image: image.raw(),
+            viewType: sys::VkImageViewType::IMAGE_VIEW_TYPE_2D,
+            format: format,
+            subresourceRange: sys::VkImageSubresourceRange {
+                aspectMask: sys::ImageAspect::COLOR.bits(),
+                baseMipLevel: 0,
+                levelCount: 1,
+                baseArrayLayer: 0,
+                layerCount: 1
+            }
+        });
+        match unsafe { device.create_image_view(&view_info) } {
+            Ok(view) => views.push(view),
+            Err(error) => {
+                for view in views {
+                    unsafe { device.destroy_image_view(view) };
                 }
-            });
-            unsafe { device.create_image_view(&view_info) }
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .context("Failed to create swapchain image views")
+                return Err(error).context("Failed to create swapchain image views");
+            }
+        }
+    }
+    Ok(views)
 }
 
 pub(super) fn create_frame_sync_slot(logical_device: &LogicalDevice) -> Result<FrameSync> {
     let semaphore_info = sys::vk_struct!(sys::VkSemaphoreCreateInfo {});
-    let image_available_semaphore =
-        unsafe { logical_device.device.create_semaphore(&semaphore_info) }
-            .context("Failed to create image available semaphore")?;
+    let create_semaphore = |what: &'static str| {
+        unsafe { logical_device.device.create_semaphore(&semaphore_info) }.context(what)
+    };
+    // Partial failure destroys the semaphores/fence created so far: the slot
+    // is unpublished, so nothing can be submitted against them.
+    let image_available_semaphore = create_semaphore("Failed to create image available semaphore")?;
     let render_finished_semaphore =
-        unsafe { logical_device.device.create_semaphore(&semaphore_info) }
-            .context("Failed to create render finished semaphore")?;
-    let work_done_semaphore = unsafe { logical_device.device.create_semaphore(&semaphore_info) }
-        .context("Failed to create work-done semaphore")?;
+        match create_semaphore("Failed to create render finished semaphore") {
+            Ok(semaphore) => semaphore,
+            Err(error) => {
+                unsafe {
+                    logical_device
+                        .device
+                        .destroy_semaphore(image_available_semaphore);
+                }
+                return Err(error);
+            }
+        };
+    let work_done_semaphore = match create_semaphore("Failed to create work-done semaphore") {
+        Ok(semaphore) => semaphore,
+        Err(error) => {
+            unsafe {
+                logical_device
+                    .device
+                    .destroy_semaphore(image_available_semaphore);
+                logical_device
+                    .device
+                    .destroy_semaphore(render_finished_semaphore);
+            }
+            return Err(error);
+        }
+    };
+    let destroy_semaphores = || unsafe {
+        logical_device
+            .device
+            .destroy_semaphore(image_available_semaphore);
+        logical_device
+            .device
+            .destroy_semaphore(render_finished_semaphore);
+        logical_device.device.destroy_semaphore(work_done_semaphore);
+    };
 
     let fence_info = sys::vk_struct!(sys::VkFenceCreateInfo {});
-    let in_flight_fence = unsafe { logical_device.device.create_fence(&fence_info) }
-        .context("Failed to create in-flight fence")?;
+    let in_flight_fence = match unsafe { logical_device.device.create_fence(&fence_info) }
+        .context("Failed to create in-flight fence")
+    {
+        Ok(fence) => fence,
+        Err(error) => {
+            destroy_semaphores();
+            return Err(error);
+        }
+    };
 
-    let command_buffers = logical_device
+    let command_buffers = match logical_device
         .allocate_device_cmd_buffers(2)
-        .context("Failed to allocate command buffers")?;
+        .context("Failed to allocate command buffers")
+    {
+        Ok(command_buffers) => command_buffers,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_fence(in_flight_fence) };
+            destroy_semaphores();
+            return Err(error);
+        }
+    };
+    let pair = (|| -> Result<(sys::CommandBuffer, sys::CommandBuffer)> {
+        Ok((*command_buffers.at(0)?, *command_buffers.at(1)?))
+    })();
+    let (command_buffer, copy_command_buffer) = match pair {
+        Ok(pair) => pair,
+        Err(error) => {
+            logical_device.free_device_cmd_buffers_now(&command_buffers);
+            unsafe { logical_device.device.destroy_fence(in_flight_fence) };
+            destroy_semaphores();
+            return Err(error);
+        }
+    };
 
     Ok(FrameSync {
-        command_buffer: *command_buffers.at(0)?,
-        copy_command_buffer: *command_buffers.at(1)?,
+        command_buffer,
+        copy_command_buffer,
         image_available_semaphore,
         work_done_semaphore,
         render_finished_semaphore,
@@ -266,9 +361,17 @@ pub(super) fn create_frame_sync_slot(logical_device: &LogicalDevice) -> Result<F
 }
 
 pub(super) fn create_frame_sync(logical_device: &LogicalDevice) -> Result<Vec<FrameSync>> {
-    (0..MAX_FRAMES_IN_FLIGHT)
-        .map(|_| create_frame_sync_slot(logical_device))
-        .collect()
+    let mut frame_sync = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+    for _ in 0..MAX_FRAMES_IN_FLIGHT {
+        match create_frame_sync_slot(logical_device) {
+            Ok(slot) => frame_sync.push(slot),
+            Err(error) => {
+                destroy_frame_sync(logical_device, frame_sync);
+                return Err(error);
+            }
+        }
+    }
+    Ok(frame_sync)
 }
 
 pub(super) fn create_depth_attachment(
@@ -298,24 +401,47 @@ pub(super) fn create_depth_attachment(
     let image = unsafe { logical_device.device.create_image(&depth_info) }
         .context("Failed to create surface depth image")?;
 
+    // Partial failure destroys the image (and frees bound memory): the
+    // attachment is unpublished and never submitted against.
     let mem_reqs = unsafe { logical_device.device.get_image_memory_requirements(image) };
-    let memory_type = find_memory_type(
+    let memory_type = match find_memory_type(
         instance,
         logical_device.physical_device,
         mem_reqs.memoryTypeBits,
         sys::MemoryProperty::DEVICE_LOCAL,
     )
-    .context("Failed to find memory type for surface depth buffer")?;
+    .context("Failed to find memory type for surface depth buffer")
+    {
+        Ok(memory_type) => memory_type,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_image(image) };
+            return Err(error);
+        }
+    };
 
     let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
         allocationSize: mem_reqs.size,
         memoryTypeIndex: memory_type
     });
-    let memory = unsafe { logical_device.device.allocate_memory(&alloc_info) }
-        .context("Failed to allocate surface depth memory")?;
+    let memory = match unsafe { logical_device.device.allocate_memory(&alloc_info) }
+        .context("Failed to allocate surface depth memory")
+    {
+        Ok(memory) => memory,
+        Err(error) => {
+            unsafe { logical_device.device.destroy_image(image) };
+            return Err(error);
+        }
+    };
 
-    unsafe { logical_device.device.bind_image_memory(image, memory, 0) }
-        .context("Failed to bind surface depth memory")?;
+    if let Err(error) = unsafe { logical_device.device.bind_image_memory(image, memory, 0) }
+        .context("Failed to bind surface depth memory")
+    {
+        unsafe {
+            logical_device.device.destroy_image(image);
+            logical_device.device.free_memory(memory);
+        }
+        return Err(error);
+    }
 
     let view_info = sys::vk_struct!(sys::VkImageViewCreateInfo {
         image: image.raw(),
@@ -329,8 +455,18 @@ pub(super) fn create_depth_attachment(
             layerCount: 1
         }
     });
-    let view = unsafe { logical_device.device.create_image_view(&view_info) }
-        .context("Failed to create surface depth view")?;
+    let view = match unsafe { logical_device.device.create_image_view(&view_info) }
+        .context("Failed to create surface depth view")
+    {
+        Ok(view) => view,
+        Err(error) => {
+            unsafe {
+                logical_device.device.destroy_image(image);
+                logical_device.device.free_memory(memory);
+            }
+            return Err(error);
+        }
+    };
 
     Ok(DepthAttachment {
         image,
@@ -343,10 +479,29 @@ pub(super) fn alloc_present_command_buffers(
     logical_device: &LogicalDevice,
     swapchain_images: &[sys::Image],
 ) -> Result<PresentCommandBuffers> {
+    // A later set failing frees the earlier unsubmitted sets.
+    let prep = alloc_and_record_prep_cbs(logical_device, swapchain_images)?;
+    let compute_present =
+        match alloc_and_record_compute_present_cbs(logical_device, swapchain_images) {
+            Ok(command_buffers) => command_buffers,
+            Err(error) => {
+                logical_device.free_device_cmd_buffers_now(&prep);
+                return Err(error);
+            }
+        };
+    let render_present = match alloc_and_record_render_present_cbs(logical_device, swapchain_images)
+    {
+        Ok(command_buffers) => command_buffers,
+        Err(error) => {
+            logical_device.free_device_cmd_buffers_now(&prep);
+            logical_device.free_device_cmd_buffers_now(&compute_present);
+            return Err(error);
+        }
+    };
     Ok(PresentCommandBuffers {
-        prep: alloc_and_record_prep_cbs(logical_device, swapchain_images)?,
-        compute_present: alloc_and_record_compute_present_cbs(logical_device, swapchain_images)?,
-        render_present: alloc_and_record_render_present_cbs(logical_device, swapchain_images)?,
+        prep,
+        compute_present,
+        render_present,
     })
 }
 
@@ -360,19 +515,29 @@ pub(super) fn register_swapchain_textures(
 ) -> Result<Vec<TextureHandle>> {
     let ngpu_format =
         super::super::utils::vk_to_format(format).unwrap_or(TextureFormat::Bgra8UnormSrgb);
-    images
-        .iter()
-        .map(|&image| {
-            register_surface_texture(
-                devices,
-                textures,
-                device_handle,
-                image,
-                format,
-                ngpu_format,
-                extent.width,
-                extent.height,
-            )
-        })
-        .collect()
+    let mut handles = Vec::with_capacity(images.len());
+    for &image in images {
+        match register_surface_texture(
+            devices,
+            textures,
+            device_handle,
+            image,
+            format,
+            ngpu_format,
+            extent.width,
+            extent.height,
+        ) {
+            Ok(handle) => handles.push(handle),
+            Err(error) => {
+                // Entries registered so far must not orphan in the texture
+                // table; unregistering destroys their views and reclaims
+                // their bindless slots (the swapchain still owns the images).
+                for handle in handles {
+                    unregister_swapchain_texture(devices, textures, handle);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(handles)
 }

@@ -25,31 +25,57 @@ fn create_staging_with_data(
     );
     let buffer =
         unsafe { ld.device.create_buffer(&info) }.context("Failed to create staging buffer")?;
-    let reqs = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
-    let memory_type = find_memory_type(
-        instance,
-        ld.physical_device,
-        reqs.memoryTypeBits,
-        sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
-    )
-    .context("Failed to find memory type for staging buffer")?;
-    let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
-        allocationSize: reqs.size,
-        memoryTypeIndex: memory_type
-    });
-    let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
-        .context("Failed to allocate staging memory")?;
-    unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
-        .context("Failed to bind staging memory")?;
-    unsafe {
-        let ptr = ld
-            .map_memory2(memory, 0, size)
-            .context("Failed to map staging memory")?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
-        ld.unmap_memory2(memory)
-            .context("Failed to unmap staging memory")?;
+    let filled = (|| -> Result<sys::DeviceMemory> {
+        let reqs = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
+        let memory_type = find_memory_type(
+            instance,
+            ld.physical_device,
+            reqs.memoryTypeBits,
+            sys::MemoryProperty::HOST_VISIBLE | sys::MemoryProperty::HOST_COHERENT,
+        )
+        .context("Failed to find memory type for staging buffer")?;
+        let alloc_info = sys::vk_struct!(sys::VkMemoryAllocateInfo {
+            allocationSize: reqs.size,
+            memoryTypeIndex: memory_type
+        });
+        let memory = unsafe { ld.device.allocate_memory(&alloc_info) }
+            .context("Failed to allocate staging memory")?;
+        let mut mapped = false;
+        let written = (|| -> Result<()> {
+            unsafe { ld.device.bind_buffer_memory(buffer, memory, 0) }
+                .context("Failed to bind staging memory")?;
+            unsafe {
+                let ptr = ld
+                    .map_memory2(memory, 0, size)
+                    .context("Failed to map staging memory")?;
+                mapped = true;
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+                ld.unmap_memory2(memory)
+                    .context("Failed to unmap staging memory")?;
+                mapped = false;
+            }
+            Ok(())
+        })();
+        match written {
+            Ok(()) => Ok(memory),
+            Err(error) => {
+                unsafe {
+                    if mapped {
+                        let _ = ld.unmap_memory2(memory);
+                    }
+                    ld.device.free_memory(memory);
+                }
+                Err(error)
+            }
+        }
+    })();
+    match filled {
+        Ok(memory) => Ok((buffer, memory)),
+        Err(error) => {
+            unsafe { ld.device.destroy_buffer(buffer) };
+            Err(error)
+        }
     }
-    Ok((buffer, memory))
 }
 
 fn record_image_barrier(
@@ -173,6 +199,51 @@ fn record_region_upload(
     );
 }
 
+/// Validates region bounds and data size; returns
+/// `(device, image, old_layout, settled_layout)`.
+fn write_region_target(
+    textures: &SharedTextureTable,
+    texture_handle: TextureHandle,
+    region: &TextureRegion,
+    data_len: usize,
+) -> Result<(
+    DeviceHandle,
+    sys::Image,
+    sys::VkImageLayout,
+    sys::VkImageLayout,
+)> {
+    let guard = textures.read_unpoisoned();
+    let texture = guard
+        .entries
+        .get(&texture_handle)
+        .context("Invalid texture handle")?;
+    let (mip_width, mip_height) = texture
+        .mip_extent(region.mip_level)
+        .context("write_region: mip_level out of range")?;
+    if region.x + region.width > mip_width || region.y + region.height > mip_height {
+        anyhow::bail!(
+            "Region out of bounds: {}x{} at ({},{}) exceeds {mip_width}x{mip_height} mip {}",
+            region.width,
+            region.height,
+            region.x,
+            region.y,
+            region.mip_level
+        );
+    }
+    let expected_size = (region.width * region.height * texture.format.bytes_per_pixel()) as usize;
+    if data_len != expected_size {
+        anyhow::bail!("Data size mismatch: expected {expected_size} bytes, got {data_len}");
+    }
+    let target = (
+        texture.device_handle,
+        texture.image,
+        texture.image_layout(),
+        texture.settled_shader_read_layout(),
+    );
+    drop(guard);
+    Ok(target)
+}
+
 pub(in crate::backend::vulkan) fn write_region(
     instance: &sys::Instance,
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
@@ -181,83 +252,78 @@ pub(in crate::backend::vulkan) fn write_region(
     region: TextureRegion,
     data: &[u8],
 ) -> Result<()> {
-    let (device_handle, image, old_layout, settled_layout) = {
-        let guard = textures.read_unpoisoned();
-        let texture = guard
-            .entries
-            .get(&texture_handle)
-            .context("Invalid texture handle")?;
-        let (mip_width, mip_height) = texture
-            .mip_extent(region.mip_level)
-            .context("write_region: mip_level out of range")?;
-        if region.x + region.width > mip_width || region.y + region.height > mip_height {
-            anyhow::bail!(
-                "Region out of bounds: {}x{} at ({},{}) exceeds {mip_width}x{mip_height} mip {}",
-                region.width,
-                region.height,
-                region.x,
-                region.y,
-                region.mip_level
-            );
-        }
-        let expected_size =
-            (region.width * region.height * texture.format.bytes_per_pixel()) as usize;
-        if data.len() != expected_size {
-            anyhow::bail!(
-                "Data size mismatch: expected {} bytes, got {}",
-                expected_size,
-                data.len()
-            );
-        }
-        let target = (
-            texture.device_handle,
-            texture.image,
-            texture.image_layout(),
-            texture.settled_shader_read_layout(),
-        );
-        drop(guard);
-        target
-    };
+    let (device_handle, image, old_layout, settled_layout) =
+        write_region_target(textures, texture_handle, &region, data.len())?;
 
     let ld = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
     let (staging_buffer, staging_memory) = create_staging_with_data(instance, ld, data)?;
-    let cmd_buffer = ld.acquire_device_cmd_buffer()?;
+    let cmd_buffer = match ld.acquire_device_cmd_buffer() {
+        Ok(cmd_buffer) => cmd_buffer,
+        Err(error) => {
+            unsafe {
+                ld.device.destroy_buffer(staging_buffer);
+                ld.device.free_memory(staging_memory);
+            }
+            return Err(error);
+        }
+    };
     let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
         flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
     });
 
-    unsafe {
-        ld.device
-            .begin_command_buffer(cmd_buffer, &begin_info)
-            .context("Failed to begin command buffer")?;
-    }
-    record_region_upload(
-        ld,
-        cmd_buffer,
-        staging_buffer,
-        image,
-        (old_layout, settled_layout),
-        &region,
-    );
-    unsafe {
-        ld.device
-            .end_command_buffer(cmd_buffer)
-            .context("Failed to end command buffer")?;
-        let cmd_buffers = [cmd_buffer];
-        let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
-            commandBufferCount: sys::slice_len(&cmd_buffers),
-            pCommandBuffers: sys::slice_ptr(&cmd_buffers).cast()
-        });
-        ld.synchronized_queue_submit(&[submit_info], sys::Fence::NULL)
-            .context("Failed to submit command buffer")?;
-        ld.synchronized_queue_wait_idle()
-            .context("Failed to wait for queue")?;
+    let mut submit_attempted = false;
+    let mut submit_succeeded = false;
+    let result = (|| -> Result<()> {
+        unsafe {
+            ld.device
+                .begin_command_buffer(cmd_buffer, &begin_info)
+                .context("Failed to begin command buffer")?;
+        }
+        record_region_upload(
+            ld,
+            cmd_buffer,
+            staging_buffer,
+            image,
+            (old_layout, settled_layout),
+            &region,
+        );
+        unsafe {
+            ld.device
+                .end_command_buffer(cmd_buffer)
+                .context("Failed to end command buffer")?;
+            let cmd_buffers = [cmd_buffer];
+            let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
+                commandBufferCount: sys::slice_len(&cmd_buffers),
+                pCommandBuffers: sys::slice_ptr(&cmd_buffers).cast()
+            });
+            submit_attempted = true;
+            ld.synchronized_queue_submit(&[submit_info], sys::Fence::NULL)
+                .context("Failed to submit command buffer")?;
+            submit_succeeded = true;
+            ld.synchronized_queue_wait_idle()
+                .context("Failed to wait for queue")?;
+        }
+        Ok(())
+    })();
+    // Recycle/destroy only when unsubmitted, or when a failed submit is
+    // followed by a confirmed idle queue; a failed wait leaves both possibly
+    // pending, so they are deliberately leaked rather than reused or freed.
+    let release = match &result {
+        Ok(()) => true,
+        Err(_) if !submit_attempted => true,
+        Err(_) if !submit_succeeded => ld.synchronized_queue_wait_idle().is_ok(),
+        Err(_) => false,
+    };
+    if release {
         ld.recycle_device_cmd_buffer(cmd_buffer);
-        ld.device.destroy_buffer(staging_buffer);
-        ld.device.free_memory(staging_memory);
+        unsafe {
+            ld.device.destroy_buffer(staging_buffer);
+            ld.device.free_memory(staging_memory);
+        }
     }
+    result?;
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
         tex.set_image_layout(settled_layout);
