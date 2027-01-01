@@ -279,6 +279,27 @@ pub(super) fn snapshot_context_completed_values(
         .collect()
 }
 
+/// Last submitted seq per context on `device`: the fallback requirement set
+/// for slot reclamation when usage recording may have missed a reference.
+/// Snapshot before locking descriptors, so reclaim need not hold both locks.
+pub(super) fn snapshot_context_submitted_values(
+    state: &MetalState,
+    device: DeviceHandle,
+) -> Vec<(ContextHandle, u64)> {
+    state
+        .contexts
+        .map
+        .iter()
+        .filter_map(|(&id, sc_arc)| {
+            let sc = sc_arc.lock_unpoisoned();
+            if sc.device != device || sc.last_submitted_seq == 0 {
+                return None;
+            }
+            Some((id, sc.last_submitted_seq))
+        })
+        .collect()
+}
+
 pub(super) fn reclamation_barrier(state: &MetalState, device: DeviceHandle, gpu_idle: bool) -> u64 {
     if gpu_idle {
         return 0;

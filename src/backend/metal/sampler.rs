@@ -12,14 +12,19 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &crate::types::SamplerDesc,
 ) -> Result<SamplerHandle> {
+    super::drain_slot_reclamations(state, device_handle);
     let logical_device = state
         .devices
         .logical
-        .get_mut(&device_handle)
+        .get(&device_handle)
         .context("Invalid device handle")?;
 
     let handle = state.resources.next_sampler_handle;
     state.resources.next_sampler_handle += 1;
+
+    // Slot first: exhaustion errors before any native object exists, and a
+    // native failure below returns the slot (never encoded, never bound).
+    let index = logical_device.resource_registry.register_sampler(handle)?;
 
     let descriptor = mtl::MTLSamplerDescriptor::new();
     descriptor.setMinFilter(filter_to_mtl(desc.min_filter));
@@ -39,12 +44,19 @@ pub(super) fn create(
         descriptor.setCompareFunction(compare_to_mtl(compare));
     }
 
-    let sampler = logical_device
+    let Some(sampler) = logical_device
         .device
         .newSamplerStateWithDescriptor(&descriptor)
-        .ok_or_else(|| anyhow::anyhow!("newSamplerStateWithDescriptor returned nil"))?;
+    else {
+        for key in logical_device
+            .resource_registry
+            .extract_sampler_slots(handle)
+        {
+            logical_device.resource_registry.free_slot(key);
+        }
+        anyhow::bail!("newSamplerStateWithDescriptor returned nil");
+    };
 
-    let index = logical_device.resource_registry.register_sampler(handle);
     let encoding_index = ResourceRegistry::sampler_global_index(index);
     tracing::debug!(
         "Registered sampler {} at bindless local={} global={}",
@@ -93,9 +105,25 @@ pub(super) fn destroy(state: &mut MetalState, sampler_handle: SamplerHandle) {
     if let Some(sampler) = state.resources.samplers.remove(&sampler_handle) {
         let device_handle = sampler.device_handle;
         let gpu_idle = super::gpu_is_idle(state);
-        let barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
+        let base_barrier = super::context::reclamation_barrier(state, device_handle, gpu_idle);
+        // Sampler binds record usage only when category metadata is present;
+        // gate slot reuse on every context's last submission as fallback.
+        let fallback = super::context::snapshot_context_submitted_values(state, device_handle);
+        let barrier = if gpu_idle {
+            base_barrier
+        } else {
+            fallback
+                .iter()
+                .map(|(_, seq)| *seq)
+                .max()
+                .unwrap_or(0)
+                .max(base_barrier)
+        };
         if let Some(device) = state.devices.logical.get(&device_handle) {
-            device.resource_registry.unregister_sampler(sampler_handle);
+            device
+                .descriptors
+                .lock_unpoisoned()
+                .reclaim_sampler_slots(sampler_handle, &fallback);
         }
         let deletion = super::types::PendingDeletion::Sampler {
             sampler: sampler.sampler,

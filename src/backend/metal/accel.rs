@@ -44,6 +44,7 @@ pub(super) fn create(
     device_handle: DeviceHandle,
     desc: &GpuAccelCreate,
 ) -> Result<AccelerationStructureHandle> {
+    super::drain_slot_reclamations(state, device_handle);
     let ld = state
         .devices
         .logical
@@ -104,7 +105,8 @@ pub(super) fn create(
 
     let handle = state.resources.next_accel_handle;
     state.resources.next_accel_handle += 1;
-    let local = ld.resource_registry.register_accel(handle);
+    // On exhaustion accel/scratch drop with this error; nothing recorded.
+    let local = ld.resource_registry.register_accel(handle)?;
     write_bindless(&ld, accel_encoder, &accel, local);
 
     state.resources.accels.insert(

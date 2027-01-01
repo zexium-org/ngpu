@@ -19,6 +19,7 @@ pub(in crate::backend::metal) fn create(
     config: &crate::types::SurfaceConfig,
 ) -> Result<SurfaceHandle> {
     let depth_format = config.depth_format;
+    super::super::drain_slot_reclamations(state, device_handle);
     let logical_device = state
         .devices
         .logical
@@ -41,11 +42,28 @@ pub(in crate::backend::metal) fn create(
         .map(|df| super::layer::new_depth_texture(&logical_device.device, df, width, height))
         .transpose()?;
 
-    let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = std::array::from_fn(|_| {
-        logical_device
+    // Partial reservation failure returns the slots taken so far (never
+    // encoded or bound); the depth texture drops with the error.
+    let mut reserved: Vec<u32> = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+    for _ in 0..MAX_FRAMES_IN_FLIGHT {
+        match logical_device
             .resource_registry
             .reserve_storage_image_slot()
-    });
+        {
+            Ok(local) => reserved.push(local),
+            Err(error) => {
+                for local in reserved {
+                    logical_device
+                        .resource_registry
+                        .free_slot(super::super::types::MetalSlotKey::StorageImage(local));
+                }
+                return Err(error);
+            }
+        }
+    }
+    let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = reserved
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("surface slot reservation count mismatch"))?;
 
     let handle = state.resources.next_surface_handle;
     state.resources.next_surface_handle += 1;

@@ -37,6 +37,7 @@ pub(in crate::backend::metal) fn import_external(
     let ExternalHandle::IoSurface(surface) = desc.handle else {
         anyhow::bail!("Metal imports IOSurface handles only");
     };
+    super::super::drain_slot_reclamations(state, device_handle);
     if let Some(fence) = desc.acquire {
         wait_shared_event(fence)?;
     }
@@ -95,7 +96,9 @@ fn import_planes(
         }
         .context("newTextureWithDescriptor:iosurface:plane: returned nil")?;
         let texture = mtl::Texture::from(texture);
-        let local = logical_device.resource_registry.register_texture(handle);
+        // On exhaustion this plane's texture drops; earlier planes are
+        // destroyed by the caller.
+        let local = logical_device.resource_registry.register_texture(handle)?;
         encode_texture_slot(
             &logical_device.argument_buffer,
             &logical_device.texture_encoder,

@@ -47,44 +47,12 @@ pub(super) fn color_attachments(
         .collect()
 }
 
-/// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
-pub(super) fn create_with_depth(
-    state: &mut MetalState,
-    device_handle: DeviceHandle,
+/// MSAA color textures (empty when single-sampled) and the depth texture.
+fn create_msaa_and_depth(
+    logical_device: &super::types::LogicalDevice,
     spec: &RenderTargetSpec<'_>,
-) -> Result<RenderTargetHandle> {
-    let (width, height, depth_format) = (spec.width, spec.height, spec.depth);
-    anyhow::ensure!(
-        state.devices.logical.contains_key(&device_handle),
-        "Invalid device handle"
-    );
-
-    let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
-    for &format in spec.color_formats {
-        let created = super::texture::create(
-            state,
-            device_handle,
-            crate::backend::TextureExtent::single_level(width, height),
-            format,
-            TextureKind::Interpolated,
-            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
-        );
-        match created {
-            Ok(handle) => colors.push(handle),
-            Err(error) => {
-                for handle in colors {
-                    super::texture::destroy(state, handle);
-                }
-                return Err(error.context("Failed to create render target color attachment"));
-            }
-        }
-    }
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?;
-
+) -> Result<(Vec<mtl::Texture>, Option<mtl::Texture>)> {
+    let (width, height) = (spec.width, spec.height);
     let samples = u64::from(spec.samples.get());
     let multisampled = |desc: &mtl::MTLTextureDescriptor| {
         if samples > 1 {
@@ -116,7 +84,8 @@ pub(super) fn create_with_depth(
         })
         .collect::<anyhow::Result<Vec<mtl::Texture>>>()?;
 
-    let depth_texture = depth_format
+    let depth_texture = spec
+        .depth
         .map(|df| {
             let depth_desc = mtl::MTLTextureDescriptor::new();
             unsafe {
@@ -134,6 +103,58 @@ pub(super) fn create_with_depth(
                 .ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))
         })
         .transpose()?;
+    Ok((msaa, depth_texture))
+}
+
+/// Create a render target with 1 to `MAX_COLOR_TARGETS` color attachments and an optional depth buffer.
+pub(super) fn create_with_depth(
+    state: &mut MetalState,
+    device_handle: DeviceHandle,
+    spec: &RenderTargetSpec<'_>,
+) -> Result<RenderTargetHandle> {
+    let (width, height) = (spec.width, spec.height);
+    anyhow::ensure!(
+        state.devices.logical.contains_key(&device_handle),
+        "Invalid device handle"
+    );
+
+    let mut colors: Vec<TextureHandle> = Vec::with_capacity(spec.color_formats.len());
+    for &format in spec.color_formats {
+        let created = super::texture::create(
+            state,
+            device_handle,
+            crate::backend::TextureExtent::single_level(width, height),
+            format,
+            TextureKind::Interpolated,
+            TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
+        );
+        match created {
+            Ok(handle) => colors.push(handle),
+            Err(error) => {
+                for handle in colors {
+                    super::texture::destroy(state, handle);
+                }
+                return Err(error.context("Failed to create render target color attachment"));
+            }
+        }
+    }
+    let logical_device = state
+        .devices
+        .logical
+        .get(&device_handle)
+        .context("Invalid device handle")?;
+
+    // MSAA/depth failure must not leak the color attachments (textures and
+    // their bindless slots) created above.
+    let (msaa, depth_texture) = match create_msaa_and_depth(logical_device, spec) {
+        Ok(pair) => pair,
+        Err(error) => {
+            for handle in colors {
+                super::texture::destroy(state, handle);
+            }
+            return Err(error);
+        }
+    };
 
     let handle = state.resources.next_render_target_handle;
     state.resources.next_render_target_handle += 1;

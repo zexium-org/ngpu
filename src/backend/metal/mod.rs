@@ -85,6 +85,15 @@ pub(in crate::backend::metal) fn process_device_deletions_up_to(
     }
 }
 
+/// Promote retired pending slots before allocating new ones, so
+/// create/destroy churn without submits reuses slots instead of exhausting
+/// a category. Requirements are checked against per-context completion;
+/// slots with no referencing context drain immediately.
+pub(in crate::backend::metal) fn drain_slot_reclamations(state: &MetalState, device: DeviceHandle) {
+    let retired = context::device_retired(state, device);
+    process_device_deletions_up_to(state, device, retired);
+}
+
 /// Drain the context deletion queue to its signaled value; returns that value.
 pub(in crate::backend::metal) fn drain_context_deletion_queue_to_signaled(
     sc_arc: &types::SharedMetalSubmissionContext,

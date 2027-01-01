@@ -138,13 +138,15 @@ fn insert_buffer_common(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
+    // On exhaustion the native buffer drops with this error; no slot or
+    // handle mapping was recorded.
     let arg_buffer_index = match access {
         BufferKind::Broadcast => logical_device
             .resource_registry
-            .register_uniform_buffer(handle),
+            .register_uniform_buffer(handle)?,
         BufferKind::Scattered => logical_device
             .resource_registry
-            .register_storage_buffer(handle),
+            .register_storage_buffer(handle)?,
     };
     let encoding_index = match access {
         BufferKind::Broadcast => ResourceRegistry::uniform_global_index(arg_buffer_index),
@@ -224,6 +226,8 @@ pub(in crate::backend::metal) fn create(
     if cpu_writable && cpu_readable {
         anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE");
     }
+
+    super::super::drain_slot_reclamations(state, device_handle);
 
     let handle = state.resources.next_buffer_handle;
     state.resources.next_buffer_handle += 1;

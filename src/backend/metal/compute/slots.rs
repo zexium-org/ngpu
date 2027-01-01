@@ -22,14 +22,14 @@ pub(in super::super) fn submission_has_gpu_encoder_work<C: Borrow<GpuCommand>>(
 pub(in super::super) const fn metal_slot_key_from_category(
     cat: ResourceCategory,
     index: u32,
-) -> Option<MetalSlotKey> {
+) -> MetalSlotKey {
     match cat {
-        ResourceCategory::Scattered => Some(MetalSlotKey::StorageBuffer(index)),
-        ResourceCategory::Broadcast => Some(MetalSlotKey::UniformBuffer(index)),
-        ResourceCategory::Texture => Some(MetalSlotKey::Texture(index)),
-        ResourceCategory::StorageImage => Some(MetalSlotKey::StorageImage(index)),
-        ResourceCategory::Sampler => None,
-        ResourceCategory::Accel => Some(MetalSlotKey::Accel(index)),
+        ResourceCategory::Scattered => MetalSlotKey::StorageBuffer(index),
+        ResourceCategory::Broadcast => MetalSlotKey::UniformBuffer(index),
+        ResourceCategory::Texture => MetalSlotKey::Texture(index),
+        ResourceCategory::StorageImage => MetalSlotKey::StorageImage(index),
+        ResourceCategory::Sampler => MetalSlotKey::Sampler(index),
+        ResourceCategory::Accel => MetalSlotKey::Accel(index),
     }
 }
 
@@ -39,10 +39,8 @@ pub(in super::super) fn collect_metal_slots_from_raw_bind(
 ) -> Vec<MetalSlotKey> {
     let mut slots = Vec::new();
     for (i, &idx) in indices.iter().enumerate() {
-        if let Some(Some(cat)) = categories.get(i)
-            && let Some(key) = metal_slot_key_from_category(*cat, idx)
-        {
-            slots.push(key);
+        if let Some(Some(cat)) = categories.get(i) {
+            slots.push(metal_slot_key_from_category(*cat, idx));
         }
     }
     slots
@@ -98,11 +96,7 @@ pub(in super::super) fn collect_metal_slots_from_graph_commands(
                         }
                         RenderCommand::BindResourcesTyped { handles } => {
                             for h in handles {
-                                if let Some(key) =
-                                    metal_slot_key_from_category(h.category(), h.index())
-                                {
-                                    slots.push(key);
-                                }
+                                slots.push(metal_slot_key_from_category(h.category(), h.index()));
                             }
                         }
                         _ => {}

@@ -13,7 +13,11 @@ fn argument_buffer_layout_matches_category_capacity() {
 fn storage_registry_can_cross_previous_capacity() {
     let reg = ResourceRegistry::new();
     for index in 0..=8192_u32 {
-        assert_eq!(reg.register_storage_buffer(u64::from(index)), index);
+        assert_eq!(
+            reg.register_storage_buffer(u64::from(index))
+                .expect("slot available"),
+            index
+        );
     }
 }
 
@@ -24,7 +28,7 @@ fn storage_buffer_slots_are_reused_after_unregister() {
     let mut all_indices = Vec::new();
 
     for handle in 0..(u64::from(MAX_RESOURCES_PER_CATEGORY) * 4) {
-        let idx = reg.register_storage_buffer(handle);
+        let idx = reg.register_storage_buffer(handle).expect("slot available");
         all_indices.push(idx);
         reg.unregister_buffer(handle, None, false);
     }
@@ -45,7 +49,7 @@ fn uniform_buffer_slots_are_reused_after_unregister() {
     let reg = ResourceRegistry::new();
     let mut all_indices = Vec::new();
     for handle in 0..(u64::from(MAX_RESOURCES_PER_CATEGORY) * 4) {
-        let idx = reg.register_uniform_buffer(handle);
+        let idx = reg.register_uniform_buffer(handle).expect("slot available");
         all_indices.push(idx);
         reg.unregister_buffer(handle, None, false);
     }
@@ -67,8 +71,8 @@ fn unregister_routes_slot_to_correct_category() {
     let h_uni: BufferHandle = 10;
     let h_sto: BufferHandle = 20;
 
-    let _ = reg.register_uniform_buffer(h_uni);
-    let _ = reg.register_storage_buffer(h_sto);
+    let _ = reg.register_uniform_buffer(h_uni).expect("slot available");
+    let _ = reg.register_storage_buffer(h_sto).expect("slot available");
     reg.unregister_buffer(h_uni, None, false);
     reg.unregister_buffer(h_sto, None, false);
 
@@ -91,8 +95,8 @@ fn freed_storage_buffer_slot_is_reused_lifo() {
     let h0: BufferHandle = 1;
     let h1: BufferHandle = 2;
 
-    let i0 = reg.register_storage_buffer(h0);
-    let i1 = reg.register_storage_buffer(h1);
+    let i0 = reg.register_storage_buffer(h0).expect("slot available");
+    let i1 = reg.register_storage_buffer(h1).expect("slot available");
     assert_eq!(i0, 0);
     assert_eq!(i1, 1);
 
@@ -100,7 +104,7 @@ fn freed_storage_buffer_slot_is_reused_lifo() {
     reg.unregister_buffer(h1, None, false);
 
     let h2: BufferHandle = 3;
-    let i2 = reg.register_storage_buffer(h2);
+    let i2 = reg.register_storage_buffer(h2).expect("slot available");
     assert_eq!(i2, 1, "expected LIFO reuse of freed slot");
 }
 
@@ -110,7 +114,7 @@ fn deferred_buffer_slot_is_not_reused_until_drain() {
     let reg = ResourceRegistry::new();
     let h0: BufferHandle = 1;
 
-    let i0 = reg.register_storage_buffer(h0);
+    let i0 = reg.register_storage_buffer(h0).expect("slot available");
     assert_eq!(i0, 0);
 
     reg.unregister_buffer(h0, Some(1), false);
@@ -121,7 +125,7 @@ fn deferred_buffer_slot_is_not_reused_until_drain() {
     );
 
     let h1: BufferHandle = 2;
-    let i1 = reg.register_storage_buffer(h1);
+    let i1 = reg.register_storage_buffer(h1).expect("slot available");
     assert_eq!(
         i1, 1,
         "register_storage_buffer must not recycle a still-pending slot"
@@ -132,7 +136,7 @@ fn deferred_buffer_slot_is_not_reused_until_drain() {
 
     reg.unregister_buffer(h1, None, false);
     let h2: BufferHandle = 3;
-    let i2 = reg.register_storage_buffer(h2);
+    let i2 = reg.register_storage_buffer(h2).expect("slot available");
     assert_eq!(i2, 1, "LIFO pick from free list after drain");
 }
 
@@ -142,8 +146,8 @@ fn drain_pending_routes_to_correct_category() {
     let reg = ResourceRegistry::new();
     let h_sto: BufferHandle = 10;
     let h_uni: BufferHandle = 20;
-    let _ = reg.register_storage_buffer(h_sto);
-    let _ = reg.register_uniform_buffer(h_uni);
+    let _ = reg.register_storage_buffer(h_sto).expect("slot available");
+    let _ = reg.register_uniform_buffer(h_uni).expect("slot available");
 
     reg.unregister_buffer(h_sto, Some(1), false);
     reg.unregister_buffer(h_uni, Some(1), false);
@@ -159,11 +163,11 @@ fn drain_pending_routes_to_correct_category() {
 fn deferred_texture_slot_is_not_reused_until_drain() {
     let reg = ResourceRegistry::new();
     let h0: TextureHandle = 100;
-    let i0 = reg.register_texture(h0);
+    let i0 = reg.register_texture(h0).expect("slot available");
     reg.release_texture_slot(i0, Some(1), false);
 
     let h1: TextureHandle = 101;
-    let i1 = reg.register_texture(h1);
+    let i1 = reg.register_texture(h1).expect("slot available");
     assert_ne!(
         i1, i0,
         "texture slot must not be recycled while still pending"
@@ -172,7 +176,7 @@ fn deferred_texture_slot_is_not_reused_until_drain() {
     reg.drain_pending_slots();
     reg.release_texture_slot(i1, None, false);
     let h2: TextureHandle = 102;
-    let i2 = reg.register_texture(h2);
+    let i2 = reg.register_texture(h2).expect("slot available");
     assert!(
         i2 == i0 || i2 == i1,
         "expected texture slot reuse after drain, got {i2}"
@@ -183,7 +187,10 @@ fn deferred_texture_slot_is_not_reused_until_drain() {
 fn lifo_slot_reuse_after_last_use_retires() {
     let mut dr = DescriptorRegistry::new(Arc::default());
     let h0: BufferHandle = 3;
-    let i0 = dr.resource_registry.register_storage_buffer(h0);
+    let i0 = dr
+        .resource_registry
+        .register_storage_buffer(h0)
+        .expect("slot available");
     let key = MetalSlotKey::StorageBuffer(i0);
     let ctx = 1u64;
 
@@ -194,7 +201,10 @@ fn lifo_slot_reuse_after_last_use_retires() {
     dr.drain_ready_slot_reclamations(&completed);
 
     let h1: BufferHandle = 4;
-    let i1 = dr.resource_registry.register_storage_buffer(h1);
+    let i1 = dr
+        .resource_registry
+        .register_storage_buffer(h1)
+        .expect("slot available");
     assert_eq!(i1, i0, "LIFO reuse after drain");
 }
 
@@ -202,7 +212,10 @@ fn lifo_slot_reuse_after_last_use_retires() {
 fn slot_last_seen_gates_reclaim_until_context_retires() {
     let mut dr = DescriptorRegistry::new(Arc::default());
     let h0: BufferHandle = 5;
-    let i0 = dr.resource_registry.register_storage_buffer(h0);
+    let i0 = dr
+        .resource_registry
+        .register_storage_buffer(h0)
+        .expect("slot available");
     let key = MetalSlotKey::StorageBuffer(i0);
     let ctx_a = 10u64;
     let ctx_b = 11u64;
@@ -221,8 +234,77 @@ fn slot_last_seen_gates_reclaim_until_context_retires() {
     dr.drain_ready_slot_reclamations(&completed);
     assert_eq!(dr.resource_registry.free_storage_buffer_count(), 1);
     assert_eq!(
-        dr.resource_registry.register_storage_buffer(6),
+        dr.resource_registry
+            .register_storage_buffer(6)
+            .expect("slot available"),
         i0,
         "reclaimed slot must be reusable"
     );
+}
+
+/// Sampler slots recycle only after every fallback context retires, even
+/// when no usage was recorded for the bind.
+#[test]
+fn sampler_slot_reclaim_gates_on_fallback_contexts() {
+    let mut dr = DescriptorRegistry::new(Arc::default());
+    let handle: SamplerHandle = 7;
+    let index = dr
+        .resource_registry
+        .register_sampler(handle)
+        .expect("slot available");
+    let ctx = 10u64;
+    dr.reclaim_sampler_slots(handle, &[(ctx, 7)]);
+
+    let mut completed = HashMap::new();
+    completed.insert(ctx, 6);
+    dr.drain_ready_slot_reclamations(&completed);
+    assert_eq!(
+        dr.resource_registry
+            .available_slots(crate::types::ResourceCategory::Sampler),
+        MAX_RESOURCES_PER_CATEGORY - 1,
+        "sampler slot must stay occupied until the fallback context retires"
+    );
+
+    completed.insert(ctx, 7);
+    dr.drain_ready_slot_reclamations(&completed);
+    assert_eq!(
+        dr.resource_registry
+            .register_sampler(8)
+            .expect("slot available"),
+        index,
+        "reclaimed sampler slot must be reusable"
+    );
+}
+
+/// Exhaustion is an error, not a panic, and yields no out-of-category slot.
+#[test]
+fn sampler_slot_exhaustion_is_an_error() {
+    let reg = ResourceRegistry::new();
+    for handle in 0..u64::from(MAX_RESOURCES_PER_CATEGORY) {
+        reg.register_sampler(handle).expect("slot available");
+    }
+    let error = reg
+        .register_sampler(u64::from(MAX_RESOURCES_PER_CATEGORY))
+        .expect_err("exhausted category must error");
+    assert!(
+        format!("{error:#}").contains("bindless slots exhausted"),
+        "unexpected error: {error:#}"
+    );
+}
+
+/// Mid-creation cleanup: extracted texture slots return to their categories.
+#[test]
+fn extracted_texture_slots_are_reusable() {
+    let reg = ResourceRegistry::new();
+    let handle: TextureHandle = 100;
+    let storage = reg.register_storage_image(handle).expect("slot available");
+    let sampled = reg.register_texture(handle).expect("slot available");
+    for key in reg.extract_texture_slots(handle) {
+        reg.free_slot(key);
+    }
+    assert_eq!(
+        reg.register_storage_image(101).expect("slot available"),
+        storage
+    );
+    assert_eq!(reg.register_texture(101).expect("slot available"), sampled);
 }
