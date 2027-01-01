@@ -88,8 +88,10 @@ pub(super) struct FinishParams<'a> {
     #[cfg_attr(not(unix), expect(dead_code))]
     pub(super) external_texture: bool,
     pub(super) limits: types::DeviceLimits,
+    pub(super) bindless_capacity: Option<std::num::NonZeroU32>,
     pub(super) vk_timestamp_compute_and_graphics: bool,
     pub(super) vk_timestamp_period_ns: f32,
+    pub(super) retained_budget: u64,
 }
 
 #[expect(clippy::too_many_lines)]
@@ -110,19 +112,21 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         enable_mesh,
         rt_mesh,
         limits,
+        bindless_capacity,
         vk_timestamp_compute_and_graphics,
         vk_timestamp_period_ns,
+        retained_budget,
         ..
     } = params;
     // Armed until the device and its owner context are fully set up; any
     // `?` below (sparse probe, pools, layouts, cache, extension loaders,
     // submission worker, owner context) tears down what was created.
     let mut guard = DeviceSetupGuard::new(device.clone());
-    // The bindless set needs MAX_BINDLESS_RESOURCES update-after-bind
-    // descriptors per binding; a device whose ceilings are lower fails
-    // here naming the binding instead of inside layout/pool creation.
-    // Counts are never clamped: slot indices are baked into shaders.
-    limits.validate_bindless_descriptors(types::MAX_BINDLESS_RESOURCES, enable_accel)?;
+    // Resolve the effective per-category capacity against every
+    // update-after-bind ceiling before creating layout/pool: `None`
+    // lowers the portable default to a smaller device, a request
+    // above the device maximum errors explicitly.
+    let bindless_capacity = limits.bindless_capacity(bindless_capacity, enable_accel)?;
     let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
     let mut compute_queues = Vec::with_capacity(compute_pool_size as usize);
@@ -147,16 +151,17 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         sys::Queue::default()
     };
 
-    if supports_sparse {
-        let sparse_buffer_block_size =
+    // Measured, not assumed: exposed as the runtime's
+    // `buffer_page_size` (the adapter-level value predates any
+    // logical device to probe with).
+    let sparse_buffer_block_size = if supports_sparse {
+        Some(
             super::super::sparse::query_sparse_buffer_block_size(&device)
-                .context("query_sparse_buffer_block_size")?;
-        debug_assert_eq!(
-            sparse_buffer_block_size,
-            64 * 1024,
-            "sparse_buffer_block_size deviates from the 64 KiB assumed by RuntimeCapabilities::buffer_page_size"
-        );
-    }
+                .context("query_sparse_buffer_block_size")?,
+        )
+    } else {
+        None
+    };
 
     let pool_info = sys::vk_struct!(sys::VkCommandPoolCreateInfo {
         queueFamilyIndex: queue_family_index,
@@ -196,31 +201,31 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
                 binding: types::bindless_bindings::STORAGE_BUFFERS,
                 descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                descriptorCount: bindless_capacity,
                 stageFlags: sys::ShaderStage::ALL.bits()
             }),
             sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
                 binding: types::bindless_bindings::UNIFORM_BUFFERS,
                 descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                descriptorCount: bindless_capacity,
                 stageFlags: sys::ShaderStage::ALL.bits()
             }),
             sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
                 binding: types::bindless_bindings::SAMPLED_IMAGES,
                 descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                descriptorCount: bindless_capacity,
                 stageFlags: sys::ShaderStage::ALL.bits()
             }),
             sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
                 binding: types::bindless_bindings::STORAGE_IMAGES,
                 descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                descriptorCount: bindless_capacity,
                 stageFlags: sys::ShaderStage::ALL.bits()
             }),
             sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
                 binding: types::bindless_bindings::SAMPLERS,
                 descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                descriptorCount: bindless_capacity,
                 stageFlags: sys::ShaderStage::ALL.bits()
             }),
         ];
@@ -228,7 +233,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             bindings.push(sys::vk_plain!(sys::VkDescriptorSetLayoutBinding {
                 binding: types::bindless_bindings::ACCEL,
                 descriptorType: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES,
+                descriptorCount: bindless_capacity,
                 stageFlags: sys::ShaderStage::ALL.bits()
             }));
         }
@@ -242,29 +247,29 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         let mut pool_sizes = vec![
             sys::vk_plain!(sys::VkDescriptorPoolSize {
                 r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES
+                descriptorCount: bindless_capacity
             }),
             sys::vk_plain!(sys::VkDescriptorPoolSize {
                 r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES
+                descriptorCount: bindless_capacity
             }),
             sys::vk_plain!(sys::VkDescriptorPoolSize {
                 r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES
+                descriptorCount: bindless_capacity
             }),
             sys::vk_plain!(sys::VkDescriptorPoolSize {
                 r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES
+                descriptorCount: bindless_capacity
             }),
             sys::vk_plain!(sys::VkDescriptorPoolSize {
                 r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_SAMPLER,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES
+                descriptorCount: bindless_capacity
             }),
         ];
         if enable_accel {
             pool_sizes.push(sys::vk_plain!(sys::VkDescriptorPoolSize {
                 r#type: sys::VkDescriptorType::DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-                descriptorCount: types::MAX_BINDLESS_RESOURCES
+                descriptorCount: bindless_capacity
             }));
         }
 
@@ -378,7 +383,22 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         (0, 1, 1)
     };
 
-    let resource_registry = Arc::new(types::ResourceRegistry::new());
+    let resource_registry = Arc::new(types::ResourceRegistry::new(bindless_capacity));
+    let queue_lock = Arc::new(Mutex::new(()));
+    let compute_queue_locks: Vec<Arc<Mutex<()>>> =
+        if compute_queue_topology == types::ComputeQueueTopology::SharedWithGraphics {
+            vec![Arc::clone(&queue_lock)]
+        } else {
+            compute_queues
+                .iter()
+                .map(|_| Arc::new(Mutex::new(())))
+                .collect()
+        };
+    let active_context_queue_locks: Vec<Arc<Mutex<()>>> = compute_queue_locks
+        .iter()
+        .filter(|lock| !Arc::ptr_eq(lock, &queue_lock))
+        .map(Arc::clone)
+        .collect();
     state.devices.logical.insert(
         handle,
         Arc::new(types::LogicalDevice {
@@ -389,8 +409,10 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             queue_family: queue_family_index,
             compute_queue_family,
             compute_queues,
-            compute_queue_topology,
             free_compute_queue_indices: Mutex::new(free_compute_queue_indices),
+            compute_queue_locks,
+            next_shared_compute_queue: std::sync::atomic::AtomicUsize::new(0),
+            sparse_buffer_block_size,
             free_device_cmd_buffers: Mutex::new(Vec::new()),
             sparse_binding_queue,
             command_pool,
@@ -424,15 +446,16 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             )))),
             resource_registry,
             deletion_queue: Mutex::new(types::DeviceDeletionQueue::new()),
-            image_heaps: super::super::image_heap::ImageHeaps::default(),
+            image_heaps: super::super::image_heap::ImageHeaps::new(retained_budget),
+            retained_budget,
             pending_buffer_gpu_releases: Mutex::new(Vec::new()),
             pending_external_releases: Mutex::new(Vec::new()),
             timeline_next: Arc::new(AtomicU64::new(1)),
             retired_floor: AtomicU64::new(0),
             timeline_wait_targets: Mutex::new(BTreeMap::new()),
             timeline_retired: AtomicU64::new(0),
-            queue_lock: Arc::new(Mutex::new(())),
-            active_context_queue_locks: Mutex::new(Vec::new()),
+            queue_lock,
+            active_context_queue_locks: Mutex::new(active_context_queue_locks),
             pipeline_cache,
             vk_timestamp_compute_and_graphics,
             vk_timestamp_period_ns,
@@ -555,9 +578,12 @@ fn create_device_owner_context(
             timeline_cmd_buffers: std::collections::HashMap::new(),
             graphics_timeline_cmd_buffers: std::collections::HashMap::new(),
             staging_belt: super::super::staging::StagingBelt::new(
-                super::super::staging::DEFAULT_STAGING_CHUNK_SIZE,
+                ld.limits.optimal_buffer_copy_offset_alignment,
+                ld.retained_budget,
             ),
-            texture_staging_pool: super::super::staging::TextureStagingPool::new(),
+            texture_staging_pool: super::super::staging::TextureStagingPool::new(
+                ld.retained_budget,
+            ),
             deletion_queue: types::DeletionQueue::new(),
             frame_table: super::super::frame_table::device_owner_frame_table_stub(),
             pending_gpu_profiles: Vec::new(),

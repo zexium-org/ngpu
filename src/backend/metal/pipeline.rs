@@ -1,7 +1,7 @@
 use super::super::shared::GraphicsPipelineCreateDesc;
 use super::super::{DeviceHandle, PipelineHandle, ShaderHandle};
 use super::mtl;
-use super::types::{MetalState, PipelineState, ShaderState};
+use super::types::{MAX_VERTEX_STRIDE, MetalState, PipelineState, ShaderState};
 use super::utils::{
     blend_factor_to_mtl, blend_op_to_mtl, compare_to_mtl, depth_format_to_mtl, format_to_mtl,
     topology_to_mtl, vertex_format_to_mtl,
@@ -57,16 +57,17 @@ fn stage_function(shader: &ShaderState, stage: SlangStage, entry: &str) -> Resul
         .map_err(|e| anyhow::anyhow!("Failed to get {stage:?} function `{entry}`: {e}"))
 }
 
-/// Metal vertex descriptor limits: 31 attributes/layouts, stride at most
-/// 2048. An out-of-range location subscript throws an `ObjC` exception
+/// Metal vertex descriptor limits: 31 attributes/layouts, stride at
+/// most [`MAX_VERTEX_STRIDE`] (Apple Metal Feature Set Tables). An
+/// out-of-range location subscript throws an `ObjC` exception
 /// (abort), so reject before touching the descriptor arrays.
 fn validate_vertex_layout(vertex_layout: &crate::types::VertexBufferLayout) -> Result<()> {
     if vertex_layout.attributes.is_empty() {
         return Ok(());
     }
     anyhow::ensure!(
-        vertex_layout.stride > 0 && vertex_layout.stride <= 2048,
-        "vertex stride {} is outside 1..=2048",
+        vertex_layout.stride > 0 && vertex_layout.stride <= MAX_VERTEX_STRIDE,
+        "vertex stride {} is outside 1..={MAX_VERTEX_STRIDE}",
         vertex_layout.stride
     );
     let mut seen: u32 = 0;

@@ -108,6 +108,8 @@ pub(super) struct MockShared {
 #[expect(dead_code)]
 pub(super) struct MockDevice {
     pub(super) adapter_id: u32,
+    /// Effective per-category bindless capacity (requested or default).
+    pub(super) bindless_capacity: u32,
     pub(super) timeline_next: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(super) submission_worker:
         std::sync::Arc<crate::backend::submission_worker::SubmissionWorker>,

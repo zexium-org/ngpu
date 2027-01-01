@@ -1,6 +1,6 @@
 use super::super::super::{DeviceHandle, SurfaceHandle};
 use super::super::objc_id::id;
-use super::super::types::{MAX_FRAMES_IN_FLIGHT, MetalState, SurfaceState};
+use super::super::types::{MetalState, SurfaceState};
 use crate::checked::sat_u32_from_f64;
 use crate::sync::MutexExt;
 use crate::types::PresentMode;
@@ -23,6 +23,16 @@ pub(in crate::backend::metal) fn create(
         config.depth_format.is_none(),
         "Metal surfaces do not support a depth buffer"
     );
+    let frames_in_flight = config.resolved_frames_in_flight();
+    // CAMetalLayer's drawable pool holds at most three drawables
+    // (maximumDrawableCount is 2..=3); a deeper ring could never
+    // have that many frames out, so reject instead of clamping.
+    anyhow::ensure!(
+        frames_in_flight.get() <= 3,
+        "Metal frames_in_flight {} exceeds the CAMetalLayer drawable limit of 3",
+        frames_in_flight.get()
+    );
+    let slot_count = frames_in_flight.get() as usize;
     let logical_device = state
         .devices
         .logical
@@ -39,6 +49,9 @@ pub(in crate::backend::metal) fn create(
             logical_device,
             config.alpha_mode,
             config.format_preference,
+            // One-frame rings still need the two-drawable
+            // minimum pool; the slot wait enforces the depth.
+            slot_count.max(2),
         );
         let (fw, fh) = super::layer::view_pixel_size(view);
         if fw > 0.0 && fh > 0.0 {
@@ -50,8 +63,8 @@ pub(in crate::backend::metal) fn create(
 
     // Partial reservation failure returns the slots taken so far (never
     // encoded or bound) and the layer retain from install.
-    let mut reserved: Vec<u32> = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-    for _ in 0..MAX_FRAMES_IN_FLIGHT {
+    let mut reserved: Vec<u32> = Vec::with_capacity(slot_count);
+    for _ in 0..slot_count {
         match logical_device
             .resource_registry
             .reserve_storage_image_slot()
@@ -70,20 +83,7 @@ pub(in crate::backend::metal) fn create(
             }
         }
     }
-    let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = match reserved.try_into() {
-        Ok(slots) => slots,
-        Err(reserved) => {
-            for local in reserved {
-                logical_device
-                    .resource_registry
-                    .free_slot(super::super::types::MetalSlotKey::StorageImage(local));
-            }
-            unsafe {
-                let (): () = msg_send![layer, release];
-            }
-            anyhow::bail!("surface slot reservation count mismatch");
-        }
-    };
+    let bindless_storage_slots = reserved;
 
     let handle = state.resources.next_surface_handle;
     state.resources.next_surface_handle += 1;
@@ -95,15 +95,16 @@ pub(in crate::backend::metal) fn create(
             width,
             height,
             format,
+            frames_in_flight,
             current_frame: 0,
             layer: layer.cast::<std::ffi::c_void>(),
             #[cfg(target_os = "ios")]
             ios_hosted_as_sublayer: installed.hosted_as_sublayer,
-            drawable_slots: std::array::from_fn(|_| None),
-            drawable_texture_handles: std::array::from_fn(|_| None),
+            drawable_slots: vec![None; slot_count],
+            drawable_texture_handles: vec![None; slot_count],
             current_texture_handle: None,
             bindless_storage_slots,
-            bindless_slot_last_use: [0; MAX_FRAMES_IN_FLIGHT],
+            bindless_slot_last_use: vec![0; slot_count],
             present_mode: PresentMode::Auto,
             frame_pending_gpu_commands: Vec::new(),
             pending_acquire_count: 0,
@@ -134,20 +135,13 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, surface: Surfac
         current_texture_handle,
         layer,
     ) = state.resources.surfaces.get(&surface).map_or(
-        (
-            None,
-            None,
-            [None; MAX_FRAMES_IN_FLIGHT],
-            [None; MAX_FRAMES_IN_FLIGHT],
-            None,
-            None,
-        ),
+        (None, None, Vec::new(), Vec::new(), None, None),
         |s| {
             (
                 Some(s.device_handle),
-                Some(s.bindless_storage_slots),
-                s.drawable_texture_handles,
-                s.drawable_slots,
+                Some(s.bindless_storage_slots.clone()),
+                s.drawable_texture_handles.clone(),
+                s.drawable_slots.clone(),
                 s.current_texture_handle,
                 Some(s.layer),
             )

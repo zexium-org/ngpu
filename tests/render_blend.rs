@@ -141,7 +141,14 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
         flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
         mip_levels: 1,
     })?;
-    let mut ring = ReadbackRing::new(device, queue, SIZE, SIZE, FORMAT)?;
+    let mut ring = ReadbackRing::new(
+        device,
+        queue,
+        SIZE,
+        SIZE,
+        FORMAT,
+        std::num::NonZeroUsize::new(3).expect("non-zero"),
+    )?;
 
     let mut encoder = device.create_command_encoder(Some("render_blend"));
     {

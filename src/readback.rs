@@ -1,4 +1,5 @@
-//! 3-slot texture readback ring: record next frame without waiting.
+//! Texture readback ring with a caller-chosen slot count: record the
+//! next frame without waiting while earlier copies are in flight.
 //! `record_copy` -> submit -> `commit` -> later `try_read`.
 
 use crate::api::{
@@ -8,8 +9,6 @@ use crate::backend::BarrierResource;
 use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
 use crate::types::TextureFormat;
-
-pub const READBACK_SLOTS: usize = 3;
 
 /// Ticket for a recorded copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +35,9 @@ pub struct ReadbackRing {
 }
 
 impl ReadbackRing {
-    /// Allocate a ring for `width` x `height` `format`.
+    /// Allocate a ring of `slots` staging buffers for `width` x
+    /// `height` `format`. More slots let more copies stay in flight
+    /// before `record_copy` reports the ring full.
     ///
     /// # Errors
     /// Zero dimension or staging allocation fails.
@@ -46,11 +47,13 @@ impl ReadbackRing {
         width: u32,
         height: u32,
         format: TextureFormat,
+        slots: std::num::NonZeroUsize,
     ) -> Result<Self> {
-        Self::for_extent(device, queue, (width, height, format), 0)
+        Self::for_extent(device, queue, (width, height, format), 0, slots)
     }
 
-    /// Allocate a ring for `texture`'s `mip_level`.
+    /// Allocate a ring of `slots` staging buffers for `texture`'s
+    /// `mip_level`.
     ///
     /// # Errors
     /// `mip_level` out of range or staging allocation fails.
@@ -59,13 +62,20 @@ impl ReadbackRing {
         queue: &Queue,
         texture: &Texture,
         mip_level: u32,
+        slots: std::num::NonZeroUsize,
     ) -> Result<Self> {
         let (width, height) = texture.mip_extent(mip_level).ok_or_else(|| {
             NgpuError::Validation(format!(
                 "mip_level {mip_level} is out of range for the texture"
             ))
         })?;
-        Self::for_extent(device, queue, (width, height, texture.format()), mip_level)
+        Self::for_extent(
+            device,
+            queue,
+            (width, height, texture.format()),
+            mip_level,
+            slots,
+        )
     }
 
     fn for_extent(
@@ -73,6 +83,7 @@ impl ReadbackRing {
         queue: &Queue,
         (width, height, format): (u32, u32, TextureFormat),
         mip_level: u32,
+        slots: std::num::NonZeroUsize,
     ) -> Result<Self> {
         if width == 0 || height == 0 {
             return Err(NgpuError::Validation(
@@ -89,13 +100,17 @@ impl ReadbackRing {
             ..footprint
         })
         .map_err(crate::error::NgpuError::from_backend)?;
+        let mut slot_vec = Vec::new();
+        slot_vec.try_reserve_exact(slots.get()).map_err(|error| {
+            NgpuError::Validation(format!("readback slot count too large: {error}"))
+        })?;
         let mut ring = Self {
             queue: queue.clone(),
             layout,
-            slots: Vec::with_capacity(READBACK_SLOTS),
+            slots: slot_vec,
             next: 0,
         };
-        for _ in 0..READBACK_SLOTS {
+        for _ in 0..slots.get() {
             let allocated = {
                 let backend = backend_of(runtime);
                 backend.alloc_texture_readback_staging(runtime.inner.handle, layout)
@@ -147,7 +162,7 @@ impl ReadbackRing {
             })?;
         encoder.copy_texture_to_staging(texture, slot.staging, layout);
         slot.state = SlotState::Recorded;
-        self.next = (index + 1) % READBACK_SLOTS;
+        self.next = (index + 1) % self.slots.len();
         Ok(ReadbackTicket(index))
     }
 

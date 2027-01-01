@@ -3,9 +3,9 @@
 //! One allocation per resource exhausts allocation limits and fragments VRAM. A block is
 //! cut into equal slots of `stride = align_up(size, alignment)`; a resource sits at `index * stride`.
 //! A class with `n` live blocks grows by `2^n` slots (capped by [`MAX_HEAP_SLOTS_LOG2`] and
-//! [`MAX_HEAP_BYTES`]); sizing from live blocks is also the decay, so a transient peak does
+//! the retained budget); sizing from live blocks is also the decay, so a transient peak does
 //! not make every future block maximal. Emptied blocks are retained only within byte budgets
-//! ([`MAX_RETAINED_EMPTY_BYTES_PER_CLASS`], [`MAX_RETAINED_EMPTY_BYTES_TOTAL`]); over-budget
+//! (the device retained-memory budget, a quarter of it per class); over-budget
 //! blocks are freed by the caller and empty classes removed. Blocks are freed only from
 //! [`SlotHeaps::release`], after the last resource's GPU use retired.
 
@@ -14,14 +14,13 @@ use anyhow::Result;
 use std::collections::HashMap;
 
 const MAX_HEAP_SLOTS_LOG2: u32 = 5;
-const MAX_HEAP_BYTES: u64 = 256 << 20;
-/// Empty bytes retained per class: one 4K RGBA8 slot (~33 MiB) with headroom; larger single slots still retain one (see [`retained_empty_cap`]).
-pub const MAX_RETAINED_EMPTY_BYTES_PER_CLASS: u64 = 64 << 20;
-/// Empty bytes retained across all classes: one maximal block, shared.
-pub const MAX_RETAINED_EMPTY_BYTES_TOTAL: u64 = 256 << 20;
 
-pub fn retained_empty_cap(stride: u64) -> u64 {
-    MAX_RETAINED_EMPTY_BYTES_PER_CLASS.max(stride)
+/// Empty bytes retained per class: a quarter of the device
+/// retained-memory budget (64 MiB at the 256 MiB default: one 4K
+/// RGBA8 slot, ~33 MiB, with headroom). A larger single slot still
+/// retains one block, subject to the total budget.
+pub fn retained_empty_cap(stride: u64, retained_budget: u64) -> u64 {
+    (retained_budget / 4).max(stride)
 }
 
 /// Equal keys are interchangeable in a slot; `kind` separates incompatible memory (Vulkan memory type, D3D12 heap flags).
@@ -141,20 +140,32 @@ pub enum AcquireOutcome<M> {
 pub struct SlotHeaps<M> {
     classes: HashMap<ClassKey, Class<M>>,
     retained_empty_bytes: u64,
+    /// Device retained-memory budget: total empty bytes retained
+    /// across classes, and the largest block growth targets.
+    retained_budget: u64,
 }
 
-impl<M> Default for SlotHeaps<M> {
-    fn default() -> Self {
+impl<M> SlotHeaps<M> {
+    pub fn new(retained_budget: u64) -> Self {
         Self {
             classes: HashMap::new(),
             retained_empty_bytes: 0,
+            retained_budget,
         }
     }
 }
 
-pub fn next_slot_count(live_blocks: u32, stride: u64) -> u32 {
+impl<M> Default for SlotHeaps<M> {
+    fn default() -> Self {
+        Self::new(crate::runtime::DEFAULT_RETAINED_MEMORY_BUDGET.get())
+    }
+}
+
+/// Slots in the next block: geometric growth, capped so one block
+/// does not exceed the retained budget (256 MiB at the default).
+pub fn next_slot_count(live_blocks: u32, stride: u64, retained_budget: u64) -> u32 {
     let by_growth = 1_u32 << live_blocks.min(MAX_HEAP_SLOTS_LOG2);
-    let by_bytes = u32::try_from(MAX_HEAP_BYTES / stride.max(1))
+    let by_bytes = u32::try_from(retained_budget / stride.max(1))
         .unwrap_or(u32::MAX)
         .max(1);
     by_growth.min(by_bytes)
@@ -214,7 +225,7 @@ impl<M: Clone> SlotHeaps<M> {
         class.reserved_blocks = class.reserved_blocks.saturating_add(1);
         AcquireOutcome::Reserve(Reservation {
             key,
-            slot_count: next_slot_count(live_blocks, stride),
+            slot_count: next_slot_count(live_blocks, stride, self.retained_budget),
         })
     }
 
@@ -315,11 +326,11 @@ impl<M: Clone> SlotHeaps<M> {
         };
         let fits = class_retained
             .checked_add(emptied_bytes)
-            .is_some_and(|total| total <= retained_empty_cap(stride))
+            .is_some_and(|total| total <= retained_empty_cap(stride, self.retained_budget))
             && self
                 .retained_empty_bytes
                 .checked_add(emptied_bytes)
-                .is_some_and(|total| total <= MAX_RETAINED_EMPTY_BYTES_TOTAL);
+                .is_some_and(|total| total <= self.retained_budget);
         if fits {
             if let Some(class) = self.classes.get_mut(&slot.class) {
                 class.retained_empty_bytes += emptied_bytes;
@@ -388,11 +399,11 @@ mod tests {
 
     #[test]
     fn slot_count_is_capped_by_growth_limit_and_block_bytes() {
-        assert_eq!(next_slot_count(0, 1), 1);
-        assert_eq!(next_slot_count(3, 1), 8);
-        assert_eq!(next_slot_count(30, 1), 32);
-        assert_eq!(next_slot_count(30, 100 << 20), 2);
-        assert_eq!(next_slot_count(30, 300 << 20), 1);
+        assert_eq!(next_slot_count(0, 1, 256 << 20), 1);
+        assert_eq!(next_slot_count(3, 1, 256 << 20), 8);
+        assert_eq!(next_slot_count(30, 1, 256 << 20), 32);
+        assert_eq!(next_slot_count(30, 100 << 20, 256 << 20), 2);
+        assert_eq!(next_slot_count(30, 300 << 20, 256 << 20), 1);
     }
 
     #[test]
@@ -482,7 +493,7 @@ mod tests {
             freed.extend(heaps.release(&placement.slot));
         }
         assert_eq!(freed, vec![4]);
-        assert_eq!(heaps.retained_empty_bytes, MAX_RETAINED_EMPTY_BYTES_TOTAL);
+        assert_eq!(heaps.retained_empty_bytes, 256 << 20);
         assert_eq!(heaps.classes.len(), 4);
     }
 
@@ -578,6 +589,25 @@ mod tests {
             panic!("released slot must place directly");
         };
         assert_eq!((again.memory, again.offset), (7, 0));
+    }
+
+    #[test]
+    fn retained_budget_scales_class_and_total_caps() {
+        // Budget 64 MiB: per-class cap 16 MiB, total cap 64 MiB.
+        assert_eq!(retained_empty_cap(1 << 20, 64 << 20), 16 << 20);
+        assert_eq!(next_slot_count(30, 16 << 20, 64 << 20), 4);
+        let mut heaps = SlotHeaps::<u32>::new(64 << 20);
+        let mut placed = Vec::new();
+        for class in 0..3_u32 {
+            let k = ClassKey::new(class, 32 << 20, 1 << 20);
+            placed.push(heaps.acquire(k, |_| Ok(class)).unwrap());
+        }
+        let mut freed = Vec::new();
+        for placement in &placed {
+            freed.extend(heaps.release(&placement.slot));
+        }
+        assert_eq!(freed, vec![2]);
+        assert_eq!(heaps.retained_empty_bytes, 64 << 20);
     }
 
     #[test]

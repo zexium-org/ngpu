@@ -1,6 +1,6 @@
 use super::super::super::{DeviceHandle, TextureHandle};
 use super::super::mtl;
-use super::super::types::{MetalState, ResourceRegistry, TextureState};
+use super::super::types::{MetalState, TextureState};
 use super::super::utils::format_to_mtl;
 use super::allocate::encode_texture_slot;
 use anyhow::{Context, Result};
@@ -145,9 +145,9 @@ fn import_planes(
         // destroyed by the caller.
         let local = logical_device.resource_registry.register_texture(handle)?;
         if let Err(error) = encode_texture_slot(
-            &logical_device.argument_buffer,
+            logical_device,
             &logical_device.texture_encoder,
-            ResourceRegistry::texture_global_index(local),
+            logical_device.resource_registry.texture_global_index(local),
             &texture,
         ) {
             for key in logical_device

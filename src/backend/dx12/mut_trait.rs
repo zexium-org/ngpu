@@ -50,9 +50,13 @@ impl GpuBackendMut for Dx12Backend {
         device::adapter_capabilities(&self.state.adapters, adapter_id)
     }
 
-    fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
+    fn create_device(
+        &mut self,
+        adapter_id: u32,
+        params: crate::backend::DeviceCreateParams,
+    ) -> Result<DeviceHandle> {
         let _lifetime = DEVICE_LIFETIME_LOCK.lock_unpoisoned();
-        device::create(&mut self.state, adapter_id)
+        device::create(&mut self.state, adapter_id, params)
     }
 
     fn destroy_device(&mut self, device_handle: DeviceHandle) {
@@ -406,6 +410,7 @@ impl GpuBackendMut for Dx12Backend {
             let mut sc = sc_arc.lock_unpoisoned();
             if sc.device == device_handle {
                 sc.staging_belt.trim();
+                sc.texture_staging_pool.trim();
             }
         }
     }
@@ -424,10 +429,14 @@ impl GpuBackendMut for Dx12Backend {
 
     fn max_bindless_slots_per_category(
         &self,
-        _device_handle: DeviceHandle,
+        device_handle: DeviceHandle,
         category: crate::types::ResourceCategory,
     ) -> u32 {
-        types::ResourceRegistry::max_slots(category)
+        self.state
+            .devices
+            .logical
+            .get(&device_handle)
+            .map_or(0, |ld| ld.resource_registry.max_slots(category))
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {

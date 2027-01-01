@@ -1,5 +1,5 @@
 use super::super::mtl;
-use super::super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
+use super::super::types::LogicalDevice;
 use crate::frame_table::{RowChoice, RowState, choose_row, row_capacity_words};
 use crate::timeline::TimelineValue;
 use anyhow::{Context, Result};
@@ -148,10 +148,11 @@ fn encode_row_slot(ld: &LogicalDevice, table_slot: u32, source: &mtl::Buffer) ->
     let encoded_length = mtl::u64_from_ns(ld.argument_encoder.encoded_length());
     let offset = u64::from(table_slot) * encoded_length;
     anyhow::ensure!(
-        offset + encoded_length <= ARGUMENT_BUFFER_SIZE,
+        offset + encoded_length <= ld.argument_buffer_size,
         "frame table row slot {table_slot} exceeds argument buffer"
     );
     ld.argument_encoder
         .encode_buffer(ld.argument_buffer.as_ref(), offset, source.as_ref());
+    ld.mark_argument_dirty(offset, encoded_length);
     Ok(())
 }

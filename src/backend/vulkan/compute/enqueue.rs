@@ -117,6 +117,7 @@ pub(super) fn enqueue_compute_submission(
     register_submit_timeline(ld, signal_value, false, ctx);
 
     let mut used_slots = collect_slot_keys_from_gpu_commands(
+        ld.resource_registry.capacity(),
         commands,
         view.compute_pipelines,
         view.rt_pipelines,
@@ -239,7 +240,12 @@ pub(super) fn enqueue_graph_submission(
         belt_session,
         ..
     } = uploads;
+    let bindless_capacity = view
+        .devices
+        .get(&device_handle)
+        .map_or(0, |ld| ld.resource_registry.capacity());
     let mut used_slots = collect_slot_keys_from_graph_commands(
+        bindless_capacity,
         commands,
         view.compute_pipelines,
         view.rt_pipelines,

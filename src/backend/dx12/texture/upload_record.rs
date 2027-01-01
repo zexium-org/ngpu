@@ -95,7 +95,8 @@ pub(in crate::backend::dx12) fn write_region(
     data: &[u8],
 ) -> Result<()> {
     let staged = {
-        let mut pool = super::super::staging::TextureStagingPool::new();
+        // One-shot pool: retain nothing past this upload.
+        let mut pool = super::super::staging::TextureStagingPool::new(0);
         stage_texture_upload_region(
             &state.devices.logical,
             &state.resources.textures.read_unpoisoned().entries,

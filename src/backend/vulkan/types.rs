@@ -14,8 +14,8 @@ mod state;
 
 pub use deletion::{DeletionQueue, DeviceDeletionQueue, PendingDeletion, destroy_pending_deletion};
 pub use device::{
-    ComputeQueueTopology, EnabledDeviceExtensions, LogicalDevice, MAX_CONTEXT_COMPUTE_QUEUES,
-    PhysicalDeviceInfo, SubmissionContext, TimelineWaitTarget,
+    ComputeQueueTopology, EnabledDeviceExtensions, LogicalDevice, PhysicalDeviceInfo,
+    SubmissionContext, TimelineWaitTarget,
 };
 pub use layout::{LayoutJournal, layout_stage_access};
 #[expect(
@@ -26,8 +26,7 @@ pub use limits::{AccelLimits, DescriptorUpdateAfterBindLimits, MeshLimits};
 pub use limits::{DeviceLimits, ImageFormatLimits, scratch_address_offset};
 pub(super) use registry::snapshot_context_completed_values;
 pub use registry::{
-    DescriptorRegistry, MAX_BINDLESS_RESOURCES, ResourceRegistry, SlotKey, TextureSlots,
-    bindless_bindings,
+    DescriptorRegistry, ResourceRegistry, SlotKey, TextureSlots, bindless_bindings,
 };
 pub use resource_state::{
     ALL_DEPTH_FORMATS, AccelState, BufferState, BufferStateFlags, ComputePipelineState,
@@ -38,7 +37,7 @@ pub use resource_state::{
 pub(super) use state::ComputeFencePoolEntry;
 pub use state::ExternalImageOwner;
 pub use state::{
-    AccelTable, BufferTable, ComputePipelineTable, FrameSync, MAX_FRAMES_IN_FLIGHT, PipelineTable,
+    AccelTable, BufferTable, ComputePipelineTable, FrameSync, PipelineTable,
     RayTracingPipelineTable, RenderTargetTable, SamplerTable, ScratchTextureSlot, ShaderTable,
     SharedAccelTable, SharedBufferTable, SharedComputePipelineTable, SharedContextFrameTable,
     SharedContextMap, SharedLogicalDevice, SharedPipelineTable, SharedRayTracingPipelineTable,

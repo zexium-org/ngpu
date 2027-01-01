@@ -457,6 +457,9 @@ impl Runtime {
         let mut caps = self.inner.adapter.capabilities();
         caps.compute_partition_split = self.inner.compute_partition_split;
         caps.storage_binding_range = self.inner.storage_binding_range;
+        if let Some(page_size) = self.inner.backend.buffer_page_size(self.inner.handle) {
+            caps.buffer_page_size = page_size;
+        }
         caps
     }
 
@@ -615,7 +618,10 @@ impl Runtime {
         };
         let (handle, validation) = {
             let b = &backend;
-            (b.create_device(adapter.id())?, b.validation())
+            (
+                b.create_device(adapter.id(), Default::default())?,
+                b.validation(),
+            )
         };
 
         let mut registry = ShaderLibraryRegistry::new();

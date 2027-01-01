@@ -2,17 +2,16 @@ use super::helpers::{resolve_present_mode, wait_for_gpu};
 use super::{
     Context, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, Dx12State, ID3D12Resource, IDXGISwapChain3,
-    MAX_FRAMES_IN_FLIGHT, Result, SurfaceHandle, TextureFormat, TextureHandle, dxgi_to_format,
-    saturating_u32, texture,
+    Result, SurfaceHandle, TextureFormat, TextureHandle, dxgi_to_format, texture,
 };
 
-fn collect_backbuffers(swapchain: &IDXGISwapChain3) -> Result<Vec<ID3D12Resource>> {
-    let mut buffers = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-    for i in 0..MAX_FRAMES_IN_FLIGHT {
-        buffers.push(
-            unsafe { swapchain.GetBuffer(saturating_u32(i)) }
-                .context("Failed to get swapchain buffer")?,
-        );
+fn collect_backbuffers(
+    swapchain: &IDXGISwapChain3,
+    buffer_count: u32,
+) -> Result<Vec<ID3D12Resource>> {
+    let mut buffers = Vec::with_capacity(buffer_count as usize);
+    for i in 0..buffer_count {
+        buffers.push(unsafe { swapchain.GetBuffer(i) }.context("Failed to get swapchain buffer")?);
     }
     Ok(buffers)
 }
@@ -27,13 +26,17 @@ pub(in crate::backend::dx12) fn resize(
         width > 0 && height > 0,
         "DX12 surface resize requires a nonzero size (zero area is Occluded at the API layer)"
     );
-    let (device_handle, surface_format) = {
+    let (device_handle, surface_format, buffer_count) = {
         let surface = state
             .resources
             .surfaces
             .get(&surface_handle)
             .context("Invalid surface handle")?;
-        (surface.device_handle, surface.format)
+        (
+            surface.device_handle,
+            surface.format,
+            surface.swapchain_buffer_count(),
+        )
     };
 
     // Drain worker, context queues, and device queue before touching
@@ -72,17 +75,11 @@ pub(in crate::backend::dx12) fn resize(
     };
 
     if let Err(e) = unsafe {
-        swapchain.ResizeBuffers(
-            saturating_u32(MAX_FRAMES_IN_FLIGHT),
-            width,
-            height,
-            surface_format,
-            resize_flags,
-        )
+        swapchain.ResizeBuffers(buffer_count, width, height, surface_format, resize_flags)
     } {
         // Restore the old backbuffers so the surface stays usable at its
         // previous size instead of half-destroyed.
-        match collect_backbuffers(&swapchain) {
+        match collect_backbuffers(&swapchain, buffer_count) {
             Ok(buffers) => {
                 if let Some(surface) = state.resources.surfaces.get_mut(&surface_handle) {
                     surface.render_targets = buffers;
@@ -97,7 +94,7 @@ pub(in crate::backend::dx12) fn resize(
         return Err(e).context("Failed to resize swapchain");
     }
 
-    let buffers = collect_backbuffers(&swapchain)?;
+    let buffers = collect_backbuffers(&swapchain, buffer_count)?;
 
     let scratch_destroy: Vec<TextureHandle> = {
         let surface = state
@@ -118,7 +115,7 @@ pub(in crate::backend::dx12) fn resize(
             .iter_mut()
             .filter_map(std::option::Option::take)
             .collect();
-        surface.compute_scratch_textures = vec![None; MAX_FRAMES_IN_FLIGHT];
+        surface.compute_scratch_textures = vec![None; buffer_count as usize];
         scratch
     };
     for h in scratch_destroy {

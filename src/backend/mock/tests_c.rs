@@ -8,7 +8,7 @@ use super::*;
 #[test]
 fn test_compute_bind_resources_recording() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
 
     let buffer1 = backend
         .create_buffer(
@@ -64,7 +64,7 @@ fn test_compute_bind_resources_recording() {
 #[test]
 fn submit_graph_does_not_cpu_wait() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let target = backend
         .create_render_target_with_depth(device, &rgba_target(8, 8))
         .unwrap();
@@ -135,7 +135,7 @@ fn acquire_release_pairs_on_mock() {
     }
 
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())
@@ -197,7 +197,7 @@ fn surface_frame_signals_stay_on_presenting_context() {
     }
 
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let ctx_a = backend.create_context(device).unwrap();
     let ctx_b = backend.create_context(device).unwrap();
     let surface = backend
@@ -260,7 +260,7 @@ fn counter_zero_after_resize() {
     }
 
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())
@@ -313,7 +313,7 @@ fn abandon_frame_settles_pending_and_signals_return_once() {
     }
 
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let surface = backend
         .create_surface(device, &MockWindow, &MockWindow, &surface_config())
@@ -354,7 +354,7 @@ fn abandon_frame_settles_pending_and_signals_return_once() {
 #[test]
 fn destroy_context_floors_device_retired_when_signaled_lags_submitted() {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let ctx = backend.create_context(device).unwrap();
     {
         let state = backend.context_arc(ctx).expect("context exists");

@@ -2,7 +2,7 @@ use super::super::TextureHandle;
 use super::super::{DeviceHandle, RenderTargetHandle};
 use super::mtl;
 use super::render_commands::{create_render_pass, record};
-use super::types::{MetalState, RenderTargetState};
+use super::types::{MAX_TEXTURE_DIMENSION_2D, MetalState, RenderTargetState};
 use super::utils::format_to_mtl;
 use crate::types::{ColorPassOps, RenderTargetSpec, TextureFlags, TextureKind};
 use anyhow::{Context, Result};
@@ -114,8 +114,11 @@ pub(super) fn create_with_depth(
 ) -> Result<RenderTargetHandle> {
     let (width, height) = (spec.width, spec.height);
     anyhow::ensure!(
-        width > 0 && height > 0 && width <= 16384 && height <= 16384,
-        "render target extent {width}x{height} is outside 1..=16384"
+        width > 0
+            && height > 0
+            && width <= MAX_TEXTURE_DIMENSION_2D
+            && height <= MAX_TEXTURE_DIMENSION_2D,
+        "render target extent {width}x{height} is outside 1..={MAX_TEXTURE_DIMENSION_2D}"
     );
     anyhow::ensure!(
         (1..=crate::types::MAX_COLOR_TARGETS).contains(&spec.color_formats.len()),

@@ -4,7 +4,7 @@
 //! scratch images are `CONCURRENT`, so barriers suffice (no ownership transfer).
 //! The graphics path still renders directly to the swapchain image.
 
-use super::super::types::{self, MAX_FRAMES_IN_FLIGHT, SharedTextureTable, SurfaceState};
+use super::super::types::{self, SharedTextureTable, SurfaceState};
 use super::super::{DeviceHandle, SurfaceHandle};
 use crate::backend::vulkan::sys;
 use crate::handle_map::HandleMapExt;
@@ -72,7 +72,9 @@ fn release_swapchain_resources(
         unregister_swapchain_texture(devices, textures, texture_handle);
     }
 
-    let empty_slots = (0..MAX_FRAMES_IN_FLIGHT).map(|_| None).collect();
+    let empty_slots = (0..surface_state.frames_in_flight.get())
+        .map(|_| None)
+        .collect();
     for slot in std::mem::replace(&mut surface_state.scratch_texture_slots, empty_slots)
         .into_iter()
         .flatten()
@@ -152,6 +154,7 @@ struct ResizeTarget {
     present_mode: sys::VkPresentModeKHR,
     requested_present_mode: PresentMode,
     usage: sys::ImageUsage,
+    frames_in_flight: std::num::NonZeroU32,
     unchanged: bool,
 }
 
@@ -218,6 +221,7 @@ fn resolve_resize_target(
         present_mode: vk_present_mode,
         requested_present_mode,
         usage: swapchain_usage(&capabilities)?,
+        frames_in_flight: surface_state.frames_in_flight,
         unchanged,
     })
 }
@@ -240,6 +244,7 @@ fn build_new_swapchain<'a>(
         target.composite_alpha,
         target.usage,
         target.old_swapchain,
+        target.frames_in_flight,
     );
     let mut new = NewSwapchain {
         armed: true,

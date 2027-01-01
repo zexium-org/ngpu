@@ -343,9 +343,9 @@ fn ngpu_std_hash_sensitive_to_content() {
 }
 
 #[test]
-fn reflection_stride_schema_is_v9() {
+fn reflection_stride_schema_is_v10() {
     assert_eq!(
-        REFLECTION_STRIDE_SCHEMA, "bind-stride-v9",
+        REFLECTION_STRIDE_SCHEMA, "bind-stride-v10",
         "schema must be v9 after Interlocked storage-cell stride extraction"
     );
 }

@@ -6,9 +6,8 @@ use super::{
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, DeviceHandle, Dx12State, FrameSync, GetClientRect, HWND,
     ID3D12CommandAllocator, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
-    IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3, Interface, MAX_FRAMES_IN_FLIGHT, RECT,
-    RawWindowHandle, Result, SendSyncHandle, SurfaceHandle, SurfaceState, TextureHandle,
-    saturating_u32, texture,
+    IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3, Interface, RECT, RawWindowHandle, Result,
+    SendSyncHandle, SurfaceHandle, SurfaceState, TextureHandle, swapchain_buffer_count, texture,
 };
 
 /// Swapchain is `B8G8R8A8_UNORM` opaque: other preferences fall back to it, and
@@ -32,6 +31,15 @@ pub(in crate::backend::dx12) fn create(
         "DX12 surfaces do not support a depth buffer"
     );
     let present_mode = resolve_present_mode(config.present_mode, state.allow_tearing)?;
+    let frames_in_flight = config.resolved_frames_in_flight();
+    // DXGI flip-model BufferCount and SetMaximumFrameLatency both
+    // cap at 16; reject instead of clamping the requested depth.
+    anyhow::ensure!(
+        frames_in_flight.get() <= 16,
+        "DX12 frames_in_flight {} exceeds the DXGI flip-model limit of 16",
+        frames_in_flight.get()
+    );
+    let buffer_count = swapchain_buffer_count(frames_in_flight);
     let logical_device = state
         .devices
         .logical
@@ -72,7 +80,7 @@ pub(in crate::backend::dx12) fn create(
             Quality: 0,
         },
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        BufferCount: saturating_u32(MAX_FRAMES_IN_FLIGHT),
+        BufferCount: buffer_count,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
         AlphaMode: DXGI_ALPHA_MODE_UNSPECIFIED,
@@ -98,7 +106,7 @@ pub(in crate::backend::dx12) fn create(
         let sc2: IDXGISwapChain2 = swapchain
             .cast()
             .context("Failed to cast swapchain to IDXGISwapChain2")?;
-        unsafe { sc2.SetMaximumFrameLatency(saturating_u32(MAX_FRAMES_IN_FLIGHT)) }
+        unsafe { sc2.SetMaximumFrameLatency(frames_in_flight.get()) }
             .context("Failed to set swapchain maximum frame latency")?;
         let handle = unsafe { sc2.GetFrameLatencyWaitableObject() };
         if handle.0.is_null() {
@@ -112,14 +120,14 @@ pub(in crate::backend::dx12) fn create(
     // On early return the waitable handle and backbuffers drop with the
     // locals; no descriptor slots are held.
     let mut render_targets = Vec::new();
-    for i in 0..MAX_FRAMES_IN_FLIGHT {
-        let buffer: ID3D12Resource = unsafe { swapchain.GetBuffer(saturating_u32(i)) }
-            .context("Failed to get swapchain buffer")?;
+    for i in 0..buffer_count {
+        let buffer: ID3D12Resource =
+            unsafe { swapchain.GetBuffer(i) }.context("Failed to get swapchain buffer")?;
         render_targets.push(buffer);
     }
 
     let mut frame_sync = Vec::new();
-    for _ in 0..MAX_FRAMES_IN_FLIGHT {
+    for _ in 0..frames_in_flight.get() {
         let command_allocator: ID3D12CommandAllocator = unsafe {
             logical_device
                 .device
@@ -161,11 +169,12 @@ pub(in crate::backend::dx12) fn create(
             width,
             height,
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            frames_in_flight,
             current_frame: 0,
             current_image_index: None,
             frame_sync,
             current_texture_handle: None,
-            compute_scratch_textures: vec![None; MAX_FRAMES_IN_FLIGHT],
+            compute_scratch_textures: vec![None; buffer_count as usize],
             present_mode,
             frame_latency_waitable,
             pending_frame_compute: Vec::new(),

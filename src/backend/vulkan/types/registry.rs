@@ -10,8 +10,6 @@ use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-pub const MAX_BINDLESS_RESOURCES: u32 = 16384;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SlotKey {
     StorageBuffer(u32),
@@ -304,7 +302,6 @@ const SHARD_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Recycled slots are preferred, bounding the counter under churn. Handle maps
 /// are sharded by multiplicative hash. Lock order: a shard lock is a leaf; no
 /// method holds two shards at once.
-#[derive(Default)]
 pub struct ResourceRegistry {
     pub(super) storage_buffer: SlotAllocator,
     pub(super) uniform_buffer: SlotAllocator,
@@ -328,8 +325,23 @@ fn try_alloc_slot(
 }
 
 impl ResourceRegistry {
-    pub fn new() -> Self {
-        Self::default()
+    /// Every category draws from `0..capacity`, the effective
+    /// per-category bindless capacity resolved at device creation.
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            storage_buffer: SlotAllocator::with_capacity(0, capacity),
+            uniform_buffer: SlotAllocator::with_capacity(0, capacity),
+            sampled_texture: SlotAllocator::with_capacity(0, capacity),
+            storage_image: SlotAllocator::with_capacity(0, capacity),
+            sampler: SlotAllocator::with_capacity(0, capacity),
+            accel: SlotAllocator::with_capacity(0, capacity),
+            shards: std::array::from_fn(|_| Mutex::default()),
+        }
+    }
+
+    /// Effective per-category capacity (all categories share it).
+    pub fn capacity(&self) -> u32 {
+        self.storage_buffer.capacity()
     }
 
     /// Exhaustion in any category drains retired slot reclamations once
@@ -516,6 +528,6 @@ impl ResourceRegistry {
             crate::types::ResourceCategory::Sampler => &self.sampler,
             crate::types::ResourceCategory::Accel => &self.accel,
         };
-        MAX_BINDLESS_RESOURCES.saturating_sub(allocator.live_count())
+        allocator.capacity().saturating_sub(allocator.live_count())
     }
 }

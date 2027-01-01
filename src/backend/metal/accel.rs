@@ -1,5 +1,5 @@
 use super::mtl;
-use super::types::{AccelState, MetalState, ResourceRegistry};
+use super::types::{AccelState, MetalState};
 use super::{AccelerationStructureHandle, DeviceHandle};
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuAccelCreate};
 use crate::sync::MutexExt;
@@ -18,13 +18,15 @@ fn write_bindless(
     local: u32,
 ) -> Result<()> {
     let encoded_length = mtl::u64_from_ns(accel_encoder.encoded_length());
-    let offset = u64::from(ResourceRegistry::accel_global_index(local)) * encoded_length;
+    let offset = u64::from(ld.resource_registry.accel_global_index(local)) * encoded_length;
     anyhow::ensure!(
-        offset + encoded_length <= super::types::ARGUMENT_BUFFER_SIZE,
-        "accel argument buffer overflow: offset {offset} + encoded_length {encoded_length}          exceeds ARGUMENT_BUFFER_SIZE {}",
-        super::types::ARGUMENT_BUFFER_SIZE
+        offset + encoded_length <= ld.argument_buffer_size,
+        "accel argument buffer overflow: offset {offset} + encoded_length {encoded_length} \
+         exceeds argument buffer size {}",
+        ld.argument_buffer_size
     );
     accel_encoder.encode_acceleration_structure(ld.argument_buffer.as_ref(), offset, accel);
+    ld.mark_argument_dirty(offset, encoded_length);
     Ok(())
 }
 

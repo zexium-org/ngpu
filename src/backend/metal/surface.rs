@@ -2,10 +2,11 @@
 //! `nextDrawable` (autorelease pool) and registers the texture in a rotating
 //! bindless slot; `render` uses that drawable, `present` unregisters it.
 //!
-//! Slots rotate over `MAX_FRAMES_IN_FLIGHT` because `acquire` re-encodes the
-//! argument buffer before waiting on the previous frame, which would overwrite a
-//! slot the GPU still reads (page fault). Each slot also records its last present
-//! timeline; `acquire` waits for it, since the CPU can run 3+ frames ahead.
+//! Slots rotate over the surface's `frames_in_flight` because `acquire`
+//! re-encodes the argument buffer before waiting on the previous frame, which
+//! would overwrite a slot the GPU still reads (page fault). Each slot also
+//! records its last present timeline; `acquire` waits for it, since the CPU
+//! can run a full ring ahead.
 
 mod acquire;
 mod config;

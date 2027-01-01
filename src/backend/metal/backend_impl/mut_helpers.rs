@@ -77,6 +77,14 @@ pub(super) fn reset_buffer_heaps(backend: &MetalBackend, device: DeviceHandle) {
             .lock_unpoisoned()
             .reset_for_frame();
     }
+    // Same staging trim as the other backends (GPU is idle here).
+    for sc_arc in state.contexts.map.values() {
+        let mut sc = sc_arc.lock_unpoisoned();
+        if sc.device == device {
+            sc.staging_belt.trim();
+            sc.texture_staging_pool.trim();
+        }
+    }
 }
 
 pub(super) fn ensure_buffer_heap_capacity(

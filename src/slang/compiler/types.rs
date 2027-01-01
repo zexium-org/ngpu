@@ -85,9 +85,11 @@ pub struct ShaderReflection {
     pub binding_element_strides: Vec<Option<u32>>,
     /// Per-entry graphics stage I/O (vertex attributes, interpolants, fragment outputs).
     pub stage_interfaces: Vec<crate::slang::graphics_link::StageInterface>,
-    /// Size in bytes of the ray payload struct declared by a miss /
-    /// closest-hit entry point (`inout` payload parameter), from Slang
-    /// reflection. `None` when the shader declares no ray payload.
+    /// Uniform-layout extent in bytes of the ray payload struct
+    /// declared by a miss / closest-hit entry point (`inout`
+    /// payload parameter), from Slang reflection. Exact for common
+    /// shapes, an upper bound under constant-buffer packing.
+    /// `None` when the shader declares no ray payload.
     /// DX12 derives `MaxPayloadSizeInBytes` from this instead of a
     /// fixed cap; Vulkan reads the size from SPIR-V itself.
     pub ray_payload_size: Option<u32>,

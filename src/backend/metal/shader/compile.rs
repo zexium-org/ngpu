@@ -246,13 +246,14 @@ fn compile_scratch_library(
     scratch: &CompileScratch,
     shader_stage: SlangStage,
 ) -> Result<(Library, Option<crate::slang::ShaderReflection>)> {
-    let supports_raytracing = state
-        .devices
-        .logical
-        .get(&scratch.device_handle)
-        .context("Shader's device no longer valid")?
-        .device
-        .supportsRaytracing();
+    let (supports_raytracing, bindless_capacity) = {
+        let ld = state
+            .devices
+            .logical
+            .get(&scratch.device_handle)
+            .context("Shader's device no longer valid")?;
+        (ld.device.supportsRaytracing(), ld.bindless_capacity)
+    };
     let mtl_dev = state
         .devices
         .logical
@@ -261,11 +262,17 @@ fn compile_scratch_library(
         .device
         .clone();
     let search_path_refs: Vec<&str> = scratch.search_paths.iter().map(String::as_str).collect();
+    // The bindless array size must match this device's argument
+    // buffer, so the capacity define is backend-owned: a caller
+    // define of the same name is replaced, never honoured.
+    let bindless_capacity = bindless_capacity.to_string();
     let mut extra_defines: Vec<(&str, &str)> = scratch
         .defines
         .iter()
+        .filter(|(k, _)| k.as_str() != "NGPU_MAX_RESOURCES")
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    extra_defines.push(("NGPU_MAX_RESOURCES", &bindless_capacity));
     if supports_raytracing && extra_defines.iter().all(|(k, _)| *k != "NGPU_RAY_QUERY") {
         extra_defines.push(("NGPU_RAY_QUERY", "1"));
     }

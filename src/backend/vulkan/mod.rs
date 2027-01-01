@@ -34,7 +34,6 @@ mod utils;
 
 pub use backend_impl::VulkanBackend;
 
-use crate::checked::sat_u32;
 use crate::handle_map::HandleMapExt;
 use crate::sync::{MutexExt, RwLockExt};
 use types::{

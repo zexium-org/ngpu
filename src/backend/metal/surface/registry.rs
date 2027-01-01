@@ -1,6 +1,6 @@
 use super::super::super::{DeviceHandle, TextureHandle};
 use super::super::mtl;
-use super::super::types::{ARGUMENT_BUFFER_SIZE, MetalState, ResourceRegistry, TextureState};
+use super::super::types::{MetalState, TextureState};
 use crate::types::TextureFormat;
 use anyhow::{Context, Result};
 
@@ -31,23 +31,27 @@ pub(super) fn register_surface_texture(
         logical_device
             .resource_registry
             .bind_storage_image_slot(handle, bindless_slot);
-        let global = ResourceRegistry::storage_image_global_index(bindless_slot);
+        let global = logical_device
+            .resource_registry
+            .storage_image_global_index(bindless_slot);
 
         let encoded_length =
             mtl::u64_from_ns(logical_device.storage_image_encoder.encoded_length());
         let offset = u64::from(global) * encoded_length;
-        if offset + encoded_length <= ARGUMENT_BUFFER_SIZE {
+        if offset + encoded_length <= logical_device.argument_buffer_size {
             logical_device.storage_image_encoder.encode_texture(
                 logical_device.argument_buffer.as_ref(),
                 offset,
                 &texture_owned,
             );
+            logical_device.mark_argument_dirty(offset, encoded_length);
         } else {
             tracing::error!(
                 "register_surface_texture: argument buffer overflow — \
                  offset {offset} + encoded_length {encoded_length} exceeds \
-                 ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}; \
-                 drawable will not be encoded and compute shaders may see a stale binding"
+                 argument buffer size {}; \
+                 drawable will not be encoded and compute shaders may see a stale binding",
+                logical_device.argument_buffer_size
             );
         }
 

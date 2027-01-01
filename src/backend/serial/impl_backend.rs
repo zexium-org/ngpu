@@ -39,8 +39,12 @@ impl GpuBackend for SerialBackend {
         self.lock().adapter_capabilities(adapter_id)
     }
 
-    fn create_device(&self, adapter_id: u32) -> Result<DeviceHandle> {
-        self.lock().create_device(adapter_id)
+    fn create_device(
+        &self,
+        adapter_id: u32,
+        params: super::super::DeviceCreateParams,
+    ) -> Result<DeviceHandle> {
+        self.lock().create_device(adapter_id, params)
     }
 
     fn destroy_device(&self, device: DeviceHandle) {
@@ -405,6 +409,10 @@ impl GpuBackend for SerialBackend {
 
     fn max_submission_contexts(&self, device: DeviceHandle) -> u32 {
         self.lock().max_submission_contexts(device)
+    }
+
+    fn buffer_page_size(&self, device: DeviceHandle) -> Option<u64> {
+        self.lock().buffer_page_size(device)
     }
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize {

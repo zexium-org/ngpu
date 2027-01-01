@@ -166,6 +166,8 @@ pub(in crate::backend::dx12) fn adapter_capabilities(
         && !super::super::env_disable_reserved_buffers()
     {
         caps.buffer_resize_cost = crate::types::BufferResizeCost::PageBind;
+        // D3D12 tiled-resources tile size: 64 KiB
+        // (`D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES` in `d3d12.h`).
         caps.buffer_page_size = 64 * 1024;
         caps.features
             .insert(crate::runtime::RuntimeFeatures::BUFFER_DECOMMIT);

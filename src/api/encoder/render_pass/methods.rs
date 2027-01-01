@@ -182,7 +182,10 @@ impl RenderPass<'_> {
         });
     }
 
-    /// Dispatch mesh workgroups; each dimension is at most 65535.
+    /// Dispatch mesh workgroups; each dimension is at most 65535
+    /// (portable contract: D3D12 `DispatchMesh` per-dimension limit
+    /// `D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION`; the
+    /// Vulkan backend additionally checks queried mesh limits).
     pub fn draw_mesh_tasks(&mut self, x: u32, y: u32, z: u32) {
         if !self.require_pipeline("draw_mesh_tasks") {
             return;

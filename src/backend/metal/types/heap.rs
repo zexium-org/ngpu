@@ -1,17 +1,12 @@
 use super::*;
 
-const MIN_HEAP_SIZE: u64 = 64 * 1024 * 1024;
-
-const MIN_OVERFLOW_HEAP_SIZE: u64 = 16 * 1024 * 1024;
-
-/// Preferred overflow heap size for one request: twice the request (so
-/// the next same-size allocation fits), never below the minimum, and
-/// never wrapping. A request too large to double gets an exact-size
-/// heap attempt; the driver decides whether either can be created.
+/// Preferred overflow heap size for one request: twice the request
+/// (so the next same-size allocation fits), never wrapping. A
+/// request too large to double gets an exact-size heap attempt; the
+/// driver decides whether either can be created.
 const fn overflow_heap_size(requested: u64) -> u64 {
     match requested.checked_mul(2) {
-        Some(doubled) if doubled > MIN_OVERFLOW_HEAP_SIZE => doubled,
-        Some(_) => MIN_OVERFLOW_HEAP_SIZE,
+        Some(doubled) => doubled,
         None => requested,
     }
 }
@@ -38,7 +33,10 @@ fn create_overflow_heap(
 /// No fragmentation concern: transient allocation is monotonic within a frame.
 pub struct HeapAllocator {
     device: mtl::Device,
-    primary: Heap,
+    storage: mtl::MTLStorageMode,
+    /// Created lazily at the first allocation, sized from that
+    /// request; no heap bytes are retained before first use.
+    primary: Option<Heap>,
     overflow: Vec<Heap>,
     high_water_mark: u64,
     primary_size: u64,
@@ -46,13 +44,14 @@ pub struct HeapAllocator {
 }
 
 impl HeapAllocator {
-    pub const fn new(device: mtl::Device, primary: Heap, primary_size: u64) -> Self {
+    pub const fn new(device: mtl::Device, storage: mtl::MTLStorageMode) -> Self {
         Self {
             device,
-            primary,
+            storage,
+            primary: None,
             overflow: Vec::new(),
             high_water_mark: 0,
-            primary_size,
+            primary_size: 0,
             buffer_count: 0,
         }
     }
@@ -60,14 +59,19 @@ impl HeapAllocator {
     /// Primary, then overflow, then new overflow. No size or heap-count
     /// cap: whether a heap can be created is the driver's decision.
     pub fn allocate(&mut self, size: u64, options: MTLResourceOptions) -> Option<mtl::Buffer> {
-        if resource_storage_mode(options) != self.primary.storageMode() {
+        if resource_storage_mode(options) != self.storage {
             return None;
         }
-        if let Some(buf) = self
-            .primary
-            .newBufferWithLength_options(mtl::ns_uint(size), options)
-            .map(mtl::Buffer::from)
-        {
+        if self.primary.is_none() {
+            let (heap, heap_size) = create_overflow_heap(&self.device, self.storage, size)?;
+            self.primary = Some(heap);
+            self.primary_size = heap_size;
+        }
+        if let Some(buf) = self.primary.as_ref().and_then(|primary| {
+            primary
+                .newBufferWithLength_options(mtl::ns_uint(size), options)
+                .map(mtl::Buffer::from)
+        }) {
             self.buffer_count += 1;
             self.update_high_water_mark();
             return Some(buf);
@@ -77,7 +81,7 @@ impl HeapAllocator {
             tracing::info!(
                 target: "ngpu::diag::alloc",
                 size_mb = size / (1024 * 1024),
-                primary_used_mb = mtl::u64_from_ns(self.primary.usedSize()) / (1024 * 1024),
+                primary_used_mb = self.primary_used_bytes() / (1024 * 1024),
                 primary_total_mb = self.primary_size / (1024 * 1024),
                 overflow_count = self.overflow.len(),
                 "heap.primary_full"
@@ -104,15 +108,14 @@ impl HeapAllocator {
             }
         }
 
-        let (new_heap, overflow_size) =
-            create_overflow_heap(&self.device, self.primary.storageMode(), size)?;
+        let (new_heap, overflow_size) = create_overflow_heap(&self.device, self.storage, size)?;
         tracing::info!(
             target: "ngpu::diag::alloc",
             "Created overflow buffer heap (size={}MB, overflow_count={}, request_mb={}, primary_used_mb={}/{}MB, hwm_mb={})",
             overflow_size / 1024 / 1024,
             self.overflow.len() + 1,
             size / (1024 * 1024),
-            mtl::u64_from_ns(self.primary.usedSize()) / (1024 * 1024),
+            self.primary_used_bytes() / (1024 * 1024),
             self.primary_size / (1024 * 1024),
             self.high_water_mark / (1024 * 1024),
         );
@@ -148,7 +151,9 @@ impl HeapAllocator {
         // Unconditional: a count gate can skip a heap whose resources were
         // allocated before a primary-heap replacement, leaving them
         // non-resident for argument-buffer access.
-        encoder.useHeap(&self.primary);
+        if let Some(primary) = &self.primary {
+            encoder.useHeap(primary);
+        }
         for heap in &self.overflow {
             encoder.useHeap(heap);
         }
@@ -159,7 +164,9 @@ impl HeapAllocator {
         encoder: &mtl::RenderCommandEncoderRef,
         stages: mtl::MTLRenderStages,
     ) {
-        encoder.useHeap_stages(&self.primary, stages);
+        if let Some(primary) = &self.primary {
+            encoder.useHeap_stages(primary, stages);
+        }
         for heap in &self.overflow {
             encoder.useHeap_stages(heap, stages);
         }
@@ -175,11 +182,13 @@ impl HeapAllocator {
                 .checked_div(2)
                 .and_then(u64::checked_next_power_of_two)
                 .unwrap_or(u64::MAX)
-                .max(MIN_HEAP_SIZE)
                 .min(recommended_max / 2);
 
             if new_size > self.primary_size
-                && let Some(new_primary) = self.create_heap(new_size)
+                && let Some((new_primary, new_size)) =
+                    create_overflow_heap(&self.device, self.storage, new_size / 2)
+                        .map(|(heap, size)| (heap, size.max(new_size / 2)))
+                        .filter(|(_, size)| *size > self.primary_size)
             {
                 tracing::info!(
                     target: "ngpu::diag::alloc",
@@ -188,7 +197,7 @@ impl HeapAllocator {
                     new_size / 1024 / 1024,
                     self.high_water_mark / 1024 / 1024,
                 );
-                self.primary = new_primary;
+                self.primary = Some(new_primary);
                 self.primary_size = new_size;
             }
 
@@ -239,15 +248,26 @@ impl HeapAllocator {
         let target = min_capacity
             .checked_next_power_of_two()
             .unwrap_or(min_capacity)
-            .max(MIN_HEAP_SIZE)
             .min(recommended_max / 2);
 
         let too_small = self.primary_size < min_capacity;
         let too_large = self.primary_size > target.saturating_mul(4);
 
-        if (too_small || too_large)
-            && let Some(new_primary) = self.create_heap(target)
-        {
+        // Preferred size first, exact request as the fallback when
+        // the driver refuses the rounded-up heap.
+        let created = if too_small || too_large {
+            self.create_heap(target)
+                .map(|heap| (heap, target))
+                .or_else(|| {
+                    (target != min_capacity)
+                        .then(|| self.create_heap(min_capacity))
+                        .flatten()
+                        .map(|heap| (heap, min_capacity))
+                })
+        } else {
+            None
+        };
+        if let Some((new_primary, target)) = created {
             tracing::info!(
                 target: "ngpu::diag::alloc",
                 "{} primary buffer heap: {}MB -> {}MB (requested={}MB)",
@@ -256,13 +276,19 @@ impl HeapAllocator {
                 target / 1024 / 1024,
                 min_capacity / 1024 / 1024,
             );
-            self.primary = new_primary;
+            self.primary = Some(new_primary);
             self.primary_size = target;
         }
     }
 
+    fn primary_used_bytes(&self) -> u64 {
+        self.primary
+            .as_ref()
+            .map_or(0, |primary| mtl::u64_from_ns(primary.usedSize()))
+    }
+
     fn update_high_water_mark(&mut self) {
-        let mut total = mtl::u64_from_ns(self.primary.usedSize());
+        let mut total = self.primary_used_bytes();
         for heap in &self.overflow {
             total = total.saturating_add(mtl::u64_from_ns(heap.usedSize()));
         }
@@ -271,11 +297,11 @@ impl HeapAllocator {
 
     #[cfg(test)]
     pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
-        self.primary.storageMode()
+        self.storage
     }
 
     fn create_heap(&self, size: u64) -> Option<Heap> {
-        new_tracked_heap(&self.device, size, self.primary.storageMode())
+        new_tracked_heap(&self.device, size, self.storage)
     }
 }
 
@@ -283,8 +309,11 @@ impl HeapAllocator {
 /// primary + overflow hierarchy.
 pub struct TextureHeapAllocator {
     device: mtl::Device,
+    storage: mtl::MTLStorageMode,
     classes: super::super::texture_class_heap::TextureClassHeaps,
-    primary: Heap,
+    /// Created lazily at the first allocation that misses the size
+    /// classes, sized from that request.
+    primary: Option<Heap>,
     overflow: Vec<Heap>,
     /// Telemetry only; not read in production.
     #[expect(dead_code)]
@@ -293,13 +322,14 @@ pub struct TextureHeapAllocator {
 }
 
 impl TextureHeapAllocator {
-    pub fn new(device: mtl::Device, primary: Heap, primary_size: u64) -> Self {
+    pub fn new(device: mtl::Device, storage: mtl::MTLStorageMode, retained_budget: u64) -> Self {
         Self {
             device,
-            classes: super::super::texture_class_heap::TextureClassHeaps::default(),
-            primary,
+            storage,
+            classes: super::super::texture_class_heap::TextureClassHeaps::new(retained_budget),
+            primary: None,
             overflow: Vec::new(),
-            primary_size,
+            primary_size: 0,
             texture_count: 0,
         }
     }
@@ -307,7 +337,7 @@ impl TextureHeapAllocator {
     /// Class blocks, then primary/overflow. No size or heap-count cap:
     /// whether a heap can be created is the driver's decision.
     pub fn allocate(&mut self, descriptor: &mtl::TextureDescriptorRef) -> Option<mtl::Texture> {
-        let storage = self.primary.storageMode();
+        let storage = self.storage;
         if descriptor.storageMode() != storage {
             return None;
         }
@@ -315,9 +345,22 @@ impl TextureHeapAllocator {
             self.texture_count += 1;
             return Some(tex);
         }
+        if self.primary.is_none() {
+            let alloc_size = mtl::u64_from_ns(
+                self.device
+                    .heapTextureSizeAndAlignWithDescriptor(descriptor)
+                    .size,
+            );
+            if let Some((heap, heap_size)) = create_overflow_heap(&self.device, storage, alloc_size)
+            {
+                self.primary = Some(heap);
+                self.primary_size = heap_size;
+            }
+        }
         if let Some(tex) = self
             .primary
-            .newTextureWithDescriptor(descriptor)
+            .as_ref()
+            .and_then(|primary| primary.newTextureWithDescriptor(descriptor))
             .map(mtl::Texture::from)
         {
             self.texture_count += 1;
@@ -340,7 +383,7 @@ impl TextureHeapAllocator {
                 .size,
         );
         let (new_heap, overflow_size) =
-            create_overflow_heap(&self.device, self.primary.storageMode(), alloc_size)?;
+            create_overflow_heap(&self.device, self.storage, alloc_size)?;
         tracing::info!(
             target: "ngpu::diag::alloc",
             "Created overflow texture heap (size={}MB, overflow_count={})",
@@ -381,7 +424,9 @@ impl TextureHeapAllocator {
     }
 
     pub fn use_heaps_for_compute(&self, encoder: &mtl::ComputeCommandEncoderRef) {
-        encoder.useHeap(&self.primary);
+        if let Some(primary) = &self.primary {
+            encoder.useHeap(primary);
+        }
         for heap in self.overflow.iter().chain(self.classes.heaps()) {
             encoder.useHeap(heap);
         }
@@ -392,7 +437,9 @@ impl TextureHeapAllocator {
         encoder: &mtl::RenderCommandEncoderRef,
         stages: mtl::MTLRenderStages,
     ) {
-        encoder.useHeap_stages(&self.primary, stages);
+        if let Some(primary) = &self.primary {
+            encoder.useHeap_stages(primary, stages);
+        }
         for heap in self.overflow.iter().chain(self.classes.heaps()) {
             encoder.useHeap_stages(heap, stages);
         }
@@ -400,7 +447,7 @@ impl TextureHeapAllocator {
 
     #[cfg(test)]
     pub fn heap_storage_mode(&self) -> mtl::MTLStorageMode {
-        self.primary.storageMode()
+        self.storage
     }
 }
 
@@ -439,15 +486,12 @@ pub(in crate::backend::metal) fn new_tracked_heap(
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_OVERFLOW_HEAP_SIZE, overflow_heap_size};
+    use super::overflow_heap_size;
 
     #[test]
     fn overflow_heap_size_doubles_without_wrapping() {
-        assert_eq!(overflow_heap_size(1), MIN_OVERFLOW_HEAP_SIZE);
-        assert_eq!(
-            overflow_heap_size(MIN_OVERFLOW_HEAP_SIZE),
-            MIN_OVERFLOW_HEAP_SIZE * 2
-        );
+        assert_eq!(overflow_heap_size(1), 2);
+        assert_eq!(overflow_heap_size(16 * 1024 * 1024), 32 * 1024 * 1024);
         // Above the old 1 GiB cap the preferred heap simply follows the
         // request; the driver decides whether it can be created.
         assert_eq!(

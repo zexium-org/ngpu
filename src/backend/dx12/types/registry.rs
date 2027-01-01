@@ -1,6 +1,6 @@
 use super::{
-    AccelerationStructureHandle, BufferHandle, DeferredSlot, HashMap, MAX_BINDLESS_CBV_SRV_UAV,
-    MAX_BINDLESS_SAMPLERS, Mutex, MutexExt, SamplerHandle, TextureHandle,
+    AccelerationStructureHandle, BufferHandle, DeferredSlot, HashMap, MAX_BINDLESS_SAMPLERS, Mutex,
+    MutexExt, SamplerHandle, TextureHandle,
 };
 
 /// Handle-keyed maps of one [`ResourceRegistry`] shard.
@@ -39,13 +39,13 @@ impl TextureSlotSet {
     }
 }
 
-impl Default for ResourceRegistry {
-    fn default() -> Self {
+#[expect(dead_code)]
+impl ResourceRegistry {
+    /// `capacity` is the effective CBV/SRV/UAV heap size; the sampler
+    /// heap always uses the D3D12 sampler limit.
+    pub fn new(capacity: u32) -> Self {
         Self {
-            cbv_srv_uav: super::super::super::shared::SlotAllocator::with_capacity(
-                0,
-                MAX_BINDLESS_CBV_SRV_UAV,
-            ),
+            cbv_srv_uav: super::super::super::shared::SlotAllocator::with_capacity(0, capacity),
             sampler: super::super::super::shared::SlotAllocator::with_capacity(
                 0,
                 MAX_BINDLESS_SAMPLERS,
@@ -53,12 +53,10 @@ impl Default for ResourceRegistry {
             shards: std::array::from_fn(|_| Mutex::default()),
         }
     }
-}
 
-#[expect(dead_code)]
-impl ResourceRegistry {
-    pub fn new() -> Self {
-        Self::default()
+    /// Effective CBV/SRV/UAV heap capacity.
+    pub fn capacity(&self) -> u32 {
+        self.cbv_srv_uav.capacity()
     }
 
     /// Exhaustion in either heap drains retired slot reclamations once
@@ -240,17 +238,21 @@ impl ResourceRegistry {
     /// All non-sampler categories share the unified heap pool.
     pub fn available_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         match category {
-            crate::types::ResourceCategory::Sampler => {
-                MAX_BINDLESS_SAMPLERS.saturating_sub(self.sampler.live_count())
-            }
-            _ => MAX_BINDLESS_CBV_SRV_UAV.saturating_sub(self.cbv_srv_uav.live_count()),
+            crate::types::ResourceCategory::Sampler => self
+                .sampler
+                .capacity()
+                .saturating_sub(self.sampler.live_count()),
+            _ => self
+                .cbv_srv_uav
+                .capacity()
+                .saturating_sub(self.cbv_srv_uav.live_count()),
         }
     }
 
-    pub const fn max_slots(category: crate::types::ResourceCategory) -> u32 {
+    pub fn max_slots(&self, category: crate::types::ResourceCategory) -> u32 {
         match category {
-            crate::types::ResourceCategory::Sampler => MAX_BINDLESS_SAMPLERS,
-            _ => MAX_BINDLESS_CBV_SRV_UAV,
+            crate::types::ResourceCategory::Sampler => self.sampler.capacity(),
+            _ => self.cbv_srv_uav.capacity(),
         }
     }
 }

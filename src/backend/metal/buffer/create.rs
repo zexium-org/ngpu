@@ -1,6 +1,6 @@
 use super::super::super::{BufferHandle, DeviceHandle};
 use super::super::mtl;
-use super::super::types::{ARGUMENT_BUFFER_SIZE, BufferState, MetalState, ResourceRegistry};
+use super::super::types::{BufferState, MetalState};
 use crate::backend::BufferKind;
 use crate::sync::MutexExt;
 use crate::types::BufferFlags;
@@ -155,7 +155,9 @@ fn insert_buffer_common(
             .register_storage_buffer(handle)?,
     };
     let encoding_index = match access {
-        BufferKind::Broadcast => ResourceRegistry::uniform_global_index(arg_buffer_index),
+        BufferKind::Broadcast => logical_device
+            .resource_registry
+            .uniform_global_index(arg_buffer_index),
         BufferKind::Scattered => arg_buffer_index,
     };
     tracing::debug!(
@@ -167,7 +169,7 @@ fn insert_buffer_common(
 
     let encoded_length = mtl::u64_from_ns(logical_device.argument_encoder.encoded_length());
     let offset = u64::from(encoding_index) * encoded_length;
-    if offset + encoded_length > ARGUMENT_BUFFER_SIZE {
+    if offset + encoded_length > logical_device.argument_buffer_size {
         for key in logical_device
             .resource_registry
             .extract_buffer_slots(handle)
@@ -175,7 +177,9 @@ fn insert_buffer_common(
             logical_device.resource_registry.free_slot(key);
         }
         anyhow::bail!(
-            "buffer argument buffer overflow: offset {offset} + encoded_length              {encoded_length} exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}"
+            "buffer argument buffer overflow: offset {offset} + encoded_length \
+             {encoded_length} exceeds argument buffer size {}",
+            logical_device.argument_buffer_size
         );
     }
     logical_device.argument_encoder.encode_buffer(
@@ -183,6 +187,7 @@ fn insert_buffer_common(
         offset,
         buffer.as_ref(),
     );
+    logical_device.mark_argument_dirty(offset, encoded_length);
     tracing::trace!(
         "Encoded buffer {} at arg buffer offset {} (slot {})",
         handle,

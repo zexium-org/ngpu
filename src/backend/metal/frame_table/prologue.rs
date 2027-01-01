@@ -1,5 +1,5 @@
 use super::super::mtl;
-use super::super::types::{ARGUMENT_BUFFER_SIZE, LogicalDevice};
+use super::super::types::LogicalDevice;
 use super::context::FrameTableSnapshot;
 use crate::backend::GpuCommand;
 use crate::checked::sat_u32;
@@ -132,26 +132,37 @@ pub(in crate::backend::metal) fn release_snapshots_for_device(
         .release_snapshots(snapshots);
 }
 
-/// Snapshot the argument buffer into its Private GPU copy, in
-/// command-buffer order before any encoder that reads it. Frame-table
-/// payloads need no copy: each segment's row buffer is encoded at its
-/// own argument slot and read directly by the shader.
+/// Snapshot the argument buffer's dirty range into its Private GPU
+/// copy, in command-buffer order before any encoder that reads it.
+/// Only slots encoded since the last staged copy are copied (the
+/// range starts full, so the first copy publishes everything);
+/// with nothing dirty no blit is recorded at all. All contexts
+/// commit to the device's single queue, so a copy staged by an
+/// earlier command buffer is ordered before later readers.
+/// Frame-table payloads need no copy: each segment's row buffer is
+/// encoded at its own argument slot and read directly by the shader.
 pub(in crate::backend::metal) fn stage_bindless_uploads(
     ld: &LogicalDevice,
     command_buffer: &mtl::CommandBufferRef,
 ) -> anyhow::Result<()> {
-    let arg_gpu = &ld.argument_device;
-    mtl::flush_staging(&ld.argument_buffer, ARGUMENT_BUFFER_SIZE);
+    let Some((start, end)) = ld.take_argument_dirty() else {
+        return Ok(());
+    };
+    let length = end.saturating_sub(start);
+    if length == 0 {
+        return Ok(());
+    }
+    mtl::flush_staging_range(&ld.argument_buffer, start, length);
     let blit = command_buffer
         .blitCommandEncoder()
         .ok_or_else(|| anyhow::anyhow!("blitCommandEncoder returned nil"))?;
     unsafe {
         blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
             &ld.argument_buffer,
-            0,
-            arg_gpu,
-            0,
-            mtl::ns_uint(ARGUMENT_BUFFER_SIZE),
+            mtl::ns_uint(start),
+            &ld.argument_device,
+            mtl::ns_uint(start),
+            mtl::ns_uint(length),
         );
     }
     blit.endEncoding();

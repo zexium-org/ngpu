@@ -1,7 +1,13 @@
 
 implementing ngpu_std;
 
-static const uint NGPU_MAX_RESOURCES = 16384;
+// Per-category bindless capacity. The Metal backend injects the
+// device's effective capacity as this define at shader compile time;
+// the fallback is the portable default (DEFAULT_BINDLESS_CAPACITY)
+// for standalone compilation.
+#ifndef NGPU_MAX_RESOURCES
+#define NGPU_MAX_RESOURCES 16384
+#endif
 #if defined(__METAL__)
 
 

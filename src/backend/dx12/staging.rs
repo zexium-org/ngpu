@@ -16,7 +16,13 @@ use windows::Win32::Graphics::{
     Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
 };
 
-pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
+/// Staging write offset alignment. Retained at the historical 256
+/// (`D3D12_TEXTURE_DATA_PITCH_ALIGNMENT`): no queried D3D12 limit
+/// names a buffer-copy offset alignment, so it is not lowered on a
+/// guess. Residual: confirm against the D3D12 spec / debug layer
+/// whether `CopyBufferRegion` source offsets may be tighter.
+pub(super) const COPY_ALIGN: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(256).expect("non-zero");
 
 struct Dx12BeltChunk {
     resource: ID3D12Resource,
@@ -51,9 +57,9 @@ pub(super) struct StagingBelt {
 }
 
 impl StagingBelt {
-    pub const fn new(chunk_size: u64) -> Self {
+    pub const fn new(retained_budget: u64) -> Self {
         Self {
-            core: StagingBeltCore::new(chunk_size),
+            core: StagingBeltCore::new(COPY_ALIGN, retained_budget),
         }
     }
 
@@ -75,6 +81,7 @@ impl StagingBelt {
                 self.core.free.push(chunk, capacity);
             }
         }
+        self.core.enforce_retained(Dx12BeltChunk::destroy);
     }
 
     pub fn write(
@@ -188,9 +195,9 @@ pub(super) struct TextureStagingPool {
 }
 
 impl TextureStagingPool {
-    pub const fn new() -> Self {
+    pub const fn new(retained_budget: u64) -> Self {
         Self {
-            free: SizeClassPool::new(),
+            free: SizeClassPool::new(retained_budget),
             in_flight: VecDeque::new(),
         }
     }
@@ -231,6 +238,15 @@ impl TextureStagingPool {
                 let capacity = entry.capacity;
                 self.free.push(entry, capacity);
             }
+        }
+        self.trim();
+    }
+
+    /// Destroy free entries past the retained budget; free entries'
+    /// copies have retired, so destruction needs no GPU wait.
+    pub fn trim(&mut self) {
+        for entry in self.free.drain_excess(|entry| entry.capacity) {
+            unsafe { entry.destroy() };
         }
     }
 

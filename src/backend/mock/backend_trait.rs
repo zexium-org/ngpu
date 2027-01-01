@@ -31,8 +31,28 @@ impl GpuBackendMut for MockBackend {
         self.adapter_capabilities_impl(adapter_id)
     }
 
-    fn create_device(&mut self, adapter_id: u32) -> Result<DeviceHandle> {
-        self.create_device_impl(adapter_id)
+    fn create_device(
+        &mut self,
+        adapter_id: u32,
+        params: crate::backend::DeviceCreateParams,
+    ) -> Result<DeviceHandle> {
+        self.create_device_impl(adapter_id, params.bindless_capacity)
+    }
+
+    fn available_bindless_slots(
+        &self,
+        device: DeviceHandle,
+        category: crate::types::ResourceCategory,
+    ) -> u32 {
+        self.available_bindless_slots_impl(device, category)
+    }
+
+    fn max_bindless_slots_per_category(
+        &self,
+        device: DeviceHandle,
+        _category: crate::types::ResourceCategory,
+    ) -> u32 {
+        self.max_bindless_slots_impl(device)
     }
 
     fn destroy_device(&mut self, device: DeviceHandle) {

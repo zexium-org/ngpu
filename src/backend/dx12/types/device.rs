@@ -37,6 +37,9 @@ pub struct LogicalDevice {
     pub supports_reserved_buffers: bool,
     pub tile_heap_pool: Mutex<Option<super::super::tiles::TileHeapPool>>,
     pub texture_heaps: super::super::texture_heap::TextureHeaps,
+    /// Device retained-memory budget each staging/heap pool trims
+    /// against (per pool; see `shared::RetainedBudget`).
+    pub retained_budget: u64,
     pub bindless_root_signature: Option<Direct3D12::ID3D12RootSignature>,
     pub compute_dispatch_indirect_signature: Option<Direct3D12::ID3D12CommandSignature>,
     /// Argument entry: `[push constants][wg_x][wg_y][wg_z]`; needs the root signature.

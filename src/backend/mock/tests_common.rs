@@ -66,7 +66,7 @@ pub(super) fn mip_texture(
 
 pub(super) fn barrier_setup() -> (MockBackend, DeviceHandle, ContextHandle, BufferHandle) {
     let mut backend = MockBackend::new();
-    let device = backend.create_device(0).unwrap();
+    let device = backend.create_device(0, Default::default()).unwrap();
     let ctx = backend.create_context(device).unwrap();
     let buffer = backend
         .create_buffer(

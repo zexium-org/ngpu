@@ -96,7 +96,10 @@ pub(super) fn bindless_index(state: &Dx12State, sampler_handle: SamplerHandle) -
         .and_then(|s| s.bindless_offset)
 }
 
-/// Anisotropy level `1..=16`, rounding down.
+/// Anisotropy level `1..=16`, rounding down. 16 is the D3D12
+/// specification maximum for `D3D12_SAMPLER_DESC::MaxAnisotropy`
+/// ("Sampler" in the D3D12 functional specification: valid range
+/// 1..16).
 fn anisotropy_level(ratio: f32) -> u32 {
     (1..=16u8)
         .rev()

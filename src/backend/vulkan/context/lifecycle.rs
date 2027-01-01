@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 /// once the context is published in the context map.
 struct ContextSetupGuard {
     ld: super::super::types::SharedLogicalDevice,
-    queue_index: usize,
-    registered_queue_lock: Option<Arc<Mutex<()>>>,
+    /// `Some` only for an exclusively owned queue index to return;
+    /// shared-queue contexts own no index.
+    queue_index: Option<usize>,
     timeline_semaphore: Option<sys::Semaphore>,
     command_pool: Option<sys::CommandPool>,
     fence_shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -47,12 +48,11 @@ impl Drop for ContextSetupGuard {
                 self.ld.device.destroy_semaphore(semaphore);
             }
         }
-        self.ld
-            .free_compute_queue_indices
-            .lock_unpoisoned()
-            .push_back(self.queue_index);
-        if let Some(lock) = &self.registered_queue_lock {
-            self.ld.unregister_active_compute_queue_lock(lock);
+        if let Some(queue_index) = self.queue_index {
+            self.ld
+                .free_compute_queue_indices
+                .lock_unpoisoned()
+                .push_back(queue_index);
         }
     }
 }
@@ -96,17 +96,26 @@ pub(in crate::backend::vulkan) fn create(
         .context("Invalid device handle")?
         .clone();
 
-    let queue_index = ld
-        .free_compute_queue_indices
-        .lock_unpoisoned()
-        .pop_front()
-        .context("Vulkan per-context compute queue pool exhausted — destroy a context or create another device")?;
-    // Armed until the context is published; any `?` below returns the
-    // queue index and tears down whatever was created.
+    // Prefer an exclusively owned compute queue; beyond the queue
+    // count, contexts share a queue round-robin (with that queue's
+    // submit lock) instead of failing creation. Each context keeps
+    // its own timeline semaphore and command pool either way.
+    let owned_queue_index = ld.free_compute_queue_indices.lock_unpoisoned().pop_front();
+    let queue_index = match owned_queue_index {
+        Some(index) => index,
+        None => {
+            anyhow::ensure!(
+                !ld.compute_queues.is_empty(),
+                "Vulkan device has no compute queues"
+            );
+            ld.next_shared_compute_queue.fetch_add(1, Ordering::Relaxed) % ld.compute_queues.len()
+        }
+    };
+    // Armed until the context is published; any `?` below returns an
+    // owned queue index and tears down whatever was created.
     let mut guard = ContextSetupGuard {
         ld: ld.clone(),
-        queue_index,
-        registered_queue_lock: None,
+        queue_index: owned_queue_index,
         timeline_semaphore: None,
         command_pool: None,
         fence_shutdown: None,
@@ -115,17 +124,11 @@ pub(in crate::backend::vulkan) fn create(
     };
     let queue = *ld.compute_queues.at(queue_index)?;
     let compute_family = ld.compute_queue_family;
-    let (queue_lock, register_compute_lock) = if ld.compute_queue_topology
-        == super::super::types::ComputeQueueTopology::SharedWithGraphics
-    {
-        (Arc::clone(&ld.queue_lock), false)
-    } else {
-        (Arc::new(Mutex::new(())), true)
-    };
-    if register_compute_lock {
-        ld.register_active_compute_queue_lock(Arc::clone(&queue_lock));
-        guard.registered_queue_lock = Some(Arc::clone(&queue_lock));
-    }
+    let queue_lock = ld
+        .compute_queue_locks
+        .get(queue_index)
+        .map(Arc::clone)
+        .context("compute queue lock missing for queue index")?;
 
     let (timeline_semaphore, command_pool) = create_timeline_and_pool(&ld, compute_family)?;
     guard.timeline_semaphore = Some(timeline_semaphore);
@@ -164,7 +167,7 @@ pub(in crate::backend::vulkan) fn create(
             is_device_owner: false,
             queue,
             queue_family: compute_family,
-            queue_index: Some(queue_index),
+            queue_index: owned_queue_index,
             queue_lock,
             timeline_semaphore,
             last_submitted_seq: 0,
@@ -177,9 +180,12 @@ pub(in crate::backend::vulkan) fn create(
             timeline_cmd_buffers: std::collections::HashMap::new(),
             graphics_timeline_cmd_buffers: std::collections::HashMap::new(),
             staging_belt: super::super::staging::StagingBelt::new(
-                super::super::staging::DEFAULT_STAGING_CHUNK_SIZE,
+                ld.limits.optimal_buffer_copy_offset_alignment,
+                ld.retained_budget,
             ),
-            texture_staging_pool: super::super::staging::TextureStagingPool::new(),
+            texture_staging_pool: super::super::staging::TextureStagingPool::new(
+                ld.retained_budget,
+            ),
             deletion_queue: super::super::types::DeletionQueue::new(),
             frame_table,
             pending_gpu_profiles: Vec::new(),
@@ -338,9 +344,6 @@ pub(in crate::backend::vulkan) fn teardown_submission_context(
                 ld.free_compute_queue_indices
                     .lock_unpoisoned()
                     .push_back(idx);
-            }
-            if ld.compute_queue_topology == super::super::types::ComputeQueueTopology::Dedicated {
-                ld.unregister_active_compute_queue_lock(&sc.queue_lock);
             }
         }
         if !sc.is_device_owner {

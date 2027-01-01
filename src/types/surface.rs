@@ -69,4 +69,38 @@ pub struct SurfaceConfig {
     /// first non-zero `resize` creates the swapchain. Ignored where
     /// the window size is authoritative (DX12/Metal).
     pub initial_extent: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
+    /// Frame-ring depth: how many frames may be in flight before the
+    /// oldest slot is reused (and waited on). `None` derives it from
+    /// `present_mode` (see [`Self::resolved_frames_in_flight`]).
+    /// Resolved once at creation; `set_present_mode` does not resize
+    /// the ring. Backends reject values past a platform limit (DXGI
+    /// flip-model buffers/frame latency, `CAMetalLayer` drawables)
+    /// instead of clamping.
+    pub frames_in_flight: Option<std::num::NonZeroU32>,
+}
+
+#[cfg(feature = "graphics")]
+impl SurfaceConfig {
+    /// Effective frame-ring depth: the explicit `frames_in_flight`
+    /// when set, else derived from `present_mode`.
+    #[must_use]
+    pub fn resolved_frames_in_flight(&self) -> std::num::NonZeroU32 {
+        if let Some(frames) = self.frames_in_flight {
+            return frames;
+        }
+        // Immediate presents without queueing, so a second slot only
+        // adds latency: reuse (and wait on) the single slot.
+        // Fifo queues one frame for the next refresh while the next
+        // renders: two slots keep both busy without a third queued.
+        // Mailbox holds a displayed frame, the latest queued frame,
+        // and the frame being rendered: three slots. Auto resolves
+        // to Mailbox where available, so it takes the same depth
+        // (on the Fifo fallback the third slot is spare headroom).
+        let derived = match self.present_mode {
+            PresentMode::Immediate => 1,
+            PresentMode::Fifo => 2,
+            PresentMode::Mailbox | PresentMode::Auto => 3,
+        };
+        std::num::NonZeroU32::new(derived).expect("derived frame count is non-zero")
+    }
 }

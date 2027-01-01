@@ -59,7 +59,10 @@ impl ComputePass<'_> {
     }
 
     /// Dispatch with explicit workgroup counts. Each dimension is at
-    /// most 65535 (the portable per-dimension limit).
+    /// most 65535: the portable per-dimension limit (Vulkan required
+    /// `maxComputeWorkGroupCount` is 65535 per dimension; D3D12
+    /// `D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION` is 65535).
+    /// A portable contract, not a queried device limit.
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
         if !self.pipeline_bound {
             self.encoder
@@ -168,7 +171,10 @@ impl RayTracingPass<'_> {
     }
 
     /// `TraceRays` with ray counts (not workgroups). Each dimension is
-    /// at least 1 and the total invocation count at most 2^30.
+    /// at least 1 and the total invocation count at most 2^30: the
+    /// portable limit (Vulkan required `maxRayDispatchInvocationCount`
+    /// is 2^30; D3D12 `DispatchRays` caps width*height*depth at
+    /// 2^30). A portable contract, not a queried device limit.
     pub fn trace_rays(&mut self, width: u32, height: u32, depth: u32) {
         if !self.pipeline_bound {
             self.encoder

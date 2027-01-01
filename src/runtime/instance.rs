@@ -211,6 +211,20 @@ pub enum PowerPreference {
     HighPerformance,
 }
 
+/// Portable bindless capacity used when
+/// [`RuntimeDescriptor::bindless_capacity`] is `None`. This is the
+/// single definition of the default; backends lower it to a queried
+/// device limit where one exists (Vulkan) and callers may request a
+/// larger capacity up to the backend maximum.
+pub const DEFAULT_BINDLESS_CAPACITY: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(16_384).expect("non-zero");
+
+/// Retained-memory budget used when
+/// [`RuntimeDescriptor::retained_memory_budget`] is `None`: the
+/// single budget retained staging/heap pools trim against.
+pub const DEFAULT_RETAINED_MEMORY_BUDGET: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(256 << 20).expect("non-zero");
+
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeDescriptor {
     pub label: Option<String>,
@@ -229,4 +243,17 @@ pub struct RuntimeDescriptor {
     /// [`super::Runtime::storage_binding_range`]. `None` uses the
     /// adapter cap unchanged.
     pub storage_binding_range: Option<u64>,
+
+    /// Bindless slots per resource category. `None` uses
+    /// [`DEFAULT_BINDLESS_CAPACITY`], lowered to the queried device
+    /// maximum where that is smaller. A request above the backend
+    /// maximum (queried Vulkan limits, the DX12 heap specification
+    /// limit) is an error, never a silent clamp. The effective
+    /// capacity is reported by
+    /// [`super::Runtime::max_bindless_slots_per_category`].
+    pub bindless_capacity: Option<std::num::NonZeroU32>,
+
+    /// Total bytes retained staging/heap pools may keep idle.
+    /// `None` uses [`DEFAULT_RETAINED_MEMORY_BUDGET`].
+    pub retained_memory_budget: Option<std::num::NonZeroU64>,
 }

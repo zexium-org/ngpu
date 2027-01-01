@@ -228,14 +228,21 @@ pub struct AccelState {
     pub estimated_bytes: u64,
 }
 
-pub const MAX_FRAMES_IN_FLIGHT: usize = 3;
-
 pub struct FrameSync {
     pub command_list: Direct3D12::ID3D12GraphicsCommandList7,
     pub command_allocator: Direct3D12::ID3D12CommandAllocator,
     pub fence_value: u64,
     /// When false, `present` copies the compute scratch texture.
     pub render_pass_submitted: bool,
+}
+
+/// DXGI flip-model `BufferCount` for a frame-ring depth. Flip-model
+/// swapchains require 2..=16 buffers, so a single-frame ring still
+/// gets two buffers (the ring and frame latency stay at one; only
+/// the buffer pool is larger). Depths past 16 are rejected at
+/// creation, where this is also the frame-latency limit.
+pub fn swapchain_buffer_count(frames_in_flight: std::num::NonZeroU32) -> u32 {
+    frames_in_flight.get().max(2)
 }
 
 pub struct SurfaceState {
@@ -248,6 +255,9 @@ pub struct SurfaceState {
     pub width: u32,
     pub height: u32,
     pub format: Dxgi::Common::DXGI_FORMAT,
+    /// Effective frame-ring depth resolved at creation; `frame_sync`
+    /// holds this many slots and frame latency is set to it.
+    pub frames_in_flight: std::num::NonZeroU32,
     pub current_frame: usize,
     pub current_image_index: Option<u32>,
     pub frame_sync: Vec<FrameSync>,
@@ -264,6 +274,11 @@ pub struct SurfaceState {
 }
 
 impl SurfaceState {
+    /// DXGI flip-model buffer count for this surface.
+    pub fn swapchain_buffer_count(&self) -> u32 {
+        swapchain_buffer_count(self.frames_in_flight)
+    }
+
     pub fn frame_sync(&self, slot: usize) -> anyhow::Result<&FrameSync> {
         self.frame_sync
             .get(slot)

@@ -1,6 +1,6 @@
 use super::super::super::{DeviceHandle, GpuCommand};
 use super::super::mtl;
-use super::super::types::{ARGUMENT_BUFFER_SIZE, MetalState};
+use super::super::types::{LogicalDevice, MetalState};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use mtl::MTLDevice as _;
@@ -127,7 +127,7 @@ pub(super) fn allocate_mtl_texture(
 /// Encode at global slot `global`; beyond the argument buffer is an error,
 /// never a silently unencoded (stale) binding.
 pub(super) fn encode_texture_slot(
-    argument_buffer: &mtl::BufferRef,
+    ld: &LogicalDevice,
     encoder: &mtl::SyncArgumentEncoder,
     global: u32,
     texture: &mtl::TextureRef,
@@ -135,9 +135,12 @@ pub(super) fn encode_texture_slot(
     let encoded_length = mtl::u64_from_ns(encoder.encoded_length());
     let offset = u64::from(global) * encoded_length;
     anyhow::ensure!(
-        offset + encoded_length <= ARGUMENT_BUFFER_SIZE,
-        "texture argument buffer overflow: offset {offset} + encoded_length          {encoded_length} exceeds ARGUMENT_BUFFER_SIZE {ARGUMENT_BUFFER_SIZE}"
+        offset + encoded_length <= ld.argument_buffer_size,
+        "texture argument buffer overflow: offset {offset} + encoded_length \
+         {encoded_length} exceeds argument buffer size {}",
+        ld.argument_buffer_size
     );
-    encoder.encode_texture(argument_buffer, offset, texture);
+    encoder.encode_texture(ld.argument_buffer.as_ref(), offset, texture);
+    ld.mark_argument_dirty(offset, encoded_length);
     Ok(())
 }

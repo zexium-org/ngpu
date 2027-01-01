@@ -1,17 +1,29 @@
 use super::*;
 
+const TEST_CAPACITY: u32 = 1024;
+
 #[test]
 fn argument_buffer_layout_matches_category_capacity() {
-    assert_eq!(MAX_RESOURCES_PER_CATEGORY, 16_384);
+    for capacity in [3_u32, 1024, crate::runtime::DEFAULT_BINDLESS_CAPACITY.get()] {
+        assert_eq!(
+            argument_buffer_size(capacity),
+            6 * u64::from(capacity) * std::mem::size_of::<u64>() as u64
+        );
+        let reg = ResourceRegistry::new(capacity);
+        assert_eq!(reg.capacity(), capacity);
+        assert_eq!(reg.uniform_global_index(0), capacity);
+        assert_eq!(reg.accel_global_index(capacity - 1), 6 * capacity - 1);
+    }
     assert_eq!(
-        ARGUMENT_BUFFER_SIZE,
-        6 * u64::from(MAX_RESOURCES_PER_CATEGORY) * std::mem::size_of::<u64>() as u64
+        resolve_bindless_capacity(None).unwrap(),
+        crate::runtime::DEFAULT_BINDLESS_CAPACITY.get()
     );
+    assert!(resolve_bindless_capacity(std::num::NonZeroU32::new(2)).is_err());
 }
 
 #[test]
 fn storage_registry_can_cross_previous_capacity() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(16_384);
     for index in 0..=8192_u32 {
         assert_eq!(
             reg.register_storage_buffer(u64::from(index))
@@ -24,42 +36,42 @@ fn storage_registry_can_cross_previous_capacity() {
 /// Regression: leaked slots bled into other categories after ~540 frames.
 #[test]
 fn storage_buffer_slots_are_reused_after_unregister() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let mut all_indices = Vec::new();
 
-    for handle in 0..(u64::from(MAX_RESOURCES_PER_CATEGORY) * 4) {
+    for handle in 0..(u64::from(TEST_CAPACITY) * 4) {
         let idx = reg.register_storage_buffer(handle).expect("slot available");
         all_indices.push(idx);
         reg.unregister_buffer(handle, None, false);
     }
 
     assert!(
-        all_indices.iter().all(|&i| i < MAX_RESOURCES_PER_CATEGORY),
+        all_indices.iter().all(|&i| i < TEST_CAPACITY),
         "storage buffer slots escaped the 0..{} window: {:?}",
-        MAX_RESOURCES_PER_CATEGORY,
+        TEST_CAPACITY,
         all_indices
             .iter()
-            .filter(|&&i| i >= MAX_RESOURCES_PER_CATEGORY)
+            .filter(|&&i| i >= TEST_CAPACITY)
             .collect::<Vec<_>>()
     );
 }
 
 #[test]
 fn uniform_buffer_slots_are_reused_after_unregister() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let mut all_indices = Vec::new();
-    for handle in 0..(u64::from(MAX_RESOURCES_PER_CATEGORY) * 4) {
+    for handle in 0..(u64::from(TEST_CAPACITY) * 4) {
         let idx = reg.register_uniform_buffer(handle).expect("slot available");
         all_indices.push(idx);
         reg.unregister_buffer(handle, None, false);
     }
     assert!(
-        all_indices.iter().all(|&i| i < MAX_RESOURCES_PER_CATEGORY),
+        all_indices.iter().all(|&i| i < TEST_CAPACITY),
         "uniform buffer slots escaped the 0..{} window: {:?}",
-        MAX_RESOURCES_PER_CATEGORY,
+        TEST_CAPACITY,
         all_indices
             .iter()
-            .filter(|&&i| i >= MAX_RESOURCES_PER_CATEGORY)
+            .filter(|&&i| i >= TEST_CAPACITY)
             .collect::<Vec<_>>()
     );
 }
@@ -67,7 +79,7 @@ fn uniform_buffer_slots_are_reused_after_unregister() {
 /// Freed Broadcast slot must return to the uniform list, not storage.
 #[test]
 fn unregister_routes_slot_to_correct_category() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let h_uni: BufferHandle = 10;
     let h_sto: BufferHandle = 20;
 
@@ -91,7 +103,7 @@ fn unregister_routes_slot_to_correct_category() {
 /// LIFO reuse: deterministic, keeps hot slots warm.
 #[test]
 fn freed_storage_buffer_slot_is_reused_lifo() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let h0: BufferHandle = 1;
     let h1: BufferHandle = 2;
 
@@ -111,7 +123,7 @@ fn freed_storage_buffer_slot_is_reused_lifo() {
 /// Deferred slots must not be reused before drain promotes them.
 #[test]
 fn deferred_buffer_slot_is_not_reused_until_drain() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let h0: BufferHandle = 1;
 
     let i0 = reg.register_storage_buffer(h0).expect("slot available");
@@ -143,7 +155,7 @@ fn deferred_buffer_slot_is_not_reused_until_drain() {
 /// Drain routes pending slots to the correct category.
 #[test]
 fn drain_pending_routes_to_correct_category() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let h_sto: BufferHandle = 10;
     let h_uni: BufferHandle = 20;
     let _ = reg.register_storage_buffer(h_sto).expect("slot available");
@@ -161,7 +173,7 @@ fn drain_pending_routes_to_correct_category() {
 /// Texture slots defer like buffers, else in-flight reads alias.
 #[test]
 fn deferred_texture_slot_is_not_reused_until_drain() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let h0: TextureHandle = 100;
     let i0 = reg.register_texture(h0).expect("slot available");
     reg.release_texture_slot(i0, Some(1), false);
@@ -185,7 +197,7 @@ fn deferred_texture_slot_is_not_reused_until_drain() {
 
 #[test]
 fn lifo_slot_reuse_after_last_use_retires() {
-    let mut dr = DescriptorRegistry::new(Arc::default());
+    let mut dr = DescriptorRegistry::new(Arc::new(ResourceRegistry::new(TEST_CAPACITY)));
     let h0: BufferHandle = 3;
     let i0 = dr
         .resource_registry
@@ -210,7 +222,7 @@ fn lifo_slot_reuse_after_last_use_retires() {
 
 #[test]
 fn slot_last_seen_gates_reclaim_until_context_retires() {
-    let mut dr = DescriptorRegistry::new(Arc::default());
+    let mut dr = DescriptorRegistry::new(Arc::new(ResourceRegistry::new(TEST_CAPACITY)));
     let h0: BufferHandle = 5;
     let i0 = dr
         .resource_registry
@@ -246,7 +258,7 @@ fn slot_last_seen_gates_reclaim_until_context_retires() {
 /// when no usage was recorded for the bind.
 #[test]
 fn sampler_slot_reclaim_gates_on_fallback_contexts() {
-    let mut dr = DescriptorRegistry::new(Arc::default());
+    let mut dr = DescriptorRegistry::new(Arc::new(ResourceRegistry::new(TEST_CAPACITY)));
     let handle: SamplerHandle = 7;
     let index = dr
         .resource_registry
@@ -261,7 +273,7 @@ fn sampler_slot_reclaim_gates_on_fallback_contexts() {
     assert_eq!(
         dr.resource_registry
             .available_slots(crate::types::ResourceCategory::Sampler),
-        MAX_RESOURCES_PER_CATEGORY - 1,
+        TEST_CAPACITY - 1,
         "sampler slot must stay occupied until the fallback context retires"
     );
 
@@ -279,12 +291,12 @@ fn sampler_slot_reclaim_gates_on_fallback_contexts() {
 /// Exhaustion is an error, not a panic, and yields no out-of-category slot.
 #[test]
 fn sampler_slot_exhaustion_is_an_error() {
-    let reg = ResourceRegistry::new();
-    for handle in 0..u64::from(MAX_RESOURCES_PER_CATEGORY) {
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
+    for handle in 0..u64::from(TEST_CAPACITY) {
         reg.register_sampler(handle).expect("slot available");
     }
     let error = reg
-        .register_sampler(u64::from(MAX_RESOURCES_PER_CATEGORY))
+        .register_sampler(u64::from(TEST_CAPACITY))
         .expect_err("exhausted category must error");
     let marker = error
         .chain()
@@ -297,7 +309,7 @@ fn sampler_slot_exhaustion_is_an_error() {
 /// Mid-creation cleanup: extracted texture slots return to their categories.
 #[test]
 fn extracted_texture_slots_are_reusable() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let handle: TextureHandle = 100;
     let storage = reg.register_storage_image(handle).expect("slot available");
     let sampled = reg.register_texture(handle).expect("slot available");
@@ -315,7 +327,7 @@ fn extracted_texture_slots_are_reusable() {
 /// clears the reverse mapping so a reused slot names the new owner.
 #[test]
 fn resolve_slots_tracks_owner_until_extract() {
-    let reg = ResourceRegistry::new();
+    let reg = ResourceRegistry::new(TEST_CAPACITY);
     let buffer = reg.register_storage_buffer(7).expect("slot available");
     let texture = reg.register_texture(9).expect("slot available");
     let keys = [

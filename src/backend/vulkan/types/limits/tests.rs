@@ -7,6 +7,7 @@ fn generous() -> DeviceLimits {
         max_uniform_buffer_range: 65536,
         max_storage_buffer_range: 1 << 27,
         min_storage_buffer_offset_alignment: 256,
+        optimal_buffer_copy_offset_alignment: 64,
         max_vertex_input_attributes: 32,
         max_vertex_input_attribute_offset: 2047,
         max_vertex_input_binding_stride: 2048,
@@ -216,32 +217,52 @@ fn image_checks_core_and_format_limits() {
 }
 
 #[test]
-fn descriptor_counts_name_binding_required_and_limit() {
-    assert!(validate_descriptor_counts(&[("samplers", 16384, 16384)]).is_ok());
-    let error =
-        validate_descriptor_counts(&[("storage buffers", 16384, 16384), ("samplers", 16384, 1024)])
-            .unwrap_err()
-            .to_string();
-    assert!(error.contains("samplers"), "{error}");
-    assert!(error.contains("16384"), "{error}");
-    assert!(error.contains("1024"), "{error}");
-}
-
-#[test]
-fn bindless_descriptors_check_every_ceiling() {
+fn bindless_capacity_resolves_against_every_ceiling() {
+    use std::num::NonZeroU32;
+    let nz = |n| NonZeroU32::new(n);
+    // Generous five-binding ceilings admit the portable default; the
+    // six-binding totals (81920 / 6) lower it when accel is enabled.
     let limits = generous();
-    assert!(limits.validate_bindless_descriptors(16384, false).is_ok());
-    // Six bindings push the totals past the five-binding ceilings.
-    assert!(limits.validate_bindless_descriptors(16384, true).is_err());
-    let mut low_sampler = generous();
-    low_sampler.descriptor_update_after_bind.samplers = 1024;
-    let error = low_sampler
-        .validate_bindless_descriptors(16384, false)
+    assert_eq!(limits.bindless_capacity(None, false).unwrap(), 16384);
+    assert_eq!(limits.bindless_capacity(None, true).unwrap(), 81920 / 6);
+    assert_eq!(
+        limits.bindless_capacity(nz(81920 / 6), true).unwrap(),
+        81920 / 6
+    );
+    let error = limits
+        .bindless_capacity(nz(16384), true)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("samplers"), "{error}");
-    assert!(error.contains("1024"), "{error}");
-    let mut no_accel = generous();
-    no_accel.accel = None;
-    assert!(no_accel.validate_bindless_descriptors(16384, true).is_err());
+    assert!(error.contains("16384"), "{error}");
+    assert!(error.contains(&(81920 / 6).to_string()), "{error}");
+
+    // A device below the default resolves down instead of failing;
+    // per-stage and category limits both bind.
+    let mut small = generous();
+    small.descriptor_update_after_bind.per_stage_samplers = 1024;
+    assert_eq!(small.bindless_capacity(None, false).unwrap(), 1024);
+    assert!(small.bindless_capacity(nz(1025), false).is_err());
+    small.descriptor_update_after_bind.storage_buffers = 512;
+    assert_eq!(small.bindless_capacity(None, false).unwrap(), 512);
+
+    // Accel limits bind only when accel is enabled.
+    let mut accel_small = generous();
+    accel_small
+        .accel
+        .as_mut()
+        .unwrap()
+        .max_per_stage_descriptor_update_after_bind = 256;
+    assert_eq!(accel_small.bindless_capacity(None, false).unwrap(), 16384);
+    assert_eq!(accel_small.bindless_capacity(None, true).unwrap(), 256);
+    accel_small.accel = None;
+    assert!(accel_small.bindless_capacity(None, true).is_err());
+
+    // At or below the frame-table reservation nothing is usable,
+    // requested or device-imposed.
+    assert!(limits.bindless_capacity(nz(2), false).is_err());
+    assert_eq!(limits.bindless_capacity(nz(3), false).unwrap(), 3);
+    let mut tiny = generous();
+    tiny.descriptor_update_after_bind.samplers = 2;
+    let error = tiny.bindless_capacity(None, false).unwrap_err().to_string();
+    assert!(error.contains("frame table"), "{error}");
 }

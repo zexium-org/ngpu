@@ -13,4 +13,4 @@ pub(super) use readback::{
 };
 #[expect(unused_imports)]
 pub(super) use write::ensure_upload_buffer;
-pub(super) use write::{ZERO_BUFFER_SIZE, cpu_writable_flat_slice, write};
+pub(super) use write::{cpu_writable_flat_slice, write, zero_buffer_size};

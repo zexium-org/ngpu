@@ -138,6 +138,28 @@ fn test_filter_mode_default() {
     assert_eq!(FilterMode::default(), FilterMode::Nearest);
 }
 
+#[cfg(feature = "graphics")]
+#[test]
+fn test_surface_frames_in_flight_resolution() {
+    let resolved = |present_mode, frames_in_flight| {
+        SurfaceConfig {
+            present_mode,
+            frames_in_flight,
+            ..SurfaceConfig::default()
+        }
+        .resolved_frames_in_flight()
+        .get()
+    };
+    assert_eq!(resolved(PresentMode::Immediate, None), 1);
+    assert_eq!(resolved(PresentMode::Fifo, None), 2);
+    assert_eq!(resolved(PresentMode::Mailbox, None), 3);
+    assert_eq!(resolved(PresentMode::Auto, None), 3);
+    // An explicit value wins over the present-mode derivation.
+    let explicit = std::num::NonZeroU32::new(5);
+    assert_eq!(resolved(PresentMode::Immediate, explicit), 5);
+    assert_eq!(resolved(PresentMode::Fifo, explicit), 5);
+}
+
 #[test]
 fn test_sampler_desc_default() {
     let desc = SamplerDesc::default();

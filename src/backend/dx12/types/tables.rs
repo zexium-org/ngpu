@@ -107,7 +107,14 @@ pub(in crate::backend::dx12) struct ResourceTables {
     pub accels: SharedAccelTable,
 }
 
-pub const RTV_DSV_HEAP_CAPACITY: u32 = 256;
+/// D3D12 specification limit for RTV and DSV descriptor heaps:
+/// 65,536 descriptors each ("Descriptor heaps" in the D3D12
+/// functional specification; `D3D12_MAX_RENDER_TARGET_DESCRIPTOR_HEAP_SIZE`
+/// and `D3D12_MAX_DEPTH_STENCIL_DESCRIPTOR_HEAP_SIZE` in `d3d12.h`).
+/// Both heaps are created at the full limit; slots are allocated
+/// lazily from `HeapSlots`, so the heap size caps live render
+/// targets/depth attachments, not an arbitrary smaller count.
+pub const RTV_DSV_HEAP_CAPACITY: u32 = 65_536;
 
 #[derive(Default)]
 pub(super) struct HeapSlots {

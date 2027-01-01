@@ -100,16 +100,15 @@ pub(super) struct MockSampler {
     pub(super) bindless_index: u32,
 }
 
-/// Real backends rotate a fixed `frame_slot` set; the mock must do the same.
-#[cfg(feature = "graphics")]
-pub(super) const MOCK_SWAPCHAIN_IMAGES: u32 = 2;
-
 #[cfg(feature = "graphics")]
 pub(super) struct MockSurface {
     pub(super) device_handle: DeviceHandle,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) format: TextureFormat,
+    /// Effective frame-ring depth resolved at creation, as in the
+    /// real backends; `next_image` rotates over it.
+    pub(super) frames_in_flight: std::num::NonZeroU32,
     pub(super) next_image: SwapchainImageHandle,
     pub(super) current_image: Option<u32>,
     pub(super) current_texture_handle: Option<TextureHandle>,

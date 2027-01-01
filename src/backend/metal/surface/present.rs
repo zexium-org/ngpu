@@ -2,8 +2,7 @@ use super::super::super::{FrameToken, SurfaceHandle, TextureHandle};
 use super::super::compute;
 use super::super::mtl;
 use super::super::types::{
-    MAX_FRAMES_IN_FLIGHT, MetalState, SharedLogicalDevice, SharedMetalSubmissionContext,
-    TimelineWaiter,
+    MetalState, SharedLogicalDevice, SharedMetalSubmissionContext, TimelineWaiter,
 };
 use crate::backend::{PresentFinishState, PresentGpuWork};
 use crate::checked::CheckedAt;
@@ -23,17 +22,17 @@ pub(in crate::backend::metal) fn prepare_present_work(
     let present_slot = frame.present_slot as usize;
     let ctx = frame.context;
 
-    // Validate before taking the drawable out of its slot, so a bad slot
-    // cannot strand its retain.
-    anyhow::ensure!(
-        present_slot < MAX_FRAMES_IN_FLIGHT,
-        "present slot {present_slot} out of range"
-    );
     let surface_state = state
         .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
+    // Validate before taking the drawable out of its slot, so a bad slot
+    // cannot strand its retain.
+    anyhow::ensure!(
+        present_slot < surface_state.frames_in_flight.get() as usize,
+        "present slot {present_slot} out of range"
+    );
     let device_handle = surface_state.device_handle;
     let return_image = surface_state.last_acquired_image_index;
     let drawable_ptr = surface_state.drawable_slots.at_mut(present_slot)?.take();

@@ -1,7 +1,7 @@
 use super::super::super::{DeviceHandle, SurfaceHandle, SwapchainImageHandle, TextureHandle};
 use super::super::mtl;
 use super::super::objc_id::{id, nil};
-use super::super::types::{MAX_FRAMES_IN_FLIGHT, MetalState};
+use super::super::types::MetalState;
 use crate::checked::{CheckedAt, sat_u32_from_f64};
 use crate::sync::MutexExt;
 use crate::types::TextureFormat;
@@ -40,7 +40,7 @@ fn begin_acquire(state: &mut MetalState, surface: SurfaceHandle) -> Result<Acqui
         ss.width > 0 && ss.height > 0,
         crate::error::SurfaceError::Occluded
     );
-    ss.current_frame = (ss.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+    ss.current_frame = (ss.current_frame + 1) % ss.frames_in_flight.get() as usize;
     let frame_slot = ss.current_frame;
     Ok(AcquireSlot {
         device_handle: ss.device_handle,
