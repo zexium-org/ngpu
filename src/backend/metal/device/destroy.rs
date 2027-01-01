@@ -1,6 +1,8 @@
 use super::super::super::DeviceHandle;
+use super::super::objc_id::id;
 use super::super::types::MetalState;
 use crate::sync::MutexExt;
+use objc2::msg_send;
 
 pub(in crate::backend::metal) fn destroy(state: &mut MetalState, device_handle: DeviceHandle) {
     if let Some(ld) = state.devices.logical.remove(&device_handle) {
@@ -26,6 +28,31 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, device_handle: 
             .resources
             .render_targets
             .retain(|_, t| t.device_handle != device_handle);
+        // Surfaces dropped here never pass through surface destroy, so
+        // release their drawable and layer retains explicitly. Drawable
+        // textures drop with the textures retain below.
+        let surface_retains: Vec<(*mut std::ffi::c_void, Vec<*mut std::ffi::c_void>)> = state
+            .resources
+            .surfaces
+            .values()
+            .filter(|s| s.device_handle == device_handle)
+            .map(|s| {
+                (
+                    s.layer,
+                    s.drawable_slots.iter().flatten().copied().collect(),
+                )
+            })
+            .collect();
+        for (layer, drawables) in surface_retains {
+            for drawable in drawables {
+                unsafe {
+                    let (): () = msg_send![drawable as id, release];
+                }
+            }
+            unsafe {
+                let (): () = msg_send![layer as id, release];
+            }
+        }
         state
             .resources
             .surfaces

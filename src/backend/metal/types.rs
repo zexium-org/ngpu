@@ -22,7 +22,7 @@ pub(super) use super::mtl;
 pub(super) use crate::backend::BufferKind;
 pub(super) use crate::sync::MutexExt;
 pub(super) use crate::timeline::TimelineValue;
-pub(super) use crate::types::{DepthFormat, TextureFormat};
+pub(super) use crate::types::TextureFormat;
 pub(super) use mtl::{
     CommandQueue, Heap, Library, MTLPrimitiveType, MTLResourceOptions, RenderPipelineState,
     SamplerState, SharedEvent, SyncArgumentEncoder,

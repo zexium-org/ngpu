@@ -1,32 +1,36 @@
 use super::super::super::SurfaceHandle;
-use super::super::mtl;
 use super::super::objc_id::id;
 #[cfg(target_os = "ios")]
 use super::super::objc_id::nil;
 use super::super::types::MetalState;
-use super::super::utils::depth_format_to_mtl;
 use crate::sync::MutexExt;
 use crate::types::{PresentMode, TextureFormat};
 use anyhow::{Context, Result};
-use mtl::{MTLDevice as _, MTLStorageMode, MTLTextureUsage};
 use objc2::msg_send;
-#[cfg(target_os = "ios")]
-use objc2_foundation::NSRect;
-use objc2_foundation::NSSize;
+use objc2_foundation::{NSRect, NSSize};
 
 pub(in crate::backend::metal) fn capabilities(
     state: &MetalState,
     surface: SurfaceHandle,
 ) -> Result<crate::types::SurfaceCapabilities> {
     use crate::types::{SurfaceAlphaMode, SurfaceCapabilities};
-    let surface_state = state
+    state
         .resources
         .surfaces
         .get(&surface)
         .context("Invalid surface handle")?;
     Ok(SurfaceCapabilities {
-        formats: vec![surface_state.format],
+        // The formats CAMetalLayer accepts and create() can install.
+        formats: vec![
+            TextureFormat::Bgra8Unorm,
+            TextureFormat::Bgra8UnormSrgb,
+            TextureFormat::Rgba16Float,
+        ],
+        // displaySyncEnabled is macOS-only; iOS presents vsynced.
+        #[cfg(target_os = "macos")]
         present_modes: vec![PresentMode::Fifo, PresentMode::Immediate],
+        #[cfg(target_os = "ios")]
+        present_modes: vec![PresentMode::Fifo],
         alpha_modes: vec![SurfaceAlphaMode::Opaque, SurfaceAlphaMode::PreMultiplied],
     })
 }
@@ -36,27 +40,35 @@ pub(in crate::backend::metal) fn set_present_mode(
     surface: SurfaceHandle,
     mode: PresentMode,
 ) -> Result<()> {
+    // setDisplaySyncEnabled: does not exist on iOS; sending it there is an
+    // unrecognized-selector exception. Mailbox falls back to Fifo (its
+    // documented behavior) on both platforms.
+    #[cfg(target_os = "ios")]
+    anyhow::ensure!(
+        mode != PresentMode::Immediate,
+        "Metal surfaces on iOS do not support Immediate present"
+    );
     let surface_state = state
         .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
 
-    let layer = surface_state.layer as id;
-    let sync_enabled = match mode {
-        PresentMode::Immediate => false,
-        PresentMode::Fifo | PresentMode::Mailbox | PresentMode::Auto => true,
-    };
-    unsafe {
-        let () = msg_send![layer, setDisplaySyncEnabled: sync_enabled];
+    #[cfg(target_os = "macos")]
+    {
+        let layer = surface_state.layer as id;
+        let sync_enabled = mode != PresentMode::Immediate;
+        unsafe {
+            let () = msg_send![layer, setDisplaySyncEnabled: sync_enabled];
+        }
+        tracing::debug!(
+            "Set surface {} present mode to {:?} (displaySyncEnabled={})",
+            surface,
+            mode,
+            sync_enabled
+        );
     }
     surface_state.present_mode = mode;
-    tracing::debug!(
-        "Set surface {} present mode to {:?} (displaySyncEnabled={})",
-        surface,
-        mode,
-        sync_enabled
-    );
     Ok(())
 }
 
@@ -66,41 +78,18 @@ pub(in crate::backend::metal) fn resize(
     width: u32,
     height: u32,
 ) -> Result<()> {
+    anyhow::ensure!(
+        width > 0 && height > 0,
+        "Metal surface resize requires a nonzero size (zero area is Occluded at the API layer)"
+    );
     let surface_state = state
         .resources
         .surfaces
         .get_mut(&surface)
         .context("Invalid surface handle")?;
 
-    surface_state.width = width;
-    surface_state.height = height;
-
-    if let Some(df) = surface_state.depth_format {
-        let logical_device = state
-            .devices
-            .logical
-            .get(&surface_state.device_handle)
-            .context("Runtime no longer valid")?;
-
-        let w = width.max(1);
-        let h = height.max(1);
-        let depth_desc = mtl::MTLTextureDescriptor::new();
-        unsafe {
-            depth_desc.setWidth(mtl::ns_uint(w));
-            depth_desc.setHeight(mtl::ns_uint(h));
-        }
-        depth_desc.setPixelFormat(depth_format_to_mtl(df));
-        depth_desc.setUsage(MTLTextureUsage::RenderTarget);
-        depth_desc.setStorageMode(MTLStorageMode::Private);
-        surface_state.depth_texture = Some(
-            logical_device
-                .device
-                .newTextureWithDescriptor(&depth_desc)
-                .map(mtl::Texture::from)
-                .ok_or_else(|| anyhow::anyhow!("newTextureWithDescriptor returned nil"))?,
-        );
-    }
-
+    // Touch the layer first; nothing below can fail, so the recorded size
+    // never diverges from the drawable size.
     let layer = surface_state.layer as id;
     let size = NSSize::new(f64::from(width), f64::from(height));
     unsafe {
@@ -112,21 +101,27 @@ pub(in crate::backend::metal) fn resize(
                 let () = msg_send![layer, setFrame: bounds];
             }
         }
+        // Re-derive contentsScale from pixels-per-point so a move to a
+        // display with a different backing scale (reported as a resize)
+        // stays Retina-sharp.
+        let bounds: NSRect = msg_send![layer, bounds];
+        if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
+            let scale = f64::from(width) / bounds.size.width;
+            if scale > 0.0 {
+                let () = msg_send![layer, setContentsScale: scale];
+            }
+        }
         let () = msg_send![layer, setDrawableSize: size];
     }
 
+    surface_state.width = width;
+    surface_state.height = height;
     surface_state.pending_acquire_count = 0;
-    if let Some(device_handle) = state
-        .resources
-        .surfaces
-        .get(&surface)
-        .map(|s| s.device_handle)
-    {
-        for sc_arc in state.contexts.map.values() {
-            let sc = sc_arc.lock_unpoisoned();
-            if sc.device == device_handle {
-                sc.pending_swapchain_returns.lock_unpoisoned().clear();
-            }
+    let device_handle = surface_state.device_handle;
+    for sc_arc in state.contexts.map.values() {
+        let sc = sc_arc.lock_unpoisoned();
+        if sc.device == device_handle {
+            sc.pending_swapchain_returns.lock_unpoisoned().clear();
         }
     }
 
@@ -150,5 +145,5 @@ pub(in crate::backend::metal) fn format(
         .resources
         .surfaces
         .get(&surface)
-        .map_or(TextureFormat::Rgba8Unorm, |s| s.format)
+        .map_or(TextureFormat::Bgra8Unorm, |s| s.format)
 }

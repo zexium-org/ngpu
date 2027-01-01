@@ -3,14 +3,15 @@ use super::super::objc_id::id;
 use super::super::types::{MAX_FRAMES_IN_FLIGHT, MetalState, SurfaceState};
 use crate::checked::sat_u32_from_f64;
 use crate::sync::MutexExt;
-use crate::types::{PresentMode, TextureFormat};
+use crate::types::PresentMode;
 use anyhow::{Context, Result};
 use objc2::msg_send;
 use objc2_foundation::NSSize;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-/// Pixel format follows the device; `PreMultiplied` makes the layer non-opaque.
-/// Depth buffer created when `config.depth_format` is `Some`.
+/// Pixel format follows `config.format_preference`; `PreMultiplied` makes
+/// the layer non-opaque. A depth buffer is rejected: the frame texture is
+/// the drawable, so a surface depth attachment would never be bound.
 pub(in crate::backend::metal) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -18,7 +19,10 @@ pub(in crate::backend::metal) fn create(
     _display: &dyn HasDisplayHandle,
     config: &crate::types::SurfaceConfig,
 ) -> Result<SurfaceHandle> {
-    let depth_format = config.depth_format;
+    anyhow::ensure!(
+        config.depth_format.is_none(),
+        "Metal surfaces do not support a depth buffer"
+    );
     super::super::drain_slot_reclamations(state, device_handle);
     let logical_device = state
         .devices
@@ -27,23 +31,26 @@ pub(in crate::backend::metal) fn create(
         .context("Invalid device handle")?;
     let view = super::layer::native_view(window)?;
 
+    let (format, _) = super::layer::surface_format(config.format_preference);
+    // Zero area is kept as (0, 0): the API layer reports Occluded until a
+    // nonzero resize, and acquire refuses before touching nextDrawable.
     let (installed, width, height) = unsafe {
-        let installed = super::layer::install_layer(view, logical_device, config.alpha_mode);
+        let installed = super::layer::install_layer(
+            view,
+            logical_device,
+            config.alpha_mode,
+            config.format_preference,
+        );
         let (fw, fh) = super::layer::view_pixel_size(view);
-        let () = msg_send![installed.layer, setDrawableSize: NSSize::new(fw, fh)];
-        (
-            installed,
-            sat_u32_from_f64(fw).max(1),
-            sat_u32_from_f64(fh).max(1),
-        )
+        if fw > 0.0 && fh > 0.0 {
+            let () = msg_send![installed.layer, setDrawableSize: NSSize::new(fw, fh)];
+        }
+        (installed, sat_u32_from_f64(fw), sat_u32_from_f64(fh))
     };
     let layer = installed.layer;
-    let depth_texture = depth_format
-        .map(|df| super::layer::new_depth_texture(&logical_device.device, df, width, height))
-        .transpose()?;
 
     // Partial reservation failure returns the slots taken so far (never
-    // encoded or bound); the depth texture drops with the error.
+    // encoded or bound) and the layer retain from install.
     let mut reserved: Vec<u32> = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
     for _ in 0..MAX_FRAMES_IN_FLIGHT {
         match logical_device
@@ -57,13 +64,27 @@ pub(in crate::backend::metal) fn create(
                         .resource_registry
                         .free_slot(super::super::types::MetalSlotKey::StorageImage(local));
                 }
+                unsafe {
+                    let (): () = msg_send![layer, release];
+                }
                 return Err(error);
             }
         }
     }
-    let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = reserved
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("surface slot reservation count mismatch"))?;
+    let bindless_storage_slots: [u32; MAX_FRAMES_IN_FLIGHT] = match reserved.try_into() {
+        Ok(slots) => slots,
+        Err(reserved) => {
+            for local in reserved {
+                logical_device
+                    .resource_registry
+                    .free_slot(super::super::types::MetalSlotKey::StorageImage(local));
+            }
+            unsafe {
+                let (): () = msg_send![layer, release];
+            }
+            anyhow::bail!("surface slot reservation count mismatch");
+        }
+    };
 
     let handle = state.resources.next_surface_handle;
     state.resources.next_surface_handle += 1;
@@ -74,9 +95,7 @@ pub(in crate::backend::metal) fn create(
             device_handle,
             width,
             height,
-            format: TextureFormat::Rgba8Unorm,
-            depth_format,
-            depth_texture,
+            format,
             current_frame: 0,
             layer: layer.cast::<std::ffi::c_void>(),
             #[cfg(target_os = "ios")]
@@ -101,25 +120,33 @@ pub(in crate::backend::metal) fn create(
 }
 
 pub(in crate::backend::metal) fn destroy(state: &mut MetalState, surface: SurfaceHandle) {
-    let (device_handle, slots, drawable_texture_handles, drawable_slots, current_texture_handle) =
-        state.resources.surfaces.get(&surface).map_or(
+    let (
+        device_handle,
+        slots,
+        drawable_texture_handles,
+        drawable_slots,
+        current_texture_handle,
+        layer,
+    ) = state.resources.surfaces.get(&surface).map_or(
+        (
+            None,
+            None,
+            [None; MAX_FRAMES_IN_FLIGHT],
+            [None; MAX_FRAMES_IN_FLIGHT],
+            None,
+            None,
+        ),
+        |s| {
             (
-                None,
-                None,
-                [None; MAX_FRAMES_IN_FLIGHT],
-                [None; MAX_FRAMES_IN_FLIGHT],
-                None,
-            ),
-            |s| {
-                (
-                    Some(s.device_handle),
-                    Some(s.bindless_storage_slots),
-                    s.drawable_texture_handles,
-                    s.drawable_slots,
-                    s.current_texture_handle,
-                )
-            },
-        );
+                Some(s.device_handle),
+                Some(s.bindless_storage_slots),
+                s.drawable_texture_handles,
+                s.drawable_slots,
+                s.current_texture_handle,
+                Some(s.layer),
+            )
+        },
+    );
 
     for (tex_handle, drawable) in drawable_texture_handles.into_iter().zip(drawable_slots) {
         if let Some(tex_handle) = tex_handle {
@@ -141,6 +168,14 @@ pub(in crate::backend::metal) fn destroy(state: &mut MetalState, surface: Surfac
         let mut registry = logical_device.descriptors.lock_unpoisoned();
         for &local in &slot_arr {
             registry.release_storage_image_slot(local);
+        }
+    }
+
+    // The retain taken at install; the view's own reference (if it still
+    // hosts the layer) is unaffected.
+    if let Some(layer) = layer {
+        unsafe {
+            let (): () = msg_send![layer as id, release];
         }
     }
 
