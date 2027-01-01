@@ -80,7 +80,7 @@ fn rejects_resources_and_submission_indices_from_another_device() -> Result<()> 
     let buffer_a = buffer(&device_a, 64)?;
     let buffer_b = buffer(&device_b, 64)?;
 
-    assert!(queue_b.write_buffer(&buffer_a, 0, &[0; 4]).is_err());
+    assert!(queue_b.write_buffer_sync(&buffer_a, 0, &[0; 4]).is_err());
     let mut encoder = device_b.create_command_encoder(None);
     encoder.copy_buffer_to_buffer(&buffer_a, 0, &buffer_b, 0, 64);
     assert!(encoder.finish().is_err());

@@ -65,6 +65,19 @@ pub struct LogicalDevice {
     pub device_direct_pool: std::sync::Mutex<Vec<DeviceDirectSlot>>,
     pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
     pub submission_worker: std::sync::Arc<super::super::super::submission_worker::SubmissionWorker>,
+    /// Placed textures published in UNDEFINED layout whose initial
+    /// DISCARD transition (to UAV for storage, COMMON for render
+    /// targets) has not been claimed by a submission prologue yet.
+    /// Creation is pure CPU; the first submit on this device records
+    /// the discard. Entries stay listed until a later prologue
+    /// observes a non-UNDEFINED layout, so a failed submission that
+    /// never ran re-claims on the next submit.
+    pub pending_texture_inits: Mutex<
+        Vec<(
+            super::super::TextureHandle,
+            Direct3D12::D3D12_BARRIER_LAYOUT,
+        )>,
+    >,
 }
 
 impl Drop for LogicalDevice {

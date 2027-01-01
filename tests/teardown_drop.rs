@@ -53,7 +53,7 @@ fn acquire() -> Option<Rig> {
 
 fn storage_buffer(device: &Device, words: u32) -> Result<Buffer> {
     let values: Vec<u32> = (0..words).collect();
-    device.create_buffer_init(&BufferInitDesc {
+    device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("teardown"),
         contents: bytemuck::cast_slice(&values),
         kind: BufferKind::Scattered,
@@ -119,7 +119,7 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
         // clear (device queue again): no fence wait anywhere.
         let payload: Vec<u32> = (0..4 * GROUP_SIZE).collect();
         rig.queue
-            .write_buffer(&scratch, 0, bytemuck::cast_slice(&payload))?;
+            .write_buffer_sync(&scratch, 0, bytemuck::cast_slice(&payload))?;
         dispatch(&rig, &pipeline, &buffer)?;
         let mut encoder = rig.device.create_command_encoder(Some("teardown-clear"));
         encoder.clear_buffer(&scratch, 0, None);

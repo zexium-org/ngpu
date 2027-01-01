@@ -1,11 +1,12 @@
 //! Resource and pipeline creation entry point.
 
 use super::Result;
-use super::encoder::CommandEncoder;
+use super::encoder::{CommandBuffer, CommandEncoder};
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::queue::Queue;
 use super::resource::{
-    Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDesc, backend_of,
+    Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDataLayout,
+    TextureDesc, backend_of,
 };
 use crate::accel::AccelerationStructure;
 use crate::error::NgpuError;
@@ -51,11 +52,16 @@ impl Device {
         Buffer::create(&self.runtime, desc)
     }
 
-    /// Create a buffer with initial contents; size is `contents.len()`.
+    /// Create a buffer with initial contents, blocking until the
+    /// upload completes; size is `contents.len()`.
+    ///
+    /// Synchronous: one submit + wait. Prefer
+    /// [`UploadBatch::create_buffer_init`] to batch initial uploads
+    /// into a submission.
     ///
     /// # Errors
     /// `contents` is empty, or creation/write fails.
-    pub fn create_buffer_init(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
+    pub fn create_buffer_init_sync(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
         let size =
             u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?;
         let buffer = self.create_buffer(&BufferDesc {
@@ -208,5 +214,71 @@ impl Device {
     #[must_use]
     pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder {
         CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))
+    }
+
+    /// Start an upload batch: initial contents and host writes
+    /// recorded into one submission instead of one synchronous
+    /// submit + wait per resource.
+    #[must_use]
+    pub fn create_upload_batch(&self, label: Option<&str>) -> UploadBatch {
+        UploadBatch {
+            device: self.clone(),
+            encoder: self.create_command_encoder(label),
+        }
+    }
+}
+
+/// Batched host uploads.
+///
+/// Record any number of initial buffer contents and
+/// buffer/texture writes, then [`Self::finish`] and submit the
+/// resulting [`CommandBuffer`] once; uploads ride that
+/// submission's staging belt. Resources are usable by later
+/// submissions in submission order (and by dispatches recorded
+/// after the write in the same submission via
+/// [`CommandEncoder::write_buffer`]).
+pub struct UploadBatch {
+    device: Device,
+    encoder: CommandEncoder,
+}
+
+impl UploadBatch {
+    /// Create a buffer and record its initial contents; size is
+    /// `contents.len()`. Creation itself is pure CPU; the upload
+    /// runs with the batch submission.
+    ///
+    /// # Errors
+    /// `contents` is empty, or buffer creation fails. Upload
+    /// validation errors surface from [`Self::finish`].
+    pub fn create_buffer_init(&mut self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
+        let size =
+            u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?;
+        let buffer = self.device.create_buffer(&BufferDesc {
+            label: desc.label,
+            size,
+            kind: desc.kind,
+            element_stride: desc.element_stride,
+            flags: desc.flags,
+        })?;
+        self.encoder.write_buffer(&buffer, 0, desc.contents);
+        Ok(buffer)
+    }
+
+    /// Record a host-data upload into an existing buffer.
+    pub fn write_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) {
+        self.encoder.write_buffer(buffer, offset, data);
+    }
+
+    /// Record a host-data upload into a texture mip rectangle.
+    pub fn write_texture(&mut self, texture: &Texture, data: &[u8], region: &TextureDataLayout) {
+        self.encoder.write_texture(texture, data, region);
+    }
+
+    /// Finish recording; submit the result on a [`Queue`].
+    ///
+    /// # Errors
+    /// Returns the first invalid recording detected, if any.
+    pub fn finish(self) -> Result<CommandBuffer> {
+        self.encoder.finish()
     }
 }

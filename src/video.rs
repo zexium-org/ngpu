@@ -253,7 +253,7 @@ impl PlanarVideoFrame {
             .iter()
             .zip(planes)
             .try_for_each(|(texture, data)| {
-                queue.write_texture(
+                queue.write_texture_sync(
                     texture,
                     data,
                     &TextureDataLayout {

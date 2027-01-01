@@ -11,7 +11,7 @@ use super::{
     D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_GLOBAL_BARRIER,
     DeviceHandle, Dx12State, Dx12SubmitScope, GpuCommand, GraphCommand, ID3D12GraphicsCommandList,
     ID3D12GraphicsCommandList7, Result, StagingFinish, SubmitFinish, SubmitSync, TimelineValue,
-    UploadPrepass, acquire_submit_slot, barriers, begin_gpu_profile,
+    UploadPrepass, acquire_submit_slot, barriers, begin_gpu_profile, claim_pending_texture_inits,
     collect_bindless_slots_from_graph_commands, compute_submit_tail_barrier,
     dx12_collect_dispatch_labels_graph, end_gpu_profile, finish_submission,
     is_device_queue_command, is_upload_command, reclaim_staging, record_gpu_command,
@@ -224,6 +224,8 @@ fn submit_graph_with_slot(
         command_list,
         dx12_collect_dispatch_labels_graph(commands),
     );
+
+    claim_pending_texture_inits(scope, &command_list7, on_device_queue);
 
     let mut row_guard = super::super::frame_table::RowReservation::new(scope.frame_table());
     let (belt_idx_final, pending_deletions, frame_table_row, _rt_geom_keep);

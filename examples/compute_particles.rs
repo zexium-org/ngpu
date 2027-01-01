@@ -144,7 +144,7 @@ impl RenderState {
             gpu_types: &[Particle::GPU_TYPE],
         })?;
 
-        let particle_buffer = device.create_buffer_init(&BufferInitDesc {
+        let particle_buffer = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("particles"),
             contents: bytemuck::cast_slice(&initial_particles()),
             kind: BufferKind::Scattered,
@@ -199,7 +199,7 @@ impl RenderState {
         if let Some(previous) = self.last_submission {
             self.queue.poll(Maintain::WaitForSubmission(previous))?;
         }
-        self.queue.write_buffer(
+        self.queue.write_buffer_sync(
             &self.params_buffer,
             0,
             bytemuck::bytes_of(&SimParams { delta_time: dt }),

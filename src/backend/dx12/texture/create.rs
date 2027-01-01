@@ -2,9 +2,9 @@ use super::{
     Context, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN,
-    DXGI_SAMPLE_DESC, DeviceHandle, Dx12State, HeapKind, ID3D12Resource, Result, RwLockExt, Slot,
-    TextureFlags, TextureFormat, TextureHandle, TextureKind, TextureLayoutState, TextureState,
-    create_texture_views, format_to_dxgi, initialize_placed_texture,
+    DXGI_SAMPLE_DESC, DeviceHandle, Dx12State, HeapKind, ID3D12Resource, MutexExt, Result,
+    RwLockExt, Slot, TextureFlags, TextureFormat, TextureHandle, TextureKind, TextureLayoutState,
+    TextureState, create_texture_views, format_to_dxgi, pending_init_layout,
 };
 
 /// Placed in a size-class heap block; slot returns to the pool on destroy.
@@ -100,15 +100,12 @@ pub(in crate::backend::dx12) fn create(
 
     let (resource, heap_slot) =
         create_placed_resource(logical_device, extent, format, is_storage, flags)?;
-    let last_layout =
-        match initialize_placed_texture(state, device_handle, &resource, flags, is_storage) {
-            Ok(layout) => layout,
-            Err(error) => {
-                drop(resource);
-                logical_device.texture_heaps.release(Some(heap_slot));
-                return Err(error);
-            }
-        };
+    let pending_init = pending_init_layout(flags, is_storage);
+    let last_layout = if pending_init.is_some() {
+        super::D3D12_BARRIER_LAYOUT_UNDEFINED
+    } else {
+        super::D3D12_BARRIER_LAYOUT_COMMON
+    };
 
     let handle = state.resources.textures.write_unpoisoned().alloc_handle();
 
@@ -149,6 +146,13 @@ pub(in crate::backend::dx12) fn create(
             heap_slot: Some(heap_slot),
         },
     );
+
+    if let Some(target) = pending_init {
+        logical_device
+            .pending_texture_inits
+            .lock_unpoisoned()
+            .push((handle, target));
+    }
 
     tracing::debug!(
         "Created texture {}x{} mips={} (handle={}, storage={})",

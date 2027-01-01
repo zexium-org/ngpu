@@ -224,6 +224,32 @@ impl MockShared {
                 GpuCommand::CopyTextureToReadback { src, dst, layout } => {
                     self.execute_copy_texture_to_readback(*src, *dst, *layout)?;
                 }
+                GpuCommand::WriteBuffer {
+                    buffer,
+                    offset,
+                    data,
+                } => self.apply_write_buffer(*buffer, *offset, data)?,
+                GpuCommand::WriteTexture {
+                    texture,
+                    data,
+                    width,
+                    height,
+                } => self.apply_write_texture_region(
+                    *texture,
+                    crate::backend::TextureRegion {
+                        mip_level: 0,
+                        x: 0,
+                        y: 0,
+                        width: *width,
+                        height: *height,
+                    },
+                    data,
+                )?,
+                GpuCommand::WriteTextureRegion {
+                    texture,
+                    region,
+                    data,
+                } => self.apply_write_texture_region(*texture, *region, data)?,
                 _ => {}
             }
         }

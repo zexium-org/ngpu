@@ -85,7 +85,7 @@ impl App {
             Vertex2D::new(-0.5, 0.5, Color::GREEN),
             Vertex2D::new(0.5, 0.5, Color::BLUE),
         ];
-        let vertex_buffer = device.create_buffer_init(&BufferInitDesc {
+        let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("triangle_vertices"),
             contents: bytemuck::cast_slice(&vertices),
             kind: BufferKind::Scattered,

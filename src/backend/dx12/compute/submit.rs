@@ -47,6 +47,56 @@ pub(in crate::backend::dx12) const fn is_upload_command(command: &GpuCommand) ->
     )
 }
 
+/// Record initial DISCARD transitions for placed textures created
+/// since the last submission. Creation used to submit + wait per
+/// texture; now the discard rides this submission's prologue, before
+/// any command that could touch the texture (declared reads derive
+/// no barrier for fresh resources, so this is the only guarantee
+/// for read-first use). Entries stay listed until a later prologue
+/// observes a non-UNDEFINED layout, so a submission that never ran
+/// re-claims next time. UAV targets take the queue-specific layout
+/// variant, matching later derived barriers on this list.
+pub(in super::super) fn claim_pending_texture_inits(
+    scope: &Dx12SubmitScope<'_>,
+    command_list7: &ID3D12GraphicsCommandList7,
+    on_device_queue: bool,
+) {
+    let logical_device = scope.ld();
+    let mut pending = logical_device.pending_texture_inits.lock_unpoisoned();
+    if pending.is_empty() {
+        return;
+    }
+    let textures = scope.textures().read_unpoisoned();
+    let mut batch = Vec::new();
+    pending.retain(|(handle, target)| {
+        let Some(state) = textures.entries.get(handle) else {
+            return false;
+        };
+        if state.last_layout.get() != super::D3D12_BARRIER_LAYOUT_UNDEFINED {
+            return false;
+        }
+        let layout_after = if *target == super::D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS {
+            super::super::storage_uav_layout(on_device_queue)
+        } else {
+            *target
+        };
+        batch.push(barriers::texture_barrier_discard(
+            &state.resource,
+            layout_after,
+        ));
+        state.last_layout.set(layout_after);
+        true
+    });
+    drop(textures);
+    drop(pending);
+    if !batch.is_empty() {
+        unsafe {
+            barriers::barrier_textures(command_list7, &batch);
+            barriers::drop_texture_barriers(&mut batch);
+        }
+    }
+}
+
 pub(in crate::backend::dx12) fn reclaim_staging(scope: &Dx12SubmitScope<'_>) {
     // Entries retire on this context's fence (both submit routes signal
     // it); another context's larger completed value says nothing about
@@ -322,6 +372,8 @@ fn submit_with_slot(
 
     let mut dx_gpu_profile =
         begin_gpu_profile(scope, command_list, dx12_collect_dispatch_labels(commands));
+
+    claim_pending_texture_inits(scope, &command_list7, on_device_queue);
 
     let mut row_guard = super::super::frame_table::RowReservation::new(scope.frame_table());
     let (belt_idx_final, pending_deletions, frame_table_row, _rt_geom_keep) = {

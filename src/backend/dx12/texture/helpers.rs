@@ -1,20 +1,17 @@
 use super::{
-    Context, D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COPY_DEST,
     D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
     D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_COMMON,
     D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_SHADER_RESOURCE,
     D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_COPY_DEST,
     D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE,
     D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
-    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-    D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
-    D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV, D3D12_TEX2D_UAV, D3D12_TEXTURE_BARRIER,
-    D3D12_UAV_DIMENSION_TEXTURE2D, D3D12_UNORDERED_ACCESS_VIEW_DESC,
-    D3D12_UNORDERED_ACCESS_VIEW_DESC_0, DeviceHandle, Dx12State, ID3D12CommandList,
-    ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource, Interface, Result,
-    TextureFlags, TextureFormat, TextureHandle, TextureKind, TextureState, barriers,
-    execute_command_lists_and_signal_device, format_to_dxgi,
+    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_CPU_DESCRIPTOR_HANDLE,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_SHADER_RESOURCE_VIEW_DESC,
+    D3D12_SHADER_RESOURCE_VIEW_DESC_0, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_TEX2D_SRV,
+    D3D12_TEX2D_UAV, D3D12_UAV_DIMENSION_TEXTURE2D, D3D12_UNORDERED_ACCESS_VIEW_DESC,
+    D3D12_UNORDERED_ACCESS_VIEW_DESC_0, ID3D12Resource, Result, TextureFlags, TextureFormat,
+    TextureHandle, TextureKind, TextureState, format_to_dxgi,
 };
 
 /// # Errors
@@ -75,96 +72,28 @@ pub(in crate::backend::dx12) const fn post_copy_texture_state(
     }
 }
 
-fn submit_init_barrier(
-    logical_device: &super::super::types::LogicalDevice,
-    mut barrier: D3D12_TEXTURE_BARRIER,
-) -> Result<()> {
-    unsafe { logical_device.command_allocator.Reset() }
-        .context("Failed to reset command allocator for texture init barrier")?;
-    let init_cmd: ID3D12GraphicsCommandList = unsafe {
-        logical_device.device.CreateCommandList(
-            0,
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            &logical_device.command_allocator,
-            None,
-        )
-    }
-    .context("Failed to create init barrier command list")?;
-    let init_cmd7: ID3D12GraphicsCommandList7 =
-        init_cmd.cast().context("ID3D12GraphicsCommandList7")?;
-    unsafe {
-        barriers::barrier_textures(&init_cmd7, std::slice::from_ref(&barrier));
-        barriers::drop_texture_barriers(std::slice::from_mut(&mut barrier));
-        init_cmd.Close()
-    }
-    .context("Failed to close init barrier command list")?;
-
-    let cmd_list: ID3D12CommandList = init_cmd
-        .cast()
-        .context("Failed to cast init command list")?;
-    let fence_value = execute_command_lists_and_signal_device(logical_device, &[Some(cmd_list)])?;
-    super::super::utils::wait_for_fence_on_device(
-        &logical_device.fence,
-        fence_value,
-        Some(logical_device),
-    )
-}
-
-pub(in crate::backend::dx12) fn init_storage_texture_uav_layout(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-    resource: &ID3D12Resource,
-) -> Result<D3D12_BARRIER_LAYOUT> {
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle for storage texture initial barrier")?;
-    let after_layout = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
-    // Placed UAV textures carry compression metadata that only a
-    // UNDEFINED -> UAV transition with DISCARD initializes; a plain
-    // COMMON -> UAV transition leaves it garbage, which real drivers
-    // (observed: AMD) can hang on while WARP tolerates it.
-    submit_init_barrier(
-        logical_device,
-        barriers::texture_barrier_discard(resource, after_layout),
-    )?;
-    Ok(after_layout)
-}
-
-/// D3D12 requires a clear, discard, or copy before other use of placed memory.
-fn discard_placed_render_target(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-    resource: &ID3D12Resource,
-) -> Result<()> {
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle for render target initial barrier")?;
-    submit_init_barrier(
-        logical_device,
-        barriers::texture_barrier_discard(resource, D3D12_BARRIER_LAYOUT_COMMON),
-    )
-}
-
-pub(in crate::backend::dx12) fn initialize_placed_texture(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-    resource: &ID3D12Resource,
+/// Initial DISCARD target for a freshly placed texture, or `None`
+/// when no initialization transition is needed (sampled-only).
+/// Storage: UNDEFINED -> UAV with DISCARD initializes placed
+/// compression metadata; a plain COMMON -> UAV transition leaves it
+/// garbage, which real drivers (observed: AMD) can hang on while
+/// WARP tolerates it. Render target: D3D12 requires a clear,
+/// discard, or copy before other use of placed memory. The discard
+/// itself is recorded by the next submission's prologue
+/// (`claim_pending_texture_inits`), not at creation.
+pub(in crate::backend::dx12) const fn pending_init_layout(
     flags: TextureFlags,
     is_storage: bool,
-) -> Result<D3D12_BARRIER_LAYOUT> {
+) -> Option<D3D12_BARRIER_LAYOUT> {
     if is_storage {
-        // The discard transition to UAV also initializes placed metadata,
-        // so a render-target storage texture needs no separate discard.
-        init_storage_texture_uav_layout(state, device_handle, resource)
+        // The discard transition to UAV also initializes placed
+        // metadata, so a render-target storage texture needs no
+        // separate discard.
+        Some(D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS)
     } else if flags.contains(TextureFlags::RENDER_TARGET) {
-        discard_placed_render_target(state, device_handle, resource)?;
-        Ok(D3D12_BARRIER_LAYOUT_COMMON)
+        Some(D3D12_BARRIER_LAYOUT_COMMON)
     } else {
-        Ok(D3D12_BARRIER_LAYOUT_COMMON)
+        None
     }
 }
 

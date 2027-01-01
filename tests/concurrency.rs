@@ -47,7 +47,7 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
     drop(kept);
     let probe = gpu
         .device
-        .create_buffer_init(&BufferInitDesc {
+        .create_buffer_init_sync(&BufferInitDesc {
             label: None,
             contents: &PROBE,
             kind: BufferKind::Scattered,

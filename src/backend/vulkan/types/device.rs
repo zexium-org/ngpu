@@ -177,6 +177,14 @@ pub struct LogicalDevice {
     /// Timeline values whose retire submit also failed; sliced waits error
     /// on these instead of hanging. Empty in normal operation.
     pub burned_timeline_values: Mutex<HashSet<u64>>,
+    /// Storage textures created in `UNDEFINED` layout whose initial
+    /// transition to `GENERAL` has not been claimed by a submission
+    /// prologue yet. Creation is pure CPU; the first submit on this
+    /// device records the transition (see recorder `begin`). Entries
+    /// stay listed until a later prologue observes a non-`UNDEFINED`
+    /// layout, so a recording/submit failure that rolls the layout
+    /// back to `UNDEFINED` re-claims on the next submit.
+    pub pending_texture_inits: Mutex<Vec<super::super::TextureHandle>>,
 }
 
 impl LogicalDevice {

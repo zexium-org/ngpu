@@ -9,7 +9,7 @@ use super::super::utils::{find_memory_type, with_image_sharing};
 use super::super::{DeviceHandle, SurfaceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
 use crate::handle_map::HandleMapExt;
-use crate::sync::RwLockExt;
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 
 use super::registry::{register_surface_texture, unregister_surface_texture};
@@ -144,81 +144,6 @@ pub(super) fn create_scratch_image(
     Ok((image, memory))
 }
 
-pub(super) fn transition_scratch_image_to_general(
-    ld: &LogicalDevice,
-    image: sys::Image,
-) -> Result<()> {
-    let cb = ld.acquire_device_cmd_buffer()?;
-    let mut submit_attempted = false;
-    let submitted = (|| -> Result<()> {
-        unsafe {
-            let begin = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
-                flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
-            });
-            ld.device
-                .begin_command_buffer(cb, &begin)
-                .context("begin scratch init CB")?;
-
-            let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-                srcStageMask: sys::PipelineStageFlags2::TOP_OF_PIPE.bits(),
-                srcAccessMask: sys::AccessFlags2::NONE.bits(),
-                dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
-                dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::SHADER_WRITE)
-                    .bits(),
-                oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
-                newLayout: sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
-                image: image.raw(),
-                subresourceRange: sys::VkImageSubresourceRange {
-                    aspectMask: sys::ImageAspect::COLOR.bits(),
-                    baseMipLevel: 0,
-                    levelCount: 1,
-                    baseArrayLayer: 0,
-                    layerCount: 1
-                }
-            });
-            let dep = sys::vk_struct!(sys::VkDependencyInfo {
-                imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
-                pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
-            });
-            ld.device.cmd_pipeline_barrier2(cb, &dep);
-
-            ld.device
-                .end_command_buffer(cb)
-                .context("end scratch init CB")?;
-
-            let cb_info = sys::vk_struct!(sys::VkCommandBufferSubmitInfo {
-                commandBuffer: cb.raw()
-            });
-            let submit = sys::vk_struct!(sys::VkSubmitInfo2 {
-                commandBufferInfoCount: sys::slice_len(std::slice::from_ref(&cb_info)),
-                pCommandBufferInfos: sys::slice_ptr(std::slice::from_ref(&cb_info))
-            });
-            submit_attempted = true;
-            ld.synchronized_queue_submit2(std::slice::from_ref(&submit), sys::Fence::NULL)
-                .context("Failed to submit scratch texture init")?;
-            ld.synchronized_queue_wait_idle()
-                .context("queue_wait_idle after scratch init")?;
-        }
-        Ok(())
-    })();
-    match submitted {
-        Ok(()) => {
-            ld.recycle_device_cmd_buffer(cb);
-            Ok(())
-        }
-        Err(error) => {
-            // Begin/end failure never submitted; a submit/wait failure may
-            // have left the CB pending, so drain the device before freeing
-            // it (and before the caller destroys the scratch image).
-            if submit_attempted {
-                let _ = ld.synchronized_device_wait_idle();
-            }
-            ld.free_device_cmd_buffers_now(&[cb]);
-            Err(error)
-        }
-    }
-}
-
 pub(super) fn ensure_scratch_texture_slot(
     state: &mut super::super::types::VulkanState,
     surface_handle: SurfaceHandle,
@@ -253,10 +178,6 @@ pub(super) fn ensure_scratch_texture_slot(
     };
 
     let (image, memory) = create_scratch_image(&state.instance, ld, format, width, height)?;
-    if let Err(error) = transition_scratch_image_to_general(ld, image) {
-        destroy_scratch(image, memory);
-        return Err(error);
-    }
 
     let texture_handle = match register_surface_texture(
         &state.devices.logical,
@@ -305,6 +226,14 @@ pub(super) fn ensure_scratch_texture_slot(
         );
         destroy_scratch(image, memory);
         anyhow::bail!("scratch frame slot {frame_slot} out of range");
+    }
+
+    // No creation-time submit: the UNDEFINED -> GENERAL transition
+    // rides the next submission prologue like any storage texture.
+    if let Some(ld) = state.devices.logical.get(&device_handle) {
+        ld.pending_texture_inits
+            .lock_unpoisoned()
+            .push(texture_handle);
     }
 
     tracing::debug!(

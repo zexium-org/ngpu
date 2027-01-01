@@ -117,7 +117,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
     })?;
 
     let vertices: Vec<Vertex2D> = [rect(-1.0, 0.5, RECT_A), rect(-0.5, 1.0, RECT_B)].concat();
-    let vertex_buffer = device.create_buffer_init(&BufferInitDesc {
+    let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("render_blend_vertices"),
         contents: cast_slice(&vertices),
         kind: BufferKind::Scattered,

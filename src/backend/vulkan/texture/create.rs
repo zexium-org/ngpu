@@ -4,7 +4,6 @@ use super::super::utils::{
     create_view_2d_mips, find_memory_type, format_to_vk, with_image_sharing,
 };
 use super::super::{DeviceHandle, TextureHandle};
-use super::lifecycle::transition_image_layout;
 use crate::backend::TextureExtent;
 use crate::backend::vulkan::sys;
 use crate::sync::{MutexExt, RwLockExt};
@@ -409,26 +408,13 @@ pub(in crate::backend::vulkan) fn create(
         }
     };
 
-    let initial_layout = if is_storage_image {
-        if let Err(error) = transition_image_layout(
-            logical_device,
-            image,
-            sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED,
-            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL,
-        ) {
-            // Not yet published: reclaim the slot, then destroy views, image, and memory,
-            // leaving nothing behind.
-            logical_device
-                .descriptors
-                .lock_unpoisoned()
-                .reclaim_texture_slots(handle, &[]);
-            destroy_unpublished_texture(logical_device, Some(&views), (image, memory, heap_slot));
-            return Err(error);
-        }
-        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL
-    } else {
-        sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED
-    };
+    // Storage textures publish in UNDEFINED; the initial transition
+    // to GENERAL rides the next submission's prologue instead of a
+    // creation-time submit + wait_idle (see pending_texture_inits).
+    // The descriptor already names GENERAL, which is correct from
+    // the first use because the prologue transition precedes it in
+    // submission order.
+    let initial_layout = sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED;
     textures.write_unpoisoned().entries.insert(
         handle,
         TextureState {
@@ -455,6 +441,13 @@ pub(in crate::backend::vulkan) fn create(
             flags,
         },
     );
+
+    if is_storage_image {
+        logical_device
+            .pending_texture_inits
+            .lock_unpoisoned()
+            .push(handle);
+    }
 
     tracing::debug!(
         "Created texture {}x{} mips={} (handle={})",

@@ -192,22 +192,32 @@ impl MockShared {
         offset: u64,
         data: &[u8],
     ) -> Result<()> {
-        {
-            let mut tables = self.tables.write();
-            let buf = tables
-                .buffers
-                .get_mut(&buffer)
-                .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
-            let start = usize::try_from(offset)?;
-            let end = start + data.len();
-            if end > usize::try_from(buf.size)? {
-                anyhow::bail!("Write exceeds buffer size");
-            }
-            buf.data.span_mut(start..end)?.copy_from_slice(data);
-            drop(tables);
-        }
+        self.apply_write_buffer(buffer, offset, data)?;
         // Host writes synchronize outside the barrier model.
         self.forget_resource(BarrierResource::Buffer(buffer));
+        Ok(())
+    }
+
+    /// Encoder-recorded write: applies data without forgetting the
+    /// resource; the barrier tracker keeps its `COPY_WRITE` record.
+    pub(super) fn apply_write_buffer(
+        &self,
+        buffer: BufferHandle,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        let mut tables = self.tables.write();
+        let buf = tables
+            .buffers
+            .get_mut(&buffer)
+            .ok_or_else(|| anyhow::anyhow!("Invalid buffer handle"))?;
+        let start = usize::try_from(offset)?;
+        let end = start + data.len();
+        if end > usize::try_from(buf.size)? {
+            anyhow::bail!("Write exceeds buffer size");
+        }
+        buf.data.span_mut(start..end)?.copy_from_slice(data);
+        drop(tables);
         Ok(())
     }
 
@@ -217,44 +227,52 @@ impl MockShared {
         region: crate::backend::TextureRegion,
         data: &[u8],
     ) -> Result<()> {
-        {
-            let mut tables = self.tables.write();
-            let tex = tables
-                .textures
-                .get_mut(&texture)
-                .ok_or_else(|| anyhow::anyhow!("Invalid texture handle"))?;
-            let bpp = tex.format.bytes_per_pixel() as usize;
-            let level = tex.level_mut(region.mip_level)?;
-            let (x, y, width, height) = (region.x, region.y, region.width, region.height);
-            if x + width > level.width || y + height > level.height {
-                anyhow::bail!(
-                    "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {}x{} mip {}",
-                    level.width,
-                    level.height,
-                    region.mip_level
-                );
-            }
-            let expected_size = (width * height) as usize * bpp;
-            if data.len() != expected_size {
-                anyhow::bail!(
-                    "Data size mismatch: expected {}, got {}",
-                    expected_size,
-                    data.len()
-                );
-            }
-            let tex_row_bytes = level.width as usize * bpp;
-            for row in 0..(height as usize) {
-                let src_offset = row * (width as usize) * bpp;
-                let dst_offset = ((y as usize + row) * tex_row_bytes) + (x as usize * bpp);
-                let row_bytes = (width as usize) * bpp;
-                level
-                    .data
-                    .span_mut(dst_offset..dst_offset + row_bytes)?
-                    .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
-            }
-            drop(tables);
-        }
+        self.apply_write_texture_region(texture, region, data)?;
         self.forget_resource(BarrierResource::Texture(texture));
+        Ok(())
+    }
+
+    pub(super) fn apply_write_texture_region(
+        &self,
+        texture: TextureHandle,
+        region: crate::backend::TextureRegion,
+        data: &[u8],
+    ) -> Result<()> {
+        let mut tables = self.tables.write();
+        let tex = tables
+            .textures
+            .get_mut(&texture)
+            .ok_or_else(|| anyhow::anyhow!("Invalid texture handle"))?;
+        let bpp = tex.format.bytes_per_pixel() as usize;
+        let level = tex.level_mut(region.mip_level)?;
+        let (x, y, width, height) = (region.x, region.y, region.width, region.height);
+        if x + width > level.width || y + height > level.height {
+            anyhow::bail!(
+                "Region out of bounds: {width}x{height} at ({x},{y}) exceeds {}x{} mip {}",
+                level.width,
+                level.height,
+                region.mip_level
+            );
+        }
+        let expected_size = (width * height) as usize * bpp;
+        if data.len() != expected_size {
+            anyhow::bail!(
+                "Data size mismatch: expected {}, got {}",
+                expected_size,
+                data.len()
+            );
+        }
+        let tex_row_bytes = level.width as usize * bpp;
+        for row in 0..(height as usize) {
+            let src_offset = row * (width as usize) * bpp;
+            let dst_offset = ((y as usize + row) * tex_row_bytes) + (x as usize * bpp);
+            let row_bytes = (width as usize) * bpp;
+            level
+                .data
+                .span_mut(dst_offset..dst_offset + row_bytes)?
+                .copy_from_slice(data.span(src_offset..src_offset + row_bytes)?);
+        }
+        drop(tables);
         Ok(())
     }
 }

@@ -188,7 +188,7 @@ impl RenderState {
 
         let initial_state = create_initial_state();
         let create_cells = || {
-            device.create_buffer_init(&BufferInitDesc {
+            device.create_buffer_init_sync(&BufferInitDesc {
                 label: Some("cells"),
                 contents: bytemuck::cast_slice(&initial_state),
                 kind: BufferKind::Scattered,

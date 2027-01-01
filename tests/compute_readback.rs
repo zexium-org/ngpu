@@ -23,7 +23,7 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 ";
 
 fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
-    device.create_buffer_init(&BufferInitDesc {
+    device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("data"),
         contents: bytemuck::cast_slice(values),
         kind: BufferKind::Scattered,
@@ -199,7 +199,7 @@ fn write_buffer_then_read_buffer_round_trips() -> Result<()> {
     })?;
     let payload: Vec<u32> = (0..8).map(|word| 0xA5A5_0000 + word).collect();
     gpu.queue
-        .write_buffer(&buffer, 8 * WORD_BYTES, bytemuck::cast_slice(&payload))?;
+        .write_buffer_sync(&buffer, 8 * WORD_BYTES, bytemuck::cast_slice(&payload))?;
 
     assert_eq!(read_words(&gpu.queue, &buffer, 8, payload.len())?, payload);
     Ok(())

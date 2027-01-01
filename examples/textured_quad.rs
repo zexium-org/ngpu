@@ -146,7 +146,7 @@ impl App {
             flags: TextureFlags::COPY_DST,
             mip_levels: 1,
         })?;
-        queue.write_texture(
+        queue.write_texture_sync(
             &texture,
             &generate_checkerboard(tex_width, tex_height, 32),
             &TextureDataLayout {
@@ -184,7 +184,7 @@ impl App {
             sample_count: ngpu::api::SampleCount::X1,
         })?;
 
-        let vertex_buffer = device.create_buffer_init(&BufferInitDesc {
+        let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("quad_vertices"),
             contents: bytemuck::cast_slice(&QUAD_VERTICES),
             kind: BufferKind::Scattered,
