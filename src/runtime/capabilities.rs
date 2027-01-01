@@ -72,6 +72,13 @@ pub struct RuntimeCapabilities {
     /// Larger buffers bind through windows.
     pub storage_binding_range: u64,
 
+    /// Alignment a storage-binding window offset must satisfy
+    /// (Vulkan `minStorageBufferOffsetAlignment`); 1 where window
+    /// offsets are unconstrained (DX12/Metal/mock). A requested
+    /// [`super::RuntimeDescriptor::storage_binding_range`] must be a
+    /// multiple of twice this, so half-range window steps stay aligned.
+    pub storage_binding_alignment: u64,
+
     pub(crate) sample_support: crate::types::SampleSupport,
 }
 
@@ -107,6 +114,7 @@ impl Default for RuntimeCapabilities {
             compute_partition_split: ComputePartitionSplit::BarrierCost,
             subgroup_width: None,
             storage_binding_range: u64::MAX,
+            storage_binding_alignment: 1,
             sample_support: crate::types::SampleSupport::probe(|_| crate::types::SampleCounts::X4),
         }
     }

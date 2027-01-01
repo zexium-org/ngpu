@@ -130,6 +130,10 @@ impl Device {
 
     /// Import an external single-plane image as a sampled texture.
     ///
+    /// When `desc.acquire` is set, this waits unboundedly for the
+    /// producer to signal it; a producer that never signals blocks
+    /// the import.
+    ///
     /// # Errors
     /// `EXTERNAL_TEXTURE` unsupported, plane count is not 1, or import fails.
     pub fn import_texture(&self, desc: &ExternalTextureDesc<'_>) -> Result<Texture> {

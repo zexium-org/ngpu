@@ -26,8 +26,47 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::core::{Interface, PCWSTR};
 
+/// Hit attributes are the built-in triangle barycentrics (`float2`)
+/// only; see the contract on `RayTracingPipelineDesc`.
+const MAX_ATTRIBUTE_SIZE_BYTES: u32 = 8;
+
+/// Trace recursion depth is 1 by API contract: miss and closest-hit
+/// shaders must not call `TraceRay`.
+const MAX_TRACE_RECURSION_DEPTH: u32 = 1;
+
 fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Payload size from miss / closest-hit reflection. Both stages must
+/// declare the same payload type; a size disagreement is a shader
+/// contract violation, and no reflected size at all is an explicit
+/// error rather than a guessed constant.
+fn ray_payload_size(
+    state: &Dx12State,
+    miss: ShaderHandle,
+    closest_hit: ShaderHandle,
+) -> Result<u32> {
+    let shaders = state.resources.shaders.read_unpoisoned();
+    let size_of = |handle: ShaderHandle| {
+        shaders
+            .entries
+            .get(&handle)
+            .and_then(|shader| shader.reflection.as_ref())
+            .and_then(|reflection| reflection.ray_payload_size)
+    };
+    match (size_of(miss), size_of(closest_hit)) {
+        (Some(miss_size), Some(hit_size)) if miss_size != hit_size => anyhow::bail!(
+            "ray payload size mismatch: miss declares {miss_size} bytes, \
+             closest-hit declares {hit_size} bytes; all stages must use \
+             the same payload type"
+        ),
+        (Some(size), _) | (_, Some(size)) => Ok(size),
+        (None, None) => anyhow::bail!(
+            "could not determine ray payload size from shader reflection; \
+             miss and closest-hit must declare an inout payload parameter"
+        ),
+    }
 }
 
 fn align_up(v: u64, a: u64) -> u64 {
@@ -65,12 +104,14 @@ pub(super) fn create(
         .context("Bindless root signature not available")?
         .clone();
 
+    let payload_size = ray_payload_size(state, miss, closest_hit)?;
     let names = ExportNames::new();
     let state_object = create_state_object(
         &logical_device.device,
         &root_signature,
         [&rgen_dxil, &miss_dxil, &chit_dxil],
         &names,
+        payload_size,
     )?;
 
     let props: ID3D12StateObjectProperties =
@@ -192,6 +233,7 @@ fn create_state_object(
     root_signature: &ID3D12RootSignature,
     [rgen_dxil, miss_dxil, chit_dxil]: [&[u8]; 3],
     names: &ExportNames,
+    payload_size: u32,
 ) -> Result<ID3D12StateObject> {
     let export_rgen = export_desc(&names.rgen);
     let export_miss = export_desc(&names.miss);
@@ -208,11 +250,11 @@ fn create_state_object(
         IntersectionShaderImport: PCWSTR::null(),
     };
     let shader_config = D3D12_RAYTRACING_SHADER_CONFIG {
-        MaxPayloadSizeInBytes: crate::rt_pipeline::MAX_RAY_PAYLOAD_BYTES,
-        MaxAttributeSizeInBytes: 8,
+        MaxPayloadSizeInBytes: payload_size,
+        MaxAttributeSizeInBytes: MAX_ATTRIBUTE_SIZE_BYTES,
     };
     let pipeline_config = D3D12_RAYTRACING_PIPELINE_CONFIG {
-        MaxTraceRecursionDepth: 1,
+        MaxTraceRecursionDepth: MAX_TRACE_RECURSION_DEPTH,
     };
     let global_rs = D3D12_GLOBAL_ROOT_SIGNATURE {
         pGlobalRootSignature: unsafe { std::mem::transmute_copy(root_signature) },

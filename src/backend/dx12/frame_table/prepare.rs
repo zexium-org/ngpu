@@ -74,42 +74,26 @@ pub(in crate::backend::dx12) fn prepare_render_commands(
 
 #[cfg(test)]
 mod tests {
-    use super::super::context::ROW_IN_USE;
-    use crate::frame_table::FRAME_TABLE_ROWS;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use crate::frame_table::{FrameTableStaging, RowChoice, RowState, choose_row};
 
-    fn empty_tokens() -> [AtomicU64; FRAME_TABLE_ROWS as usize] {
-        std::array::from_fn(|_| AtomicU64::new(0))
+    /// Render staging past the old 32768 row stride lowers in full.
+    #[test]
+    fn render_staging_past_old_stride_is_not_truncated() {
+        let mut staging = FrameTableStaging::new();
+        let base = staging.alloc_dispatch(40000);
+        staging.write_dispatch_indices(base, &vec![3u32; 40000]);
+        assert!(staging.check().is_ok());
+        assert_eq!(staging.used_words(), 40000);
     }
 
+    /// All rows in flight adds a row instead of waiting on the fence;
+    /// a completed row is reused, and growth never targets an
+    /// in-flight row (its descriptor must not move under it).
     #[test]
-    fn record_submission_stores_token() {
-        let tokens = empty_tokens();
-        tokens[3].store(ROW_IN_USE, Ordering::Release);
-        tokens[3].store(42, Ordering::Release);
-        assert_eq!(tokens[3].load(Ordering::Acquire), 42);
-        assert_ne!(tokens[3].load(Ordering::Acquire), ROW_IN_USE);
-    }
-
-    #[test]
-    fn row_reservation_drop_aborts_to_zero() {
-        let tokens = empty_tokens();
-        tokens[1].store(ROW_IN_USE, Ordering::Release);
-        tokens[1].store(0, Ordering::Release);
-        assert_eq!(tokens[1].load(Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn cas_claims_row_from_retired_token() {
-        let tokens = empty_tokens();
-        tokens[0].store(7, Ordering::Release);
-        let prev = tokens[0].load(Ordering::Acquire);
-        assert_eq!(prev, 7);
-        assert!(
-            tokens[0]
-                .compare_exchange(prev, ROW_IN_USE, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        );
-        assert_eq!(tokens[0].load(Ordering::Acquire), ROW_IN_USE);
+    fn row_acquisition_never_waits_or_touches_in_flight_rows() {
+        let rows = [(65536, RowState::Free(10)), (1024, RowState::Reserved)];
+        assert_eq!(choose_row(rows, 40000, 9), RowChoice::Add);
+        assert_eq!(choose_row(rows, 40000, 10), RowChoice::Reuse(0));
+        assert_eq!(choose_row(rows, 70000, 10), RowChoice::Grow(0));
     }
 }

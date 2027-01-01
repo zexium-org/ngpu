@@ -346,6 +346,10 @@ fn merge_reflection(
     if existing.binding_element_strides.is_empty() {
         existing.binding_element_strides = new.binding_element_strides;
     }
+    existing.ray_payload_size = match (existing.ray_payload_size, new.ray_payload_size) {
+        (Some(held), Some(size)) => Some(held.max(size)),
+        (held, size) => held.or(size),
+    };
     for iface in new.stage_interfaces {
         if !existing
             .stage_interfaces
@@ -388,6 +392,11 @@ pub(super) fn seed_compute_stage(
         if existing.binding_element_strides.is_empty() {
             existing.binding_element_strides = new_reflection.binding_element_strides;
         }
+        existing.ray_payload_size =
+            match (existing.ray_payload_size, new_reflection.ray_payload_size) {
+                (Some(held), Some(size)) => Some(held.max(size)),
+                (held, size) => held.or(size),
+            };
     } else {
         shader.reflection = Some(new_reflection);
     }

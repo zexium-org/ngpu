@@ -141,7 +141,7 @@ fn query_swapchain_config(
         config.alpha_mode,
     )?;
     Ok(SwapchainConfig {
-        extent: initial_swapchain_extent(&capabilities),
+        extent: initial_swapchain_extent(&capabilities, config.initial_extent),
         present_mode: pick_vk_present_mode(config.present_mode, &present_modes)?,
         usage: swapchain_usage(&capabilities)?,
         capabilities,
@@ -319,4 +319,67 @@ pub(in crate::backend::vulkan) fn create(
         swapchain_info.minImageCount
     );
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{initial_swapchain_extent, sys};
+    use std::num::NonZeroU32;
+
+    fn capabilities(
+        current: (u32, u32),
+        min: (u32, u32),
+        max: (u32, u32),
+    ) -> sys::VkSurfaceCapabilitiesKHR {
+        sys::VkSurfaceCapabilitiesKHR {
+            currentExtent: sys::vk_plain!(sys::VkExtent2D {
+                width: current.0,
+                height: current.1
+            }),
+            minImageExtent: sys::vk_plain!(sys::VkExtent2D {
+                width: min.0,
+                height: min.1
+            }),
+            maxImageExtent: sys::vk_plain!(sys::VkExtent2D {
+                width: max.0,
+                height: max.1
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn extent(caps: &sys::VkSurfaceCapabilitiesKHR, initial: Option<(u32, u32)>) -> (u32, u32) {
+        let initial = initial.map(|(w, h)| {
+            (
+                NonZeroU32::new(w).expect("non-zero width"),
+                NonZeroU32::new(h).expect("non-zero height"),
+            )
+        });
+        let extent = initial_swapchain_extent(caps, initial);
+        (extent.width, extent.height)
+    }
+
+    #[test]
+    fn initial_extent_fixed_current_wins() {
+        let caps = capabilities((1024, 768), (1, 1), (4096, 4096));
+        assert_eq!(extent(&caps, None), (1024, 768));
+        assert_eq!(extent(&caps, Some((800, 600))), (1024, 768));
+        // A fixed zero extent stays zero (occluded), never invented.
+        let caps = capabilities((0, 0), (1, 1), (4096, 4096));
+        assert_eq!(extent(&caps, Some((800, 600))), (0, 0));
+    }
+
+    #[test]
+    fn initial_extent_unspecified_is_zero() {
+        let caps = capabilities((u32::MAX, u32::MAX), (1, 1), (4096, 4096));
+        assert_eq!(extent(&caps, None), (0, 0));
+    }
+
+    #[test]
+    fn initial_extent_specified_is_clamped() {
+        let caps = capabilities((u32::MAX, u32::MAX), (320, 200), (1920, 1080));
+        assert_eq!(extent(&caps, Some((800, 600))), (800, 600));
+        assert_eq!(extent(&caps, Some((100, 50))), (320, 200));
+        assert_eq!(extent(&caps, Some((4000, 3000))), (1920, 1080));
+    }
 }

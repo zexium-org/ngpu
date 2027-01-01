@@ -4,10 +4,6 @@ use super::super::types::{ARGUMENT_BUFFER_SIZE, MetalState};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use mtl::MTLDevice as _;
-use std::time::Duration;
-
-const UPLOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
-
 pub(super) fn submit_texture_upload_sync(
     state: &mut MetalState,
     device_handle: DeviceHandle,
@@ -16,14 +12,9 @@ pub(super) fn submit_texture_upload_sync(
     let ctx = super::super::context::create(state, device_handle)?;
     let result = (|| {
         let signal = super::super::compute::submit(state, ctx, vec![command], None)?;
-        if !super::super::context::wait_until_device_seq_at_least(
-            state,
-            device_handle,
-            signal,
-            UPLOAD_WAIT_TIMEOUT,
-        ) {
-            anyhow::bail!("Timed out waiting for texture upload to complete");
-        }
+        // No total cap: a lost device errors, a slow upload waits.
+        super::super::context::wait_until_device_seq_at_least(state, device_handle, signal)
+            .context("waiting for texture upload to complete")?;
         // An errored upload command buffer also retires the sequence;
         // that is not a successful upload.
         if let Some(ld) = state.devices.logical.get(&device_handle)

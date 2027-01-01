@@ -18,11 +18,13 @@ pub(super) fn record(
     commands: &[RenderCommand],
     device_handle: DeviceHandle,
     record: &Dx12RecordState<'_>,
+    frame_table_slot: u32,
 ) -> anyhow::Result<()> {
     let mut recorder = Recorder {
         cmd7: cmd,
         device_handle,
         record,
+        frame_table_slot,
         vertex_stride: 24,
         pipeline: None,
     };
@@ -35,6 +37,7 @@ struct Recorder<'a> {
     cmd7: &'a ID3D12GraphicsCommandList7,
     device_handle: DeviceHandle,
     record: &'a Dx12RecordState<'a>,
+    frame_table_slot: u32,
     vertex_stride: u32,
     pipeline: Option<super::PipelineHandle>,
 }
@@ -200,11 +203,7 @@ impl Recorder<'_> {
         let cmd: &ID3D12GraphicsCommandList = self.cmd7;
         let mut layout = types::PushLayout::default();
         shared::fill_frame_table_dispatch(&mut layout, frame_table_base, user);
-        shared::set_frame_table_slots(
-            &mut layout,
-            self.record.frame_table.selector_slot,
-            self.record.frame_table.table_slot,
-        );
+        shared::set_frame_table_slots(&mut layout, self.frame_table_slot);
         unsafe {
             cmd.SetGraphicsRoot32BitConstants(
                 0,

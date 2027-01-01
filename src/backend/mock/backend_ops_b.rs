@@ -161,7 +161,7 @@ impl MockBackend {
         device: DeviceHandle,
         _window: &dyn raw_window_handle::HasWindowHandle,
         _display: &dyn raw_window_handle::HasDisplayHandle,
-        _config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceConfig,
     ) -> Result<SurfaceHandle> {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -170,12 +170,17 @@ impl MockBackend {
         let handle = self.tables_mut().next_surface_handle;
         self.tables_mut().next_surface_handle += 1;
 
+        // No window to measure and no invented size: unspecified
+        // starts at (0, 0), occluded until a non-zero resize.
+        let (width, height) = config
+            .initial_extent
+            .map_or((0, 0), |(w, h)| (w.get(), h.get()));
         self.tables_mut().surfaces.insert(
             handle,
             MockSurface {
                 device_handle: device,
-                width: 800,
-                height: 600,
+                width,
+                height,
                 format: self.default_surface_format,
                 next_image: 0,
                 current_image: None,
@@ -203,6 +208,14 @@ impl MockBackend {
     ) -> Result<(FrameToken, TextureHandle)> {
         if let Some(error) = self.next_acquire_error.take() {
             anyhow::bail!(error);
+        }
+        if self
+            .tables_mut()
+            .surfaces
+            .get(&surface)
+            .is_some_and(|surf| surf.width == 0 || surf.height == 0)
+        {
+            anyhow::bail!(crate::error::SurfaceError::Occluded);
         }
         self.retire_surface_texture(surface);
         let (frame_slot, tex_handle, device_handle) = {

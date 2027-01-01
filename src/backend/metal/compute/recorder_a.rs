@@ -15,7 +15,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
     pub(in super::super) fn new<C: Borrow<GpuCommand>>(
         cx: RecordContext<'a>,
         commands: &[C],
-        prologue_row: Option<u32>,
+        frame_table_slot: Option<u32>,
         uploads: &'u mut SubmissionUploads<'a>,
     ) -> Self {
         let timer = if super::super::dispatch_timing::enabled() {
@@ -30,7 +30,7 @@ impl<'a, 'u> CommandRecorder<'a, 'u> {
         Self {
             cx,
             uploads,
-            prologue_row,
+            frame_table_slot,
             debug_groups: super::super::metal_capture::debug_groups(),
             active: ActiveEncoder::Idle,
             current_pipeline: None,

@@ -217,26 +217,36 @@ pub(in super::super) fn apply_cpu_epoch_waits(
         return Ok(());
     }
     for epoch in &s.cpu_waits {
-        let waiter = state
-            .contexts
-            .map
-            .get(&epoch.context)
+        let (waiter, producer_device) = {
+            let sc = state
+                .contexts
+                .map
+                .get(&epoch.context)
+                .with_context(|| {
+                    format!(
+                        "cross-submit cpu wait: unknown producer context {:?}",
+                        epoch.context
+                    )
+                })?
+                .lock_unpoisoned();
+            (sc.timeline_waiter.clone(), sc.device)
+        };
+        // The producer device's latch is what aborts this wait: an
+        // errored producer signals its waiter, and a lost producer
+        // must not hang the consumer. No total cap.
+        let ld = state
+            .devices
+            .logical
+            .get(&producer_device)
             .with_context(|| {
-                format!(
-                    "cross-submit cpu wait: unknown producer context {:?}",
-                    epoch.context
-                )
-            })?
-            .lock_unpoisoned()
-            .timeline_waiter
-            .clone();
-        if !waiter.wait_until(epoch.value, std::time::Duration::from_secs(120)) {
-            anyhow::bail!(
-                "cross-submit cpu wait timed out waiting for context {:?} value {}",
-                epoch.context,
-                epoch.value
-            );
-        }
+                format!("cross-submit cpu wait: producer device {producer_device} is gone")
+            })?;
+        super::super::types::wait_until_sliced(&waiter, epoch.value, ld).with_context(|| {
+            format!(
+                "cross-submit cpu wait for context {:?} value {}",
+                epoch.context, epoch.value
+            )
+        })?;
     }
     Ok(())
 }

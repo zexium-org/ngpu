@@ -37,11 +37,23 @@ impl HasDisplayHandle for MockWindow {
     }
 }
 
+/// Explicit initial extent: no backend invents a size, so a default
+/// config starts occluded at (0, 0) until the first resize.
+fn surface_config() -> SurfaceConfig {
+    SurfaceConfig {
+        initial_extent: Some((
+            std::num::NonZeroU32::new(800).expect("non-zero"),
+            std::num::NonZeroU32::new(600).expect("non-zero"),
+        )),
+        ..SurfaceConfig::default()
+    }
+}
+
 #[test]
 fn creates_resizes_and_presents_on_mock() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     assert_eq!(surface.size()?, (800, 600));
     surface.resize(640, 480)?;
     assert_eq!(surface.size()?, (640, 480));
@@ -60,7 +72,7 @@ fn creates_resizes_and_presents_on_mock() -> Result<()> {
 fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
 
     surface.resize(0, 480)?;
     assert!(matches!(
@@ -70,6 +82,22 @@ fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
     assert_eq!(surface.size()?, (800, 600));
 
     surface.resize(640, 480)?;
+    surface.begin_frame()?.present(None)?;
+    Ok(())
+}
+
+#[test]
+fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
+    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let window = MockWindow;
+    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    assert_eq!(surface.size()?, (0, 0));
+    assert!(matches!(
+        surface.begin_frame(),
+        Err(NgpuError::Surface(SurfaceError::Occluded))
+    ));
+    surface.resize(640, 480)?;
+    assert_eq!(surface.size()?, (640, 480));
     surface.begin_frame()?.present(None)?;
     Ok(())
 }
@@ -104,7 +132,7 @@ fn assert_clone_expired(device: &Device, queue: &Queue, texture: &Texture) {
 fn cloned_texture_expires_on_present_and_recorded_work_cannot_submit() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let frame = surface.begin_frame()?;
     let clone = frame.texture().clone();
     assert!(clone.bindless_id(ResourceAccess::Write, 0).is_some());
@@ -133,7 +161,7 @@ fn cloned_texture_expires_on_present_and_recorded_work_cannot_submit() -> Result
 fn cloned_texture_and_frame_expire_on_resize() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let frame = surface.begin_frame()?;
     let clone = frame.texture().clone();
     assert!(surface.begin_frame().is_err());
@@ -150,7 +178,7 @@ fn cloned_texture_and_frame_expire_on_resize() -> Result<()> {
 fn cloned_texture_and_frame_expire_on_surface_drop() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let frame = surface.begin_frame()?;
     let clone = frame.texture().clone();
 
@@ -165,7 +193,7 @@ fn cloned_texture_and_frame_expire_on_surface_drop() -> Result<()> {
 fn present_and_resize_forget_frame_texture() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let shader = device.create_shader(&crate::api::ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
@@ -214,7 +242,7 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
 fn capabilities_list_the_surface_format() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let capabilities = surface.capabilities()?;
     assert!(capabilities.formats.contains(&surface.format()?));
     assert!(!capabilities.present_modes.contains(&PresentMode::Auto));
@@ -227,7 +255,7 @@ fn capabilities_list_the_surface_format() -> Result<()> {
 fn surface_bindless_id_expires_with_lease() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let shader = device.create_shader(&crate::api::ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\

@@ -232,3 +232,34 @@ fn slot_policy_try_reports_retry_after_without_waiting() {
         "{error:?}"
     );
 }
+
+#[test]
+fn storage_binding_range_validation() {
+    use super::adapter::validate_storage_binding_range;
+    // Zero is rejected; there is no other minimum, so one aligned
+    // step (2 * alignment) is accepted however small.
+    assert!(validate_storage_binding_range(0, 1 << 20, 256).is_err());
+    assert_eq!(
+        validate_storage_binding_range(512, 1 << 20, 256).unwrap(),
+        512
+    );
+    assert_eq!(validate_storage_binding_range(2, 1 << 20, 1).unwrap(), 2);
+    // Not a multiple of 2 * alignment: half-range window steps would
+    // land off the offset alignment.
+    assert!(validate_storage_binding_range(256, 1 << 20, 256).is_err());
+    assert!(validate_storage_binding_range(768, 1 << 20, 256).is_err());
+    assert!(validate_storage_binding_range(3, 1 << 20, 1).is_err());
+    // Above the cap: rounded down to the aligned step, not rejected
+    // and never above the cap.
+    assert_eq!(
+        validate_storage_binding_range(1 << 21, 1_000_000, 256).unwrap(),
+        999_936
+    );
+    assert_eq!(
+        validate_storage_binding_range(1 << 21, 1 << 20, 256).unwrap(),
+        1 << 20
+    );
+    // A cap below one aligned step cannot serve any range.
+    assert!(validate_storage_binding_range(512, 511, 256).is_err());
+    assert!(validate_storage_binding_range(512, 1 << 20, 0).is_err());
+}

@@ -63,4 +63,10 @@ pub struct SurfaceConfig {
     pub format_preference: SurfaceFormatPreference,
     /// Unsupported explicit mode fails creation.
     pub alpha_mode: SurfaceAlphaMode,
+    /// Extent to create the swapchain at when the platform does not
+    /// fix one (Vulkan `currentExtent == u32::MAX`). `None` invents
+    /// no size: the surface starts at `(0, 0)`, occluded, and the
+    /// first non-zero `resize` creates the swapchain. Ignored where
+    /// the window size is authoritative (DX12/Metal).
+    pub initial_extent: Option<(std::num::NonZeroU32, std::num::NonZeroU32)>,
 }

@@ -1,7 +1,6 @@
 use super::{
-    ComputePipelineHandle, ComputePipelineState, Context, DEFAULT_WORKGROUP, DeviceHandle,
-    MTLDevice, MTLFunction, MTLLibrary, MetalState, Result, ShaderHandle, SlangStage, mtl,
-    parse_numthreads,
+    ComputePipelineHandle, ComputePipelineState, Context, DeviceHandle, MTLDevice, MTLFunction,
+    MTLLibrary, MetalState, Result, ShaderHandle, SlangStage, mtl, parse_numthreads,
 };
 
 /// Unique pipeline names in first-appearance order, plus dispatch count.
@@ -56,15 +55,14 @@ pub(in super::super) fn create(
         .get(&compute_shader)
         .context("Invalid compute shader")?;
 
-    let workgroup_size = parse_numthreads(&shader.slang_source).unwrap_or_else(|| {
-        tracing::warn!(
-            "Could not parse [numthreads] annotation for compute shader {}; \
-             using default workgroup {:?}",
-            compute_shader,
-            DEFAULT_WORKGROUP
-        );
-        DEFAULT_WORKGROUP
-    });
+    // No invented workgroup: dispatch geometry must match the
+    // shader's `[numthreads]`, so an unparseable annotation fails
+    // pipeline creation instead of silently dispatching wrong.
+    let workgroup_size = parse_numthreads(&shader.slang_source).ok_or_else(|| {
+        anyhow::anyhow!(
+            "could not parse [numthreads] annotation for compute shader {compute_shader}"
+        )
+    })?;
 
     let library = shader
         .compute_library

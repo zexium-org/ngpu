@@ -9,8 +9,6 @@ use crate::types::{DmaBufPlane, ExternalFence, ExternalFenceHandle, ExternalText
 use anyhow::{Context, Result};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 
-const FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
-
 /// One memory when all memory planes share an fd; if any fd differs,
 /// every memory plane binds separately (disjoint), even planes that
 /// share an fd with each other.
@@ -276,8 +274,12 @@ fn wait_acquire_fence(ld: &types::LogicalDevice, fence: &ExternalFence) -> Resul
             pSemaphores: sys::slice_ptr(&semaphores).cast(),
             pValues: sys::slice_ptr(&values)
         });
-        unsafe { ld.device.wait_semaphores(&wait, FENCE_TIMEOUT_NS) }
-            .context("Timed out waiting for the external acquire fence")
+        // Unbounded, like the DX12 fence wait: the producer owns the
+        // signal, and a cap would only turn a slow producer into a
+        // spurious import failure. If the producer never signals,
+        // this waits; that is the documented import contract.
+        unsafe { ld.device.wait_semaphores(&wait, u64::MAX) }
+            .context("Failed waiting for the external acquire fence")
     })();
     unsafe { ld.device.destroy_semaphore(semaphore) };
     result

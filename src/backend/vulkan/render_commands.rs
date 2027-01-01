@@ -29,7 +29,7 @@ struct Recorder<'a> {
     ld: &'a types::LogicalDevice,
     pipelines: &'a std::collections::HashMap<PipelineHandle, types::PipelineState>,
     buffers: &'a std::collections::HashMap<BufferHandle, types::BufferState>,
-    frame_table_slots: (u32, u32),
+    frame_table_slot: u32,
     depth_format: Option<crate::types::DepthFormat>,
     bound: Option<BoundPipeline>,
     vertex_buffer: Option<(BufferHandle, u64)>,
@@ -173,11 +173,7 @@ impl Recorder<'_> {
     ) {
         let mut layout = PushLayout::default();
         shared::fill_frame_table_dispatch(&mut layout, frame_table_base, user);
-        shared::set_frame_table_slots(
-            &mut layout,
-            self.frame_table_slots.0,
-            self.frame_table_slots.1,
-        );
+        shared::set_frame_table_slots(&mut layout, self.frame_table_slot);
         unsafe {
             self.ld.device.cmd_push_constants(
                 self.cmd,
@@ -380,7 +376,7 @@ pub(super) fn record(
     pipelines: &std::collections::HashMap<PipelineHandle, types::PipelineState>,
     buffers: &std::collections::HashMap<BufferHandle, types::BufferState>,
     current_pipeline: &mut Option<PipelineHandle>,
-    frame_table_slots: (u32, u32),
+    frame_table_slot: u32,
     depth_format: Option<crate::types::DepthFormat>,
 ) -> anyhow::Result<()> {
     // A pipeline bound by an earlier segment of this command buffer
@@ -394,7 +390,7 @@ pub(super) fn record(
         ld: logical_device,
         pipelines,
         buffers,
-        frame_table_slots,
+        frame_table_slot,
         depth_format,
         bound,
         vertex_buffer: None,

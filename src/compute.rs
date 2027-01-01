@@ -43,7 +43,7 @@ impl ComputePipeline {
         tracing::debug!(?label, "Creating compute pipeline");
 
         let seeded = {
-            #[cfg(any(feature = "vulkan", feature = "dx12"))]
+            #[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
             let _st = crate::shader_timing::scope("compute.slang_unlocked", label.unwrap_or(""));
             compile_compute_stage_unlocked(device, compute_shader)?
         };

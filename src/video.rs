@@ -165,7 +165,8 @@ impl PlanarVideoFrame {
     ///
     /// NV12 yields Y (R8) and UV (Rg8) plane views, P010 Y (R16) and UV
     /// (Rg16) views, each bindless-registered;
-    /// `acquire`, if given, is waited on before use. Source lifetime stays with the
+    /// `acquire`, if given, is waited on unboundedly before use: a
+    /// producer that never signals blocks the import. Source lifetime stays with the
     /// caller: drop the frame before the image behind `handle`.
     ///
     /// Odd extents are accepted; chroma planes are `ceil(w/2) x ceil(h/2)`.

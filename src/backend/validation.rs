@@ -83,12 +83,7 @@ pub fn validate_bindless_slot_kinds(
 
 /// Validate typed push constants against reflected per-slot categories. `None` expectation
 /// means reflection could not infer: skip that slot. Allocates only on the error path.
-#[cfg(any(
-    test,
-    feature = "vulkan",
-    all(feature = "dx12", target_os = "windows"),
-    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-))]
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub fn validate_typed_push_constants(
     handles: &[ResourceHandle],
     expectations: &[Option<ResourceCategory>],

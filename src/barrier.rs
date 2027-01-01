@@ -9,5 +9,7 @@ mod tests;
 mod tracker;
 mod usage;
 
-pub use tracker::{BarrierViolation, BarrierViolationKind, UsageTracker};
+pub use tracker::UsageTracker;
+#[cfg(any(test, feature = "mock"))]
+pub use tracker::{BarrierViolation, BarrierViolationKind};
 pub use usage::{Access, Stage, Usage};

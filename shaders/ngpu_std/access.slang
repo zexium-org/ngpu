@@ -131,21 +131,17 @@ public typealias DirectSpatialFloat4Rgba8View = DirectSpatial<float4, uint8_t4>;
 #endif
 
 
-static const uint NGPU_FRAME_TABLE_ROW_STRIDE = 32768;
-
-/// Resolve `slot_k` for `dispatch_base`; selector/table slots come from `_rs1`/`_rs2`.
-/// DX12/Vulkan: within-row offset plus a GPU-written selector cell for the row. Metal: the
-/// CPU encodes the absolute offset in `dispatch_base`, avoiding the shared-selector race.
+/// Resolve `slot_k` for `dispatch_base` within the segment's frame-table
+/// row. `_rs2` carries the row's own bindless slot (patched at record
+/// time per segment); `_rs1` is unused, kept for push-layout ABI
+/// stability. Rows are independent buffers sized from the segment's
+/// staging length, so there is no row stride or selector indirection.
 public uint ngpu_frame_table_index(uint dispatch_base, uint slot_k, uint selector_slot, uint table_slot)
 {
 #if defined(__WGSL__) || defined(__CUDA__)
     return 0;
-#elif defined(__METAL__)
-    return ngpu_scattered<uint>(table_slot)[dispatch_base + slot_k];
 #else
-    uint sel = ngpu_scattered<uint>(selector_slot)[0];
-    uint row_offset = sel * NGPU_FRAME_TABLE_ROW_STRIDE + dispatch_base + slot_k;
-    return ngpu_scattered<uint>(table_slot)[row_offset];
+    return ngpu_scattered<uint>(table_slot)[dispatch_base + slot_k];
 #endif
 }
 

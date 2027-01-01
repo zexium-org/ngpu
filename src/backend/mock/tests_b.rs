@@ -39,12 +39,7 @@ fn test_surface_format_multiple_formats() {
     let device = backend.create_device(0).unwrap();
 
     let surface1 = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
     assert_eq!(
         backend.surface_format(surface1),
@@ -53,12 +48,7 @@ fn test_surface_format_multiple_formats() {
 
     backend.default_surface_format = TextureFormat::Rgba8UnormSrgb;
     let surface2 = backend
-        .create_surface(
-            device,
-            &MockWindow,
-            &MockWindow,
-            &crate::types::SurfaceConfig::default(),
-        )
+        .create_surface(device, &MockWindow, &MockWindow, &surface_config())
         .unwrap();
 
     assert_eq!(

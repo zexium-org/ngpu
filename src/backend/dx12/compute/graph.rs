@@ -9,7 +9,7 @@ use super::{
     D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_DEPTH_STENCIL, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
     D3D12_BARRIER_SYNC_INDEX_INPUT, D3D12_BARRIER_SYNC_PIXEL_SHADING,
     D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_VERTEX_SHADING, D3D12_GLOBAL_BARRIER,
-    DeviceHandle, Dx12State, Dx12SubmitScope, GpuCommand, GraphCommand, ID3D12GraphicsCommandList,
+    DeviceHandle, Dx12State, Dx12SubmitScope, GraphCommand, ID3D12GraphicsCommandList,
     ID3D12GraphicsCommandList7, Result, StagingFinish, SubmitFinish, SubmitSync, TimelineValue,
     UploadPrepass, acquire_submit_slot, barriers, begin_gpu_profile, claim_pending_texture_inits,
     collect_bindless_slots_from_graph_commands, compute_submit_tail_barrier,
@@ -56,17 +56,8 @@ pub(in crate::backend::dx12) fn record_graph_commands(
     row_guard: &mut super::super::frame_table::RowReservation<'_>,
     commands: &[GraphCommand],
 ) -> Result<()> {
-    let mut frame_table_prologue_in_cb = false;
     for graph_cmd in commands {
-        record_graph_command(
-            scope,
-            device_handle,
-            ctx,
-            cmd_ctx,
-            row_guard,
-            &mut frame_table_prologue_in_cb,
-            graph_cmd,
-        )?;
+        record_graph_command(scope, device_handle, ctx, cmd_ctx, row_guard, graph_cmd)?;
     }
     Ok(())
 }
@@ -77,18 +68,14 @@ pub(in crate::backend::dx12) fn record_graph_command(
     ctx: ContextHandle,
     cmd_ctx: &mut CmdCtx<'_>,
     row_guard: &mut super::super::frame_table::RowReservation<'_>,
-    frame_table_prologue_in_cb: &mut bool,
     graph_cmd: &GraphCommand,
 ) -> Result<()> {
     let list7 = cmd_ctx.command_list7;
     match graph_cmd {
         GraphCommand::Compute(gpu_cmd) => {
-            if matches!(gpu_cmd, GpuCommand::FrameTableStaging { .. }) {
-                *frame_table_prologue_in_cb = true;
-            }
             record_gpu_command(scope, device_handle, ctx, cmd_ctx, gpu_cmd)?;
-            if let Some(row) = cmd_ctx.frame_table_row {
-                row_guard.set(row);
+            for row in cmd_ctx.frame_table_rows.drain(..) {
+                row_guard.add(row);
             }
         }
         GraphCommand::Render {
@@ -103,7 +90,7 @@ pub(in crate::backend::dx12) fn record_graph_command(
                 barriers::barrier_globals(list7, &[compute_to_render]);
             };
 
-            let (touched, prologue_row) =
+            let (_touched, prologue_row) =
                 super::super::render_target::record_render_pass_to_list_with_record(
                     &scope.record,
                     device_handle,
@@ -112,14 +99,11 @@ pub(in crate::backend::dx12) fn record_graph_command(
                     colors,
                     render_cmds,
                     list7,
-                    *frame_table_prologue_in_cb,
-                    cmd_ctx.frame_table_row,
+                    cmd_ctx.frame_table_slot,
                 )?;
             if let Some(row) = prologue_row {
-                cmd_ctx.frame_table_row = Some(row);
-                row_guard.set(row);
+                row_guard.add(row);
             }
-            *frame_table_prologue_in_cb |= touched;
             {
                 let render_targets_read = scope.render_targets().read_unpoisoned();
                 if let Some(rt) = render_targets_read.entries.get(target)
@@ -228,7 +212,7 @@ fn submit_graph_with_slot(
     claim_pending_texture_inits(scope, &command_list7, on_device_queue);
 
     let mut row_guard = super::super::frame_table::RowReservation::new(scope.frame_table());
-    let (belt_idx_final, pending_deletions, frame_table_row, _rt_geom_keep);
+    let (belt_idx_final, pending_deletions, frame_table_rows, _rt_geom_keep);
     {
         let _tz_cmds = tracy_zone!("dx12.submit_graph.record_commands");
         let mut cmd_ctx = CmdCtx::new(
@@ -255,7 +239,7 @@ fn submit_graph_with_slot(
         );
         belt_idx_final = cmd_ctx.belt_idx;
         pending_deletions = cmd_ctx.pending_deletions;
-        frame_table_row = row_guard.take();
+        frame_table_rows = row_guard.take_rows();
         _rt_geom_keep = cmd_ctx.rt_geom_descs;
     }
 
@@ -279,7 +263,7 @@ fn submit_graph_with_slot(
             device_handle,
             slot_idx,
             used_slots,
-            frame_table_row,
+            frame_table_rows,
             pending_deletions,
         },
         StagingFinish {
@@ -336,19 +320,4 @@ pub(in crate::backend::dx12) fn wait_fence(
         anyhow::bail!("GPU device removed (TDR) after fence wait: {reason:?}");
     }
     Ok(())
-}
-
-#[expect(dead_code, reason = "retained for deprecated fence-based paths")]
-pub(in crate::backend::dx12) fn wait_fence_timeout(
-    state: &Dx12State,
-    device_handle: DeviceHandle,
-    token: TimelineValue,
-    timeout_ms: u32,
-) -> Result<bool> {
-    let logical_device = state
-        .devices
-        .logical
-        .get(&device_handle)
-        .context("Invalid device handle")?;
-    super::super::utils::wait_for_fence_timeout(&logical_device.fence, token, timeout_ms)
 }

@@ -187,7 +187,7 @@ pub fn allocate_timeline_value(timeline_next: &AtomicU64) -> u64 {
     timeline_next.fetch_add(1, Ordering::AcqRel)
 }
 
-#[cfg(any(feature = "vulkan", feature = "dx12"))]
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub fn submission_horizon(timeline_next: &AtomicU64) -> u64 {
     timeline_next.load(Ordering::Acquire).saturating_sub(1)
 }

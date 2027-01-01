@@ -24,14 +24,18 @@ pub(in crate::backend::dx12) fn record_pipeline_command(
         GpuCommand::FrameTableStaging { data } => {
             let row = super::super::frame_table::record_prologue(
                 scope.contexts(),
-                scope.ld(),
                 ctx_handle,
                 scope.frame_table(),
-                &scope.buffers().read_unpoisoned().entries,
+                super::super::frame_table::RowDeps {
+                    device_handle,
+                    ld: scope.ld(),
+                    buffers: scope.buffers(),
+                },
                 cl7,
                 data,
             )?;
-            ctx.frame_table_row = Some(row);
+            ctx.frame_table_rows.push(row.index);
+            ctx.frame_table_slot = Some(row.table_slot);
         }
         GpuCommand::SetPipeline(handle) => {
             let _tz = tracy_zone!("dx12.set_pipeline");
@@ -120,10 +124,7 @@ pub(in crate::backend::dx12) fn record_pipeline_command(
             }
             let mut layout = types::PushLayout::default();
             shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-            {
-                let ft = scope.frame_table();
-                shared::set_frame_table_slots(&mut layout, ft.selector_slot, ft.table_slot);
-            }
+            shared::set_frame_table_slots(&mut layout, ctx.frame_table_slot.unwrap_or(0));
             unsafe {
                 cl.SetComputeRoot32BitConstants(
                     0,
@@ -237,13 +238,11 @@ pub(in crate::backend::dx12) fn record_pipeline_command(
                 .context("DispatchBatch: invalid device")?;
 
             let arg_data = {
-                let ft = scope.frame_table();
                 let mut patched = arg_data.to_vec();
                 crate::backend::shared::patch_dispatch_batch_frame_table_slots(
                     &mut patched,
                     *count as usize,
-                    ft.selector_slot,
-                    ft.table_slot,
+                    ctx.frame_table_slot.unwrap_or(0),
                 );
                 patched
             };

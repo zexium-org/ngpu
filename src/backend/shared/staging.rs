@@ -98,6 +98,7 @@ impl<T> SizeClassPool<T> {
 
     /// Evict smallest-class entries until retained bytes fit `cap`;
     /// one entry is always kept, so a single oversized entry pools.
+    #[cfg(feature = "vulkan")]
     pub fn drain_excess(&mut self, cap: u64, capacity_of: impl Fn(&T) -> u64) -> Vec<T> {
         let mut excess = Vec::new();
         while self.retained_bytes > cap && self.len > 1 {

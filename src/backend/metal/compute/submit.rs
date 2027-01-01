@@ -194,7 +194,7 @@ pub(in super::super) fn submit_inner(
     let snapshot = super::super::frame_table::extract_staging_from_commands(commands)
         .map(|data| super::super::frame_table::run_prologue_for_device(ld, &data, completed))
         .transpose()?;
-    let prologue_row = snapshot.as_ref().map(|s| s.row);
+    let frame_table_slot = snapshot.as_ref().map(|s| s.table_slot);
 
     let staged = (|| -> Result<_> {
         let (_capture_session, command_buffer) = open_command_buffer(ld, "ngpu.capture.submit")?;
@@ -214,7 +214,7 @@ pub(in super::super) fn submit_inner(
                 snapshot: snapshot.clone(),
             },
             commands,
-            prologue_row,
+            frame_table_slot,
             &mut uploads,
         )?;
         let accel_uploads = uploads.into_accel_uploads();

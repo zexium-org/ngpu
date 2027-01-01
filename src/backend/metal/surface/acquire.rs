@@ -59,8 +59,6 @@ fn wait_for_slot(
     device_handle: DeviceHandle,
     frame_slot: usize,
 ) -> Result<()> {
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
     let ss = state
         .resources
         .surfaces
@@ -81,15 +79,11 @@ fn wait_for_slot(
         return Ok(());
     }
     let _wz = crate::tracy_zone!("mtl.surface.acquire.wait_slot");
-    anyhow::ensure!(
-        super::super::context::wait_until_device_seq_at_least(
-            state,
-            device_handle,
-            slot_busy_until,
-            TIMEOUT,
-        ),
-        "surface acquire timed out waiting for timeline {slot_busy_until} to free bindless slot"
-    );
+    // No total cap: a lost device errors, a busy slot keeps waiting.
+    super::super::context::wait_until_device_seq_at_least(state, device_handle, slot_busy_until)
+        .with_context(|| {
+            format!("surface acquire waiting for timeline {slot_busy_until} to free bindless slot")
+        })?;
     Ok(())
 }
 

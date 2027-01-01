@@ -1,6 +1,6 @@
 use super::capabilities::RuntimeCapabilities;
 use super::device::{DeviceInner, Runtime, next_bindless_device_id};
-use super::instance::{AdapterInfo, MIN_STORAGE_BINDING_RANGE, RuntimeDescriptor};
+use super::instance::{AdapterInfo, RuntimeDescriptor};
 use super::partition::resolve_compute_partition_split;
 use super::registry::ShaderLibraryRegistry;
 use crate::backend::SharedBackend;
@@ -53,12 +53,11 @@ impl Adapter {
             desc.compute_partition_split,
         );
         let storage_binding_range = match desc.storage_binding_range {
-            Some(bytes) if bytes < MIN_STORAGE_BINDING_RANGE => {
-                return Err(crate::error::NgpuError::Validation(format!(
-                    "storage_binding_range {bytes} is below {MIN_STORAGE_BINDING_RANGE} bytes"
-                )));
-            }
-            Some(bytes) => bytes.min(self.inner.caps.storage_binding_range),
+            Some(bytes) => validate_storage_binding_range(
+                bytes,
+                self.inner.caps.storage_binding_range,
+                self.inner.caps.storage_binding_alignment,
+            )?,
             None => self.inner.caps.storage_binding_range,
         };
         tracing::debug!(
@@ -132,4 +131,43 @@ impl Adapter {
     pub fn vendor(&self) -> &str {
         &self.inner.info.vendor
     }
+}
+
+/// Effective storage binding range for a requested `bytes` against the
+/// adapter `cap` and window-offset `alignment`.
+///
+/// Windows start half a range apart, so the range must be a multiple
+/// of `2 * alignment` for every window step to satisfy the offset
+/// alignment; there is no other minimum. A request above `cap` is
+/// rounded down to that multiple (the caller reports the effective
+/// value), never up past the cap.
+///
+/// # Errors
+/// `bytes` is zero or not a multiple of `2 * alignment`, `alignment`
+/// is zero, or `cap` rounds down to zero.
+pub(super) fn validate_storage_binding_range(bytes: u64, cap: u64, alignment: u64) -> Result<u64> {
+    let step = alignment
+        .checked_mul(2)
+        .filter(|step| *step != 0)
+        .ok_or_else(|| {
+            crate::error::NgpuError::Validation(format!(
+                "storage_binding_alignment {alignment} is not a usable alignment"
+            ))
+        })?;
+    if bytes == 0 || !bytes.is_multiple_of(step) {
+        return Err(crate::error::NgpuError::Validation(format!(
+            "storage_binding_range {bytes} must be a non-zero multiple of {step} \
+             (twice the storage offset alignment {alignment})"
+        )));
+    }
+    if bytes <= cap {
+        return Ok(bytes);
+    }
+    let effective = cap - cap % step;
+    if effective == 0 {
+        return Err(crate::error::NgpuError::Validation(format!(
+            "storage_binding_range cap {cap} is below one aligned step of {step} bytes"
+        )));
+    }
+    Ok(effective)
 }

@@ -13,6 +13,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             self.scope.ctx,
             super::super::super::frame_table::PrologueRecording {
                 frame_table: &self.scope.frame_table,
+                instance: self.scope.view.instance,
+                device_handle: self.scope.device_handle,
                 buffers: self.scope.view.buffers,
                 ld: self.logical_device,
                 cmd: self.cmd,
@@ -20,8 +22,8 @@ impl GpuCommandRecorder<'_, '_, '_> {
             },
             data,
         )?;
-        self.compute_frame_table_row = Some(row);
-        self.row_guard.add(row);
+        self.compute_frame_table_slot = Some(row.table_slot);
+        self.row_guard.add(row.index);
         Ok(())
     }
 
@@ -48,7 +50,6 @@ impl GpuCommandRecorder<'_, '_, '_> {
         &self,
         (raw_indices, raw_user, frame_table_base): (&Vec<u32>, &Vec<u32>, &u32),
     ) -> Result<()> {
-        let scope = self.scope;
         let view = &self.scope.view;
         let device_handle = self.scope.device_handle;
         let logical_device = self.logical_device;
@@ -78,11 +79,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
             })?;
             let mut layout = PushLayout::default();
             shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
-            shared::set_frame_table_slots(
-                &mut layout,
-                scope.frame_table.selector_slot,
-                scope.frame_table.table_slot,
-            );
+            shared::set_frame_table_slots(&mut layout, self.compute_frame_table_slot.unwrap_or(0));
             unsafe {
                 logical_device.device.cmd_push_constants(
                     cmd,
@@ -115,8 +112,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
                 shared::fill_frame_table_dispatch(&mut layout, *frame_table_base, raw_user);
                 shared::set_frame_table_slots(
                     &mut layout,
-                    scope.frame_table.selector_slot,
-                    scope.frame_table.table_slot,
+                    self.compute_frame_table_slot.unwrap_or(0),
                 );
                 unsafe {
                     logical_device.device.cmd_push_constants(
@@ -167,7 +163,6 @@ impl GpuCommandRecorder<'_, '_, '_> {
     }
 
     pub(super) fn dispatch_batch(&mut self, (arg_data, count): (&Arc<[u8]>, &u32)) -> Result<()> {
-        let scope = self.scope;
         let view = &self.scope.view;
         let logical_device = self.logical_device;
         let cmd = self.cmd;
@@ -185,8 +180,7 @@ impl GpuCommandRecorder<'_, '_, '_> {
         crate::backend::shared::patch_dispatch_batch_frame_table_slots(
             &mut patched_args,
             *count as usize,
-            scope.frame_table.selector_slot,
-            scope.frame_table.table_slot,
+            self.compute_frame_table_slot.unwrap_or(0),
         );
         for i in 0..*count as usize {
             let base = i * stride;

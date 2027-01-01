@@ -141,86 +141,148 @@ impl SlangCompiler {
         &self,
         ty: *mut SlangReflectionType,
     ) -> Option<(u32, bool)> {
-        self.type_natural_storage_info(ty, 0)
+        self.type_natural_storage_info(ty)
     }
 
+    /// Explicit-stack post-order walk (no depth cap: deeply nested
+    /// structs are legitimate). A type pointer already on the
+    /// current path is a cycle and yields `None` for that branch;
+    /// sibling fields sharing a subtype are not a cycle, since
+    /// `visiting` holds only the current path (`Exit` removes it).
     pub(super) fn type_natural_storage_info(
         &self,
         ty: *mut SlangReflectionType,
-        depth: u32,
     ) -> Option<(u32, bool)> {
         use super::super::ffi::SlangTypeKind;
-        if ty.is_null() || depth > 24 {
-            return None;
+
+        enum Task {
+            Eval(*mut SlangReflectionType),
+            /// Field-inner result is on the results stack.
+            InterlockedField(*mut SlangReflectionType),
+            InterlockedElement,
+            /// `usize` non-null field results are on the stack.
+            Struct(usize),
+            Exit(*mut SlangReflectionType),
         }
 
-        let name = unsafe {
-            let ptr = (self.library.reflection_type_get_name)(ty);
-            if ptr.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr(ptr).to_string_lossy().into_owned()
-            }
-        };
-        let field_count = unsafe { (self.library.reflection_type_get_field_count)(ty) };
-        if is_interlocked_type_name(&name) || self.is_interlocked_cell(ty, field_count) {
-            if field_count > 0 {
-                let field = unsafe { (self.library.reflection_type_get_field_by_index)(ty, 0) };
-                if !field.is_null() {
-                    let inner = unsafe { (self.library.reflection_variable_get_type)(field) };
-                    if let Some((size, _)) = self.type_natural_storage_info(inner, depth + 1) {
-                        return Some((size, true));
+        let mut visiting = std::collections::HashSet::new();
+        let mut tasks = vec![Task::Eval(ty)];
+        let mut results: Vec<Option<(u32, bool)>> = Vec::new();
+
+        while let Some(task) = tasks.pop() {
+            match task {
+                Task::Exit(done) => {
+                    visiting.remove(&(done as usize));
+                }
+                Task::InterlockedField(owner) => {
+                    if let Some((size, _)) = results.pop().flatten() {
+                        results.push(Some((size, true)));
+                    } else {
+                        let inner =
+                            unsafe { (self.library.reflection_type_get_element_type)(owner) };
+                        tasks.push(Task::InterlockedElement);
+                        tasks.push(Task::Eval(inner));
+                    }
+                }
+                Task::InterlockedElement => match results.pop().flatten() {
+                    Some((size, _)) => results.push(Some((size, true))),
+                    None => results.push(Some((4, true))),
+                },
+                Task::Struct(field_results) => {
+                    // Children ran in field order; split_off keeps it.
+                    let fields = results.split_off(results.len() - field_results);
+                    results.push(combine_struct_fields(fields));
+                }
+                Task::Eval(eval_ty) => {
+                    if eval_ty.is_null() || visiting.contains(&(eval_ty as usize)) {
+                        results.push(None);
+                        continue;
+                    }
+                    let name = self.type_name(eval_ty);
+                    let field_count =
+                        unsafe { (self.library.reflection_type_get_field_count)(eval_ty) };
+                    if is_interlocked_type_name(&name)
+                        || self.is_interlocked_cell(eval_ty, field_count)
+                    {
+                        visiting.insert(eval_ty as usize);
+                        tasks.push(Task::Exit(eval_ty));
+                        let field = if field_count > 0 {
+                            unsafe { (self.library.reflection_type_get_field_by_index)(eval_ty, 0) }
+                        } else {
+                            std::ptr::null_mut()
+                        };
+                        if field.is_null() {
+                            let inner =
+                                unsafe { (self.library.reflection_type_get_element_type)(eval_ty) };
+                            tasks.push(Task::InterlockedElement);
+                            tasks.push(Task::Eval(inner));
+                        } else {
+                            let inner =
+                                unsafe { (self.library.reflection_variable_get_type)(field) };
+                            tasks.push(Task::InterlockedField(eval_ty));
+                            tasks.push(Task::Eval(inner));
+                        }
+                    } else if let Some(size) = builtin_type_stride(&name) {
+                        results.push(Some((size, false)));
+                    } else {
+                        let kind = unsafe { (self.library.reflection_type_get_kind)(eval_ty) };
+                        if kind == SlangTypeKind::Scalar as i32 {
+                            results.push(Some((4, false)));
+                        } else if kind == SlangTypeKind::Vector as i32 {
+                            let cols =
+                                unsafe { (self.library.reflection_type_get_column_count)(eval_ty) }
+                                    .max(1);
+                            results.push(Some((cols.saturating_mul(4), false)));
+                        } else if field_count == 0 {
+                            let inner =
+                                unsafe { (self.library.reflection_type_get_element_type)(eval_ty) };
+                            if inner.is_null() || inner == eval_ty {
+                                results.push(None);
+                            } else {
+                                visiting.insert(eval_ty as usize);
+                                tasks.push(Task::Exit(eval_ty));
+                                tasks.push(Task::Eval(inner));
+                            }
+                        } else {
+                            visiting.insert(eval_ty as usize);
+                            tasks.push(Task::Exit(eval_ty));
+                            // Reverse push: children run in field order.
+                            let field_tys = self.field_types(eval_ty, field_count);
+                            tasks.push(Task::Struct(field_tys.len()));
+                            tasks.extend(field_tys.into_iter().rev().map(Task::Eval));
+                        }
                     }
                 }
             }
-            let inner = unsafe { (self.library.reflection_type_get_element_type)(ty) };
-            if let Some((size, _)) = self.type_natural_storage_info(inner, depth + 1) {
-                return Some((size, true));
-            }
-            return Some((4, true));
         }
+        results.pop().flatten()
+    }
 
-        if let Some(size) = builtin_type_stride(&name) {
-            return Some((size, false));
+    fn type_name(&self, ty: *mut SlangReflectionType) -> String {
+        let ptr = unsafe { (self.library.reflection_type_get_name)(ty) };
+        if ptr.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned()
         }
+    }
 
-        let kind = unsafe { (self.library.reflection_type_get_kind)(ty) };
-        if kind == SlangTypeKind::Scalar as i32 {
-            return Some((4, false));
-        }
-        if kind == SlangTypeKind::Vector as i32 {
-            let cols = unsafe { (self.library.reflection_type_get_column_count)(ty) }.max(1);
-            return Some((cols.saturating_mul(4), false));
-        }
-
-        if field_count == 0 {
-            let inner = unsafe { (self.library.reflection_type_get_element_type)(ty) };
-            if !inner.is_null() && inner != ty {
-                return self.type_natural_storage_info(inner, depth + 1);
-            }
-            return None;
-        }
-
-        let mut cursor = 0u32;
-        let mut max_align = 1u32;
-        let mut has_interlocked = false;
+    /// Non-null field types of `ty`, in declaration order.
+    fn field_types(
+        &self,
+        ty: *mut SlangReflectionType,
+        field_count: u32,
+    ) -> Vec<*mut SlangReflectionType> {
+        let mut field_tys = Vec::new();
         for i in 0..field_count {
             let field = unsafe { (self.library.reflection_type_get_field_by_index)(ty, i) };
-            if field.is_null() {
-                continue;
+            if !field.is_null() {
+                field_tys.push(unsafe { (self.library.reflection_variable_get_type)(field) });
             }
-            let field_ty = unsafe { (self.library.reflection_variable_get_type)(field) };
-            let (size, nested_interlocked) = self.type_natural_storage_info(field_ty, depth + 1)?;
-            has_interlocked |= nested_interlocked;
-            let align = if nested_interlocked {
-                4
-            } else {
-                natural_field_align(size)
-            };
-            max_align = max_align.max(align);
-            cursor = align_up_u32(cursor, align).saturating_add(size);
         }
-        Some((align_up_u32(cursor, max_align.max(1)), has_interlocked))
+        field_tys
     }
 
     pub(super) fn is_interlocked_cell(
@@ -414,4 +476,24 @@ impl SlangCompiler {
             fields,
         }
     }
+}
+
+/// C-packed struct size from per-field `(size, has_interlocked)`
+/// results in declaration order; `None` when any field is unsized.
+fn combine_struct_fields(fields: Vec<Option<(u32, bool)>>) -> Option<(u32, bool)> {
+    let mut cursor = 0u32;
+    let mut max_align = 1u32;
+    let mut has_interlocked = false;
+    for field in fields {
+        let (size, nested_interlocked) = field?;
+        has_interlocked |= nested_interlocked;
+        let align = if nested_interlocked {
+            4
+        } else {
+            natural_field_align(size)
+        };
+        max_align = max_align.max(align);
+        cursor = align_up_u32(cursor, align).saturating_add(size);
+    }
+    Some((align_up_u32(cursor, max_align.max(1)), has_interlocked))
 }

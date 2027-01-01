@@ -11,8 +11,7 @@ use mtl::{MTLArgumentEncoder as _, MTLDevice as _};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-/// TODO(#heap-config): tune from `MTLDevice.recommendedMaxWorkingSetSize`;
-/// see `MAX_HEAP_SIZE` in types.rs for the upper bound.
+/// TODO(#heap-config): tune from `MTLDevice.recommendedMaxWorkingSetSize`.
 const INITIAL_HEAP_SIZE: u64 = 64 * 1024 * 1024;
 use mtl::{MTLResourceOptions, MTLStorageMode};
 
@@ -102,11 +101,7 @@ pub(in crate::backend::metal) fn create(
     let (argument_encoder, texture_encoder, storage_image_encoder, sampler_encoder, accel_encoder) =
         create_argument_encoders(&device)?;
 
-    let frame_table = super::super::frame_table::MetalFrameTable::init(
-        device.as_ref(),
-        argument_buffer.as_ref(),
-        argument_encoder.as_ref(),
-    )?;
+    let frame_table = super::super::frame_table::MetalFrameTable::new();
 
     let handle = state.devices.next_handle;
     state.devices.next_handle += 1;

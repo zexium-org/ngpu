@@ -76,20 +76,20 @@ fn compact_push_layout_keeps_user_and_routing_words_disjoint() {
     words[..2].copy_from_slice(&[11, 12]);
     words.extend([21, 22]);
     fill_frame_table_dispatch(&mut layout, 7, &words);
-    set_frame_table_slots(&mut layout, 8, 9);
+    set_frame_table_slots(&mut layout, 9);
     assert_eq!(&layout.user[..2], &[11, 12]);
-    assert_eq!(layout.routing, [7, 8, 9]);
+    assert_eq!(layout.routing, [7, 0, 9], "_rs1 selector word stays unused");
 
     let mut batch = vec![0u8; DISPATCH_BATCH_STRIDE * 2];
     for entry in 0..2 {
         let base = entry * DISPATCH_BATCH_STRIDE;
         batch[base..base + TOTAL_PUSH_BYTES].copy_from_slice(bytemuck::bytes_of(&layout));
     }
-    patch_dispatch_batch_frame_table_slots(&mut batch, 2, 31, 32);
+    patch_dispatch_batch_frame_table_slots(&mut batch, 2, 32);
     for entry in 0..2 {
         let base = entry * DISPATCH_BATCH_STRIDE;
         let patched: &PushLayout = bytemuck::from_bytes(&batch[base..base + TOTAL_PUSH_BYTES]);
-        assert_eq!(patched.routing[FRAME_TABLE_SELECTOR_SLOT_WORD], 31);
+        assert_eq!(patched.routing[FRAME_TABLE_SELECTOR_SLOT_WORD], 0);
         assert_eq!(patched.routing[FRAME_TABLE_TABLE_SLOT_WORD], 32);
     }
 }

@@ -166,6 +166,7 @@ pub(super) fn rich_compiled() -> CompiledShaderWithReflection {
                 fragment_outputs: vec![io_field],
                 ..StageInterface::default()
             }],
+            ray_payload_size: Some(32),
         },
         extra_entry_points: vec![CompiledShader {
             data: vec![1, 2, 3],

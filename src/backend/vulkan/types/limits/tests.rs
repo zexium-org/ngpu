@@ -6,6 +6,7 @@ fn generous() -> DeviceLimits {
         max_image_dimension_2d: 16384,
         max_uniform_buffer_range: 65536,
         max_storage_buffer_range: 1 << 27,
+        min_storage_buffer_offset_alignment: 256,
         max_vertex_input_attributes: 32,
         max_vertex_input_attribute_offset: 2047,
         max_vertex_input_binding_stride: 2048,

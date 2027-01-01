@@ -229,6 +229,57 @@ fn stride_extraction_interlocked_struct_uses_four_byte_cells() {
     );
 }
 
+/// Nested structs deeper than the old reflection depth cap (24)
+/// still get a natural storage stride: the walk is an explicit
+/// stack, not recursion with a cutoff that silently fell back to
+/// uniform layout.
+#[test]
+fn stride_extraction_deeply_nested_struct() {
+    use super::{ShaderTarget, SlangCompiler, SlangStage};
+    use crate::types::OptimizationLevel;
+
+    let compiler = SlangCompiler::new().expect("Slang compiler unavailable; skipping");
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = manifest_dir.join("shaders").to_string_lossy().into_owned();
+
+    // Level0 = { Interlocked<uint> } (4 bytes); each LevelN adds one
+    // more Interlocked cell around Level(N-1), so Level31 is 32
+    // cells = 128 bytes at nesting depth 32.
+    let mut source = String::from("import ngpu_std;\nstruct Level0 { Interlocked<uint> v; };\n");
+    for level in 1..32 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            source,
+            "struct Level{level} {{ Level{} inner; Interlocked<uint> v; }};",
+            level - 1
+        );
+    }
+    source.push_str(
+        "[ngpu_compute]\n[numthreads(64, 1, 1)]\n\
+         void cs_main(Scattered<Level31> data, ThreadId id) { InterlockedAdd(data[0].v, 1); }\n",
+    );
+
+    let result = compiler
+        .compile_with_reflection(
+            &source,
+            ShaderTarget::Spirv,
+            &[("cs_main", SlangStage::Compute)],
+            &[&path],
+            &[("__SPIRV__", "1")],
+            &[],
+            OptimizationLevel::None,
+        )
+        .expect("compilation failed");
+
+    let strides = &result.reflection.binding_element_strides;
+    assert_eq!(strides.len(), 1, "expected 1 binding slot: {strides:?}");
+    assert_eq!(
+        strides[0],
+        Some(128),
+        "Scattered<Level31> must be 32x4 natural stride: {strides:?}"
+    );
+}
+
 /// Regression: Broadcast params (plain struct without Scattered<>) must use
 /// `struct_storage_stride` (natural field extent) — NOT the std140-padded
 /// cbuffer size.  Before the fix, `reflect_type_size_with_category(Uniform)`

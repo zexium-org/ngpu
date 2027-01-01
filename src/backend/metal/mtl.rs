@@ -19,7 +19,6 @@ pub type AccelerationStructureGeometryDescriptor =
     Retained<MTLAccelerationStructureGeometryDescriptor>;
 pub type AccelerationStructureRef = ProtocolObject<dyn MTLAccelerationStructure>;
 pub type ArgumentEncoder = Exclusive<ProtocolObject<dyn MTLArgumentEncoder>>;
-pub type ArgumentEncoderRef = ProtocolObject<dyn MTLArgumentEncoder>;
 pub type BlitCommandEncoderRef = ProtocolObject<dyn MTLBlitCommandEncoder>;
 pub type Buffer = Shared<ProtocolObject<dyn MTLBuffer>>;
 pub type BufferRef = ProtocolObject<dyn MTLBuffer>;

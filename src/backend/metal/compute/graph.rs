@@ -60,7 +60,7 @@ impl<'a> GraphRecording<'a> {
         let snapshot = self
             .compute_snapshot
             .and_then(|i| self.snapshots.get(i).cloned());
-        let prologue_row = snapshot.as_ref().map(|s| s.row);
+        let frame_table_slot = snapshot.as_ref().map(|s| s.table_slot);
         record_commands_to_buffer(
             RecordContext {
                 state: self.state,
@@ -70,7 +70,7 @@ impl<'a> GraphRecording<'a> {
                 snapshot,
             },
             &self.compute_batch,
-            prologue_row,
+            frame_table_slot,
             &mut self.uploads,
         )?;
         self.compute_batch.clear();
@@ -106,6 +106,12 @@ impl<'a> GraphRecording<'a> {
             None
         };
         let snapshot = snapshot_idx.and_then(|i| self.snapshots.get(i));
+        // Already-lowered binds without render staging read the
+        // compute segment's row.
+        let compute_slot = self
+            .compute_snapshot
+            .and_then(|i| self.snapshots.get(i))
+            .map(|s| s.table_slot);
         record_render_pass_to_buffer(
             state,
             self.command_buffer,
@@ -115,7 +121,7 @@ impl<'a> GraphRecording<'a> {
                 target,
                 color_ops: colors,
                 commands: &lowered_render,
-                prologue_row: snapshot.map(|s| s.row),
+                frame_table_slot: snapshot.map(|s| s.table_slot).or(compute_slot),
                 snapshot: snapshot.cloned(),
             },
         )

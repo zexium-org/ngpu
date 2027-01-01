@@ -13,7 +13,7 @@ pub(in crate::backend::dx12) struct SubmitFinish {
     pub(in crate::backend::dx12) device_handle: DeviceHandle,
     pub(in crate::backend::dx12) slot_idx: usize,
     pub(in crate::backend::dx12) used_slots: Vec<DeferredSlot>,
-    pub(in crate::backend::dx12) frame_table_row: Option<u32>,
+    pub(in crate::backend::dx12) frame_table_rows: Vec<u32>,
     pub(in crate::backend::dx12) pending_deletions: Vec<super::super::types::PendingDeletion>,
 }
 
@@ -63,7 +63,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
         device_handle,
         slot_idx,
         used_slots,
-        frame_table_row,
+        frame_table_rows,
         pending_deletions,
     } = submit;
     let StagingFinish {
@@ -82,7 +82,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
         return Err(close_failure_error(
             scope,
             device_handle,
-            frame_table_row,
+            frame_table_rows,
             "command list",
             &e,
         ));
@@ -96,7 +96,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
             return Err(close_failure_error(
                 scope,
                 device_handle,
-                frame_table_row,
+                frame_table_rows,
                 "command list cast",
                 &e,
             ));
@@ -121,7 +121,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish(
     let submit_order_lock = std::sync::Arc::clone(&logical_device.submit_order_lock);
     let _order_guard = submit_order_lock.lock_unpoisoned();
     let fence_value = allocate_timeline_value(&logical_device.timeline_next);
-    if let Some(row) = frame_table_row {
+    for row in frame_table_rows {
         super::super::frame_table::record_submission(scope.frame_table(), row, fence_value);
     }
 
@@ -234,11 +234,11 @@ pub(in crate::backend::dx12) fn publish_submission(
 pub(in crate::backend::dx12) fn close_failure_error(
     scope: &Dx12SubmitScope<'_>,
     device_handle: DeviceHandle,
-    frame_table_row: Option<u32>,
+    frame_table_rows: Vec<u32>,
     label: &str,
     error: &windows::core::Error,
 ) -> anyhow::Error {
-    if let Some(row) = frame_table_row {
+    for row in frame_table_rows {
         super::super::frame_table::record_submission(scope.frame_table(), row, 0);
     }
     let diag = scope
@@ -333,7 +333,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
         device_handle,
         slot_idx,
         used_slots,
-        frame_table_row,
+        frame_table_rows,
         pending_deletions,
         ..
     } = finish;
@@ -346,7 +346,7 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
         return Err(close_failure_error(
             scope,
             device_handle,
-            frame_table_row,
+            frame_table_rows,
             "device render command list",
             &e,
         ));
@@ -367,8 +367,8 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
             Ok(waits) => waits,
             Err(e) => {
                 release_device_direct_slot(scope, slot_idx, None);
-                if let Some(row) = frame_table_row {
-                    super::super::frame_table::record_submission(scope.frame_table(), row, 0);
+                for row in &frame_table_rows {
+                    super::super::frame_table::record_submission(scope.frame_table(), *row, 0);
                 }
                 return Err(e);
             }
@@ -385,14 +385,14 @@ pub(in crate::backend::dx12) fn execute_signal_and_finish_device(
                 // Execute may have happened without a signalled value;
                 // retire the slot rather than reuse its allocator.
                 release_device_direct_slot(scope, slot_idx, Some(u64::MAX));
-                if let Some(row) = frame_table_row {
-                    super::super::frame_table::record_submission(scope.frame_table(), row, 0);
+                for row in &frame_table_rows {
+                    super::super::frame_table::record_submission(scope.frame_table(), *row, 0);
                 }
                 return Err(e);
             }
         }
     };
-    if let Some(row) = frame_table_row {
+    for row in frame_table_rows {
         super::super::frame_table::record_submission(scope.frame_table(), row, fence_value);
     }
     release_device_direct_slot(scope, slot_idx, Some(fence_value));

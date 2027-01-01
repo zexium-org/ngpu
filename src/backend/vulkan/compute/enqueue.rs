@@ -122,13 +122,14 @@ pub(super) fn enqueue_compute_submission(
         view.rt_pipelines,
         view.buffers,
     );
-    // Frame-table routing slots are pushed on every bind.
-    used_slots.push(super::super::types::SlotKey::StorageBuffer(
-        scope.frame_table.selector_slot,
-    ));
-    used_slots.push(super::super::types::SlotKey::StorageBuffer(
-        scope.frame_table.table_slot,
-    ));
+    // Frame-table row slots are pushed on every bind.
+    used_slots.extend(
+        scope
+            .frame_table
+            .row_slots()
+            .into_iter()
+            .map(super::super::types::SlotKey::StorageBuffer),
+    );
     ld.descriptors
         .lock_unpoisoned()
         .record_slot_usage(ctx, signal_value, used_slots);
@@ -245,12 +246,13 @@ pub(super) fn enqueue_graph_submission(
         view.pipelines,
         view.buffers,
     );
-    used_slots.push(super::super::types::SlotKey::StorageBuffer(
-        scope.frame_table.selector_slot,
-    ));
-    used_slots.push(super::super::types::SlotKey::StorageBuffer(
-        scope.frame_table.table_slot,
-    ));
+    used_slots.extend(
+        scope
+            .frame_table
+            .row_slots()
+            .into_iter()
+            .map(super::super::types::SlotKey::StorageBuffer),
+    );
 
     let submit_device = view
         .devices

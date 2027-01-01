@@ -48,6 +48,12 @@ pub struct Surface<'w> {
 impl<'w> Surface<'w> {
     /// Create a surface for `window`; submit and wait on the same `queue`.
     ///
+    /// Where the platform does not fix an extent (Vulkan
+    /// `currentExtent == u32::MAX`) and `config.initial_extent` is
+    /// `None`, the surface starts at `(0, 0)` occluded; the first
+    /// non-zero [`Self::resize`] creates the swapchain. No size is
+    /// invented.
+    ///
     /// # Errors
     /// Backend cannot create the surface.
     pub fn new<W>(

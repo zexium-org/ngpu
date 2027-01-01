@@ -165,8 +165,7 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
     color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     cmd_list: &ID3D12GraphicsCommandList7,
-    frame_table_prologue_already_recorded: bool,
-    existing_row: Option<u32>,
+    compute_frame_table_slot: Option<u32>,
 ) -> Result<(bool, Option<u32>)> {
     let logical_device = record
         .devices
@@ -369,39 +368,40 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
 
     let (staging_data, lowered, has_bindings) =
         super::super::frame_table::prepare_render_commands(record, commands)?;
-    let mut prologue_row = None;
-    if has_bindings {
-        if frame_table_prologue_already_recorded {
-            let row = existing_row.context("frame-table prologue row missing")?;
-            super::super::frame_table::sync_table_row_to_device(
-                record,
-                device_handle,
-                cmd_list,
-                &staging_data,
-                row,
-            )?;
-        } else if let Some(ctx) = recording_ctx {
-            prologue_row = Some(super::super::frame_table::record_prologue(
+    // The render segment always reserves its own row; overwriting the
+    // compute segment's row would corrupt binds recorded before and
+    // after this pass. Already-lowered binds without render staging
+    // read the compute segment's row instead.
+    let (prologue_row, frame_table_slot) = if has_bindings {
+        let deps = super::super::frame_table::RowDeps {
+            device_handle,
+            ld: logical_device,
+            buffers: record.buffers,
+        };
+        let row = if let Some(ctx) = recording_ctx {
+            super::super::frame_table::record_prologue(
                 record.contexts,
-                logical_device,
                 ctx,
                 &record.frame_table,
-                &record.buffers.read_unpoisoned().entries,
+                deps,
                 cmd_list,
                 &staging_data,
-            )?);
+            )?
         } else {
-            prologue_row = Some(super::super::frame_table::record_prologue_legacy(
+            super::super::frame_table::record_prologue_legacy(
                 &record.frame_table,
                 &logical_device.fence,
-                &record.buffers.read_unpoisoned().entries,
+                deps,
                 cmd_list,
                 &staging_data,
-            )?);
-        }
-    }
+            )?
+        };
+        (Some(row.index), row.table_slot)
+    } else {
+        (None, compute_frame_table_slot.unwrap_or(0))
+    };
 
-    render_commands::record(cmd_list, &lowered, device_handle, record)?;
+    render_commands::record(cmd_list, &lowered, device_handle, record, frame_table_slot)?;
 
     // StoreOp::Discard on a non-MSAA attachment: the resource is still
     // in RENDER_TARGET layout, which DiscardResource requires.
@@ -470,7 +470,6 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list(
     color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     cmd_list: &ID3D12GraphicsCommandList7,
-    frame_table_prologue_already_recorded: bool,
 ) -> Result<(bool, Option<u32>)> {
     let record =
         super::super::submit_session::record_state_for_legacy_render(state, device_handle)?;
@@ -482,7 +481,6 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list(
         color_ops,
         commands,
         cmd_list,
-        frame_table_prologue_already_recorded,
         None,
     )
 }

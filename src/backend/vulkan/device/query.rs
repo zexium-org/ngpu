@@ -183,6 +183,7 @@ pub(in crate::backend::vulkan) fn adapter_capabilities(
     caps.subgroup_width = dev.subgroup_width;
     caps.sample_support = dev.sample_support;
     caps.storage_binding_range = dev.limits.max_storage_buffer_range;
+    caps.storage_binding_alignment = dev.limits.min_storage_buffer_offset_alignment;
     caps
 }
 

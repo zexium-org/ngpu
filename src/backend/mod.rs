@@ -184,12 +184,41 @@ pub use gpu_command::{
     AccelBuildCommand, AccelInstanceRecord, GpuAccelCreate, GpuCommand, GpuMeshPipelineDesc,
     GpuRayTracingPipelineDesc, GraphCommand,
 };
+#[cfg(any(
+    test,
+    feature = "mock",
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows")
+))]
+pub use render_command::DeferredHostWrite;
 #[cfg(feature = "graphics")]
 pub use render_command::FrameToken;
+#[cfg(any(
+    test,
+    feature = "mock",
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use render_command::SubmitSync;
+#[cfg(any(feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
+pub use render_command::clear_depth;
 pub use render_command::{
-    BarrierResource, DeclaredUse, DeferredHostWrite, RenderCommand, ResourceBarrier, SubmitSync,
-    clear_depth, coalesce_barriers,
+    BarrierResource, DeclaredUse, RenderCommand, ResourceBarrier, coalesce_barriers,
 };
+#[cfg(all(
+    feature = "graphics",
+    any(
+        test,
+        feature = "mock",
+        feature = "vulkan",
+        all(feature = "dx12", target_os = "windows"),
+        all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+    )
+))]
+pub use traits::GpuBackendPresentSplit;
+#[cfg(any(test, feature = "mock"))]
+pub use traits::NoOpDeferredDeletionFlush;
 #[cfg_attr(
     not(any(
         all(feature = "dx12", target_os = "windows"),
@@ -205,14 +234,23 @@ pub use traits::NoOpReclamationScope;
 pub use traits::destroy_context_mut;
 pub use traits::{
     ContextDeferredDeletionFlush, ContextDestroyHandle, ContextGpuProgress,
-    ContextReclamationScope, ContextSubmitSession, GpuBackendGraphicsMut, GpuBackendSubmitSession,
-    GpuBackendTimelineWait, NoOpDeferredDeletionFlush, TimelineBlockingWait,
-    UnlockedComputePrepare, run_context_destroy,
+    ContextReclamationScope, ContextSubmitSession, TimelineBlockingWait, UnlockedComputePrepare,
+    run_context_destroy,
 };
+#[cfg(any(
+    test,
+    feature = "mock",
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use traits::{GpuBackendGraphicsMut, GpuBackendSubmitSession, GpuBackendTimelineWait};
 #[cfg(feature = "graphics")]
-pub use traits::{GpuBackendPresentSplit, PresentFinishState, PresentGpuWork};
+pub use traits::{PresentFinishState, PresentGpuWork};
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub use validation::validate_bindless_slot_kinds;
+#[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
+pub use validation::validate_typed_push_constants;
 #[cfg(any(
     feature = "vulkan",
     all(feature = "dx12", target_os = "windows"),
@@ -223,12 +261,9 @@ pub use validation::with_layout_validation;
     test,
     feature = "vulkan",
     all(feature = "dx12", target_os = "windows"),
-    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
 ))]
-pub use validation::{
-    validate_raw_binding_strides, validate_render_pass_bind_resources,
-    validate_typed_push_constants,
-};
+pub use validation::{validate_raw_binding_strides, validate_render_pass_bind_resources};
 
 #[cfg(any(
     test,
