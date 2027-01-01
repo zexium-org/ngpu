@@ -87,6 +87,22 @@ fn read_layout(usage: Usage) -> ReadLayout {
     ReadLayout::Sampled
 }
 
+/// Whether two read uses can follow each other without a layout
+/// transition. Depth-read and sampled are compatible: a depth attachment
+/// has no sampled binding, so a declared sampled read of it is sync-only
+/// and backends keep the resource in its depth-read layout (their
+/// depth-attachment barrier is a no-op). Every other class change rests
+/// the texture in a different layout and needs a barrier.
+fn read_layouts_compatible(before: Usage, after: Usage) -> bool {
+    let (before, after) = (read_layout(before), read_layout(after));
+    before == after
+        || matches!(
+            (before, after),
+            (ReadLayout::DepthRead, ReadLayout::Sampled)
+                | (ReadLayout::Sampled, ReadLayout::DepthRead)
+        )
+}
+
 /// Per-resource usage tracking.
 ///
 /// Pending write blocks any next use; pending read blocks writes and reads
@@ -155,7 +171,7 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
                     actual: usage,
                 });
             }
-            if read_layout(pending) != read_layout(usage) {
+            if !read_layouts_compatible(pending, usage) {
                 return Err(BarrierViolation {
                     resource,
                     kind: BarrierViolationKind::LayoutMismatch,
@@ -171,7 +187,7 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
         {
             let kind = if synced.writes() || usage.writes() {
                 Some(BarrierViolationKind::SyncedMismatch)
-            } else if read_layout(synced) != read_layout(usage) {
+            } else if !read_layouts_compatible(synced, usage) {
                 Some(BarrierViolationKind::LayoutMismatch)
             } else {
                 None
@@ -238,7 +254,7 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
             return usage.writes().then_some((Usage::PRESENT_READ, usage));
         };
         if let Some(pending) = entry.pending {
-            if pending.writes() || usage.writes() || read_layout(pending) != read_layout(usage) {
+            if pending.writes() || usage.writes() || !read_layouts_compatible(pending, usage) {
                 return Some((pending, usage));
             }
             return None;
@@ -247,7 +263,7 @@ impl<K: Eq + Hash + Clone> UsageTracker<K> {
             return usage.writes().then_some((Usage::PRESENT_READ, usage));
         };
         if synced != usage
-            && (synced.writes() || usage.writes() || read_layout(synced) != read_layout(usage))
+            && (synced.writes() || usage.writes() || !read_layouts_compatible(synced, usage))
         {
             return Some((synced, usage));
         }

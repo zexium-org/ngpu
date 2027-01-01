@@ -121,7 +121,7 @@ pub(in crate::backend::dx12) fn create(
             traits: if is_storage {
                 BufferTraits::STORAGE
             } else {
-                BufferTraits::empty()
+                BufferTraits::UPLOAD_HEAP
             },
             upload_buffer,
             element_stride,

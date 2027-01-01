@@ -91,6 +91,10 @@ pub(in crate::backend::dx12) fn record_copy_texture_to_readback(
         let dst_buf = buffers
             .get(&dst)
             .context("CopyTextureToReadback: dst buffer not found")?;
+        anyhow::ensure!(
+            dst_buf.is_withdraw_staging(),
+            "CopyTextureToReadback: dst is not readback staging"
+        );
         (
             texture.resource.clone(),
             dst_buf.resource.clone(),

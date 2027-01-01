@@ -35,6 +35,9 @@ bitflags::bitflags! {
         const TRANSIENT_PLACED = 1 << 2;
         const RESERVED = 1 << 3;
         const WITHDRAW_STAGING = 1 << 4;
+        /// Main resource lives on the UPLOAD heap (`GENERIC_READ` forever):
+        /// it cannot transition and cannot be a copy/UAV destination.
+        const UPLOAD_HEAP = 1 << 5;
     }
 }
 
@@ -45,6 +48,10 @@ impl BufferState {
 
     pub const fn is_withdraw_staging(&self) -> bool {
         self.traits.contains(BufferTraits::WITHDRAW_STAGING)
+    }
+
+    pub const fn is_upload_heap(&self) -> bool {
+        self.traits.contains(BufferTraits::UPLOAD_HEAP)
     }
 }
 

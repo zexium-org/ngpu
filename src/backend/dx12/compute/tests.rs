@@ -21,7 +21,7 @@ const fn usage(access: Access, stage: Stage) -> Usage {
 #[test]
 fn non_storage_buffer_never_emits_uav_or_copy_dest() {
     for stage in [Stage::Compute, Stage::Transfer, Stage::Render] {
-        let access = usage_to_dx12_access_for_buffer(usage(Access::Write, stage), false);
+        let access = usage_to_dx12_access_for_buffer(usage(Access::Write, stage), false, true);
         let forbidden = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0;
         assert_eq!(access.0 & forbidden, 0);
     }
@@ -29,11 +29,11 @@ fn non_storage_buffer_never_emits_uav_or_copy_dest() {
 
 #[test]
 fn storage_buffer_direction_selects_access() {
-    let compute = usage_to_dx12_access_for_buffer(usage(Access::Write, Stage::Compute), true);
+    let compute = usage_to_dx12_access_for_buffer(usage(Access::Write, Stage::Compute), true, true);
     assert_ne!(compute.0 & D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0, 0);
-    let write = usage_to_dx12_access_for_buffer(usage(Access::Write, Stage::Transfer), true);
+    let write = usage_to_dx12_access_for_buffer(usage(Access::Write, Stage::Transfer), true, true);
     assert_eq!(write.0, D3D12_BARRIER_ACCESS_COPY_DEST.0);
-    let read = usage_to_dx12_access_for_buffer(usage(Access::Read, Stage::Transfer), true);
+    let read = usage_to_dx12_access_for_buffer(usage(Access::Read, Stage::Transfer), true, true);
     assert_eq!(read.0, D3D12_BARRIER_ACCESS_COPY_SOURCE.0);
 }
 
@@ -80,7 +80,7 @@ fn present_buffer_side_pairs_sync_all_with_common() {
         );
     }
     assert_eq!(
-        usage_to_dx12_access_for_buffer(Usage::PRESENT_READ, true),
+        usage_to_dx12_access_for_buffer(Usage::PRESENT_READ, true, true),
         D3D12_BARRIER_ACCESS_COMMON
     );
 }
@@ -92,20 +92,33 @@ fn accel_build_geometry_buffer_lowering_is_plain_buffer_legal() {
     // plain buffers, so both must lower to ALL/SRV.
     let read = usage(Access::Read, Stage::ACCEL_BUILD);
     assert_eq!(usage_to_dx12_sync(read, true), D3D12_BARRIER_SYNC_ALL);
-    let access = usage_to_dx12_access_for_buffer(read, true);
+    let access = usage_to_dx12_access_for_buffer(read, true, true);
     assert_eq!(access, D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
 }
 
 #[test]
 fn fetch_and_indirect_buffer_access_bits() {
-    let vertex = usage_to_dx12_access_for_buffer(Usage::VERTEX_FETCH, true);
+    let vertex = usage_to_dx12_access_for_buffer(Usage::VERTEX_FETCH, true, true);
     assert_ne!(vertex.0 & D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0, 0);
-    let index = usage_to_dx12_access_for_buffer(Usage::INDEX_FETCH, true);
+    let index = usage_to_dx12_access_for_buffer(Usage::INDEX_FETCH, true, true);
     assert_ne!(index.0 & D3D12_BARRIER_ACCESS_INDEX_BUFFER.0, 0);
-    let indirect = usage_to_dx12_access_for_buffer(Usage::INDIRECT_READ, true);
+    let indirect = usage_to_dx12_access_for_buffer(Usage::INDIRECT_READ, true, true);
     assert_ne!(indirect.0 & D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0, 0);
     let sync = usage_to_dx12_sync(Usage::INDEX_FETCH, true);
     assert_ne!(sync.0 & D3D12_BARRIER_SYNC_INDEX_INPUT.0, 0);
+}
+
+#[test]
+fn compute_queue_fetch_access_drops_with_its_sync() {
+    // Regression (1332/1333): compute lists mask vertex/index sync out, so
+    // the access bits must drop too instead of pairing with compute sync.
+    for usage in [Usage::VERTEX_FETCH, Usage::INDEX_FETCH] {
+        let access = usage_to_dx12_access_for_buffer(usage, true, false);
+        let fetch = D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0 | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0;
+        assert_eq!(access.0 & fetch, 0);
+        let sync = usage_to_dx12_sync(usage, false);
+        assert_eq!(sync.0 & D3D12_BARRIER_SYNC_INDEX_INPUT.0, 0);
+    }
 }
 
 #[test]

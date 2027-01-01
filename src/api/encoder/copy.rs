@@ -31,6 +31,13 @@ impl CommandEncoder {
             self.fail_validation("copy_buffer_to_buffer size must be non-zero");
             return;
         }
+        if src.raw() == dst.raw()
+            && src_offset < dst_offset.saturating_add(size)
+            && dst_offset < src_offset.saturating_add(size)
+        {
+            self.fail_validation("copy_buffer_to_buffer ranges overlap within the same buffer");
+            return;
+        }
         self.hold(src.keepalive());
         self.hold(dst.keepalive());
         self.push(GpuCommand::CopyBuffer {
@@ -248,8 +255,17 @@ impl CommandEncoder {
         if src.width() != dst.width()
             || src.height() != dst.height()
             || src.format() != dst.format()
+            || dst.mip_levels() != 1
         {
-            self.fail_validation("copy_render_target_to_texture requires equal extent and format");
+            self.fail_validation(
+                "copy_render_target_to_texture requires equal extent and format and a single-level destination",
+            );
+            return;
+        }
+        if src.color_texture_raw(0) == Some(dst.raw()) {
+            self.fail_validation(
+                "copy_render_target_to_texture destination is the source color attachment",
+            );
             return;
         }
         self.hold(src.keepalive());

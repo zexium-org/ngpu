@@ -178,16 +178,25 @@ pub(in crate::backend::dx12) fn record_pipeline_command(
                 .compute_dispatch_indirect_signature
                 .as_ref()
                 .context("DispatchIndirect: compute indirect signature not available")?;
-
-            let mut to_indirect = [barriers::buffer_barrier_full(
-                &buf_state.resource,
-                D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-                D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
-                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-                D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
-            )];
-            unsafe { barriers::barrier_buffers(cl7, &to_indirect) };
-            unsafe { barriers::drop_buffer_barriers(&mut to_indirect) };
+            anyhow::ensure!(
+                !buf_state.is_withdraw_staging(),
+                "DispatchIndirect: argument buffer is on the readback heap"
+            );
+            // Upload-heap arguments rest in GENERIC_READ (which includes
+            // INDIRECT_ARGUMENT) and cannot transition; declaring UAV on
+            // them is debug-layer 1332. Only storage buffers barrier.
+            let is_storage = buf_state.is_storage();
+            if is_storage {
+                let mut to_indirect = [barriers::buffer_barrier_full(
+                    &buf_state.resource,
+                    D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                    D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
+                )];
+                unsafe { barriers::barrier_buffers(cl7, &to_indirect) };
+                unsafe { barriers::drop_buffer_barriers(&mut to_indirect) };
+            }
 
             if let Some(prof) = ctx.gpu_profile {
                 let base = 2u32 + ctx.dispatch_idx * 2;
@@ -202,15 +211,17 @@ pub(in crate::backend::dx12) fn record_pipeline_command(
             }
             ctx.dispatch_idx += 1;
 
-            let mut to_uav = [barriers::buffer_barrier_full(
-                &buf_state.resource,
-                D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
-                D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-                D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
-                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-            )];
-            unsafe { barriers::barrier_buffers(cl7, &to_uav) };
-            unsafe { barriers::drop_buffer_barriers(&mut to_uav) };
+            if is_storage {
+                let mut to_uav = [barriers::buffer_barrier_full(
+                    &buf_state.resource,
+                    D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+                    D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+                    D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
+                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                )];
+                unsafe { barriers::barrier_buffers(cl7, &to_uav) };
+                unsafe { barriers::drop_buffer_barriers(&mut to_uav) };
+            }
             drop(buffers_read);
         }
         GpuCommand::DispatchBatch {
