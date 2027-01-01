@@ -16,6 +16,7 @@ struct PendingFree {
     uniform_buffer: Vec<(u32, TimelineValue)>,
     texture: Vec<(u32, TimelineValue)>,
     storage_image: Vec<(u32, TimelineValue)>,
+    sampler: Vec<(u32, TimelineValue)>,
 }
 
 const REGISTRY_SHARD_BITS: u32 = 4;
@@ -75,49 +76,56 @@ impl ResourceRegistry {
         self.storage_buffer.ensure_minimum_next(min);
     }
 
+    /// Exhaustion is an error, never a panic or an out-of-category slot:
+    /// overflow would bleed into the next category and corrupt shader reads.
+    fn try_alloc_slot(category: &str, allocator: &SlotAllocator) -> anyhow::Result<u32> {
+        allocator.try_alloc().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Metal {category} bindless slots exhausted \
+                 ({MAX_RESOURCES_PER_CATEGORY} max)"
+            )
+        })
+    }
+
     /// LOCAL storage index, reusing freed slots.
     ///
-    /// # Panics
-    /// On exhaustion: overflow would bleed into the next category and corrupt
-    /// shader reads, so fail fast instead.
-    pub fn register_storage_buffer(&self, handle: BufferHandle) -> u32 {
-        assert!(
-            self.storage_buffer.next_fresh() < MAX_RESOURCES_PER_CATEGORY
-                || self.storage_buffer.free_count() > 0,
-            "storage-buffer bindless slots exhausted ({MAX_RESOURCES_PER_CATEGORY} max). \
-             next_index={} free={} pending_free={} live (Scattered, Broadcast)={:?}. \
-             Likely a per-frame leak in bind_map; check that all transient buffers \
-             (config_buf, scene_buf, indirect_buf, etc.) are explicitly freed via \
-             `recording.free_buffer(...)` and that `run_recording` evicts them at \
-             the end of the frame.",
-            self.storage_buffer.next_fresh(),
-            self.storage_buffer.free_count(),
-            self.pending.lock_unpoisoned().storage_buffer.len(),
-            self.live_buffer_counts(),
-        );
-        let local_index = self.storage_buffer.alloc();
+    /// # Errors
+    /// On exhaustion, with leak diagnostics in the message.
+    pub fn register_storage_buffer(&self, handle: BufferHandle) -> anyhow::Result<u32> {
+        let local_index =
+            Self::try_alloc_slot("storage-buffer", &self.storage_buffer).map_err(|error| {
+                error.context(format!(
+                    "next_index={} free={} pending_free={} \
+                     live (Scattered, Broadcast)={:?}. Likely a per-frame leak in \
+                     bind_map; check that all transient buffers (config_buf, \
+                     scene_buf, indirect_buf, etc.) are explicitly freed via \
+                     `recording.free_buffer(...)` and that `run_recording` evicts \
+                     them at the end of the frame",
+                    self.storage_buffer.next_fresh(),
+                    self.storage_buffer.free_count(),
+                    self.pending.lock_unpoisoned().storage_buffer.len(),
+                    self.live_buffer_counts(),
+                ))
+            })?;
         self.shard(handle)
             .buffers
             .insert(handle, (local_index, BufferKind::Scattered));
-        local_index
+        Ok(local_index)
     }
 
     /// LOCAL uniform index; global offset via `uniform_global_index`.
     ///
-    /// # Panics
+    /// # Errors
     /// On exhaustion, as in [`Self::register_storage_buffer`].
-    pub fn register_uniform_buffer(&self, handle: BufferHandle) -> u32 {
-        assert!(
-            self.uniform_buffer.next_fresh() < MAX_RESOURCES_PER_CATEGORY
-                || self.uniform_buffer.free_count() > 0,
-            "uniform-buffer bindless slots exhausted ({MAX_RESOURCES_PER_CATEGORY} max). \
-             Likely a per-frame leak in bind_map for Broadcast buffers."
-        );
-        let local_index = self.uniform_buffer.alloc();
+    pub fn register_uniform_buffer(&self, handle: BufferHandle) -> anyhow::Result<u32> {
+        let local_index =
+            Self::try_alloc_slot("uniform-buffer", &self.uniform_buffer).map_err(|error| {
+                error.context("Likely a per-frame leak in bind_map for Broadcast buffers")
+            })?;
         self.shard(handle)
             .buffers
             .insert(handle, (local_index, BufferKind::Broadcast));
-        local_index
+        Ok(local_index)
     }
 
     pub const fn uniform_global_index(local_index: u32) -> u32 {
@@ -125,14 +133,17 @@ impl ResourceRegistry {
     }
 
     /// LOCAL sampled index; global offset via `texture_global_index`.
-    pub fn register_texture(&self, handle: TextureHandle) -> u32 {
-        let local_index = self.texture.alloc();
+    ///
+    /// # Errors
+    /// On exhaustion.
+    pub fn register_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
+        let local_index = Self::try_alloc_slot("texture", &self.texture)?;
         self.shard(handle)
             .textures
             .entry(handle)
             .or_default()
             .sampled = Some(local_index);
-        local_index
+        Ok(local_index)
     }
 
     /// `Some(barrier)` parks the slot until `drain_pending_slots_up_to` promotes it;
@@ -158,21 +169,27 @@ impl ResourceRegistry {
     }
 
     /// LOCAL storage-image index; call once per mip level, in order.
-    pub fn register_storage_image(&self, handle: TextureHandle) -> u32 {
-        let local_index = self.storage_image.alloc();
+    ///
+    /// # Errors
+    /// On exhaustion.
+    pub fn register_storage_image(&self, handle: TextureHandle) -> anyhow::Result<u32> {
+        let local_index = Self::try_alloc_slot("storage-image", &self.storage_image)?;
         self.shard(handle)
             .textures
             .entry(handle)
             .or_default()
             .storage
             .push(local_index);
-        local_index
+        Ok(local_index)
     }
 
     /// Reserve a slot owned by a long-lived entity (e.g. surface drawable); owner
     /// releases via [`DescriptorRegistry::release_storage_image_slot`].
-    pub fn reserve_storage_image_slot(&self) -> u32 {
-        self.storage_image.alloc()
+    ///
+    /// # Errors
+    /// On exhaustion.
+    pub fn reserve_storage_image_slot(&self) -> anyhow::Result<u32> {
+        Self::try_alloc_slot("storage-image", &self.storage_image)
     }
 
     /// Bind handle to a reserved slot; bumps no counters.
@@ -188,20 +205,24 @@ impl ResourceRegistry {
         local_index + 3 * MAX_RESOURCES_PER_CATEGORY
     }
 
-    pub fn register_sampler(&self, handle: SamplerHandle) -> u32 {
-        let local_index = self.sampler.alloc();
+    /// # Errors
+    /// On exhaustion.
+    pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
+        let local_index = Self::try_alloc_slot("sampler", &self.sampler)?;
         self.shard(handle).samplers.insert(handle, local_index);
-        local_index
+        Ok(local_index)
     }
 
     pub const fn sampler_global_index(local_index: u32) -> u32 {
         local_index + 4 * MAX_RESOURCES_PER_CATEGORY
     }
 
-    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> u32 {
-        let local_index = self.accel.alloc();
+    /// # Errors
+    /// On exhaustion.
+    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
+        let local_index = Self::try_alloc_slot("accel", &self.accel)?;
         self.shard(handle).accels.insert(handle, local_index);
-        local_index
+        Ok(local_index)
     }
 
     pub const fn accel_global_index(local_index: u32) -> u32 {
@@ -259,6 +280,21 @@ impl ResourceRegistry {
         self.shard(handle).textures.remove(&handle);
     }
 
+    /// Remove the handle mapping and return its slots; caller gates reuse.
+    pub fn extract_texture_slots(&self, handle: TextureHandle) -> Vec<MetalSlotKey> {
+        self.shard(handle)
+            .textures
+            .remove(&handle)
+            .map_or_default(|slots| {
+                slots
+                    .sampled
+                    .map(MetalSlotKey::Texture)
+                    .into_iter()
+                    .chain(slots.storage.into_iter().map(MetalSlotKey::StorageImage))
+                    .collect()
+            })
+    }
+
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<MetalSlotKey> {
         self.shard(handle)
             .textures
@@ -279,8 +315,12 @@ impl ResourceRegistry {
             })
     }
 
-    pub fn unregister_sampler(&self, handle: SamplerHandle) {
-        self.shard(handle).samplers.remove(&handle);
+    /// Remove the handle mapping and return its slot; caller gates reuse.
+    pub fn extract_sampler_slots(&self, handle: SamplerHandle) -> Vec<MetalSlotKey> {
+        self.shard(handle)
+            .samplers
+            .remove(&handle)
+            .map_or_default(|index| vec![MetalSlotKey::Sampler(index)])
     }
 
     pub fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<MetalSlotKey> {
@@ -307,6 +347,7 @@ impl ResourceRegistry {
             MetalSlotKey::UniformBuffer(i) => self.uniform_buffer.free(i),
             MetalSlotKey::Texture(i) => self.texture.free(i),
             MetalSlotKey::StorageImage(i) => self.storage_image.free(i),
+            MetalSlotKey::Sampler(i) => self.sampler.free(i),
             MetalSlotKey::Accel(i) => self.accel.free(i),
         }
     }
@@ -331,6 +372,9 @@ impl ResourceRegistry {
                 take_ready(&mut pending.storage_image, signaled, |slot| {
                     can_free(MetalSlotKey::StorageImage(slot))
                 }),
+                take_ready(&mut pending.sampler, signaled, |slot| {
+                    can_free(MetalSlotKey::Sampler(slot))
+                }),
             ]
         };
         let allocators = [
@@ -338,6 +382,7 @@ impl ResourceRegistry {
             &self.uniform_buffer,
             &self.texture,
             &self.storage_image,
+            &self.sampler,
         ];
         for (slots, allocator) in ready.into_iter().zip(allocators) {
             for slot in slots {

@@ -34,6 +34,7 @@ pub enum MetalSlotKey {
     UniformBuffer(u32),
     Texture(u32),
     StorageImage(u32),
+    Sampler(u32),
     Accel(u32),
 }
 

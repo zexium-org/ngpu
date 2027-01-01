@@ -30,7 +30,32 @@ struct TextureSlots {
     sampled_arg_buffer_index: Option<u32>,
 }
 
+/// On any failure (slot exhaustion, nil mip view) every slot registered so
+/// far is returned immediately: the handle was never exposed, so no
+/// submission can reference them, and the stale argument-buffer encodes are
+/// overwritten when a slot is reused.
 fn register_texture_slots(
+    logical_device: &super::super::types::LogicalDevice,
+    handle: TextureHandle,
+    texture: &mtl::TextureRef,
+    format: TextureFormat,
+    mip_levels: u32,
+    access: TextureKind,
+) -> Result<TextureSlots> {
+    let result =
+        register_texture_slots_inner(logical_device, handle, texture, format, mip_levels, access);
+    if result.is_err() {
+        for key in logical_device
+            .resource_registry
+            .extract_texture_slots(handle)
+        {
+            logical_device.resource_registry.free_slot(key);
+        }
+    }
+    result
+}
+
+fn register_texture_slots_inner(
     logical_device: &super::super::types::LogicalDevice,
     handle: TextureHandle,
     texture: &mtl::TextureRef,
@@ -47,7 +72,7 @@ fn register_texture_slots(
         for mip_level in 0..mip_levels {
             let local = logical_device
                 .resource_registry
-                .register_storage_image(handle);
+                .register_storage_image(handle)?;
             let global = ResourceRegistry::storage_image_global_index(local);
             let encoder = &logical_device.storage_image_encoder;
             if mip_levels == 1 {
@@ -74,16 +99,18 @@ fn register_texture_slots(
         access,
         TextureKind::Interpolated | TextureKind::DirectInterpolated
     );
-    let sampled_arg_buffer_index = has_sampled.then(|| {
-        let local = logical_device.resource_registry.register_texture(handle);
+    let sampled_arg_buffer_index = if has_sampled {
+        let local = logical_device.resource_registry.register_texture(handle)?;
         encode_texture_slot(
             &logical_device.argument_buffer,
             &logical_device.texture_encoder,
             ResourceRegistry::texture_global_index(local),
             texture,
         );
-        local
-    });
+        Some(local)
+    } else {
+        None
+    };
     Ok(TextureSlots {
         storage_arg_indices,
         storage_views,
@@ -102,6 +129,7 @@ pub(in crate::backend::metal) fn create(
     flags: TextureFlags,
 ) -> Result<TextureHandle> {
     extent.validate()?;
+    super::super::drain_slot_reclamations(state, device_handle);
     let (width, height) = (extent.width, extent.height);
     let handle = state.resources.next_texture_handle;
     state.resources.next_texture_handle += 1;

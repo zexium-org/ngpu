@@ -1,6 +1,6 @@
 use super::{
     AccelerationStructureHandle, Arc, BufferHandle, HashMap, MetalSlotKey, PendingSlotReclamation,
-    ResourceRegistry, TextureHandle,
+    ResourceRegistry, SamplerHandle, TextureHandle,
 };
 
 /// Slot recycling: submits stamp `slot_last_seen`, destroy queues reclamation,
@@ -39,24 +39,52 @@ impl DescriptorRegistry {
         }
     }
 
-    pub(crate) fn queue_slot_reclamation(&mut self, slot: MetalSlotKey) {
-        let requirements: Vec<_> = self
-            .slot_last_seen
-            .remove(&slot)
-            .map_or_default(|m| m.into_iter().collect());
-        self.pending_slot_reclamations
-            .push(PendingSlotReclamation { slot, requirements });
+    /// `fallback` snapshots every context that could have referenced the slot
+    /// through a path that records no usage (sampler binds without category
+    /// metadata, dispatch batches). Without it such slots would recycle while
+    /// an unrecorded submission still reads them. Empty merged requirements
+    /// mean no context could reference the slot, so it drains immediately.
+    pub(crate) fn queue_slot_reclamation(
+        &mut self,
+        slot: MetalSlotKey,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
+        let mut merged: HashMap<super::super::ContextHandle, u64> =
+            fallback.iter().copied().collect();
+        if let Some(map) = self.slot_last_seen.remove(&slot) {
+            for (ctx, seq) in map {
+                merged
+                    .entry(ctx)
+                    .and_modify(|v| *v = (*v).max(seq))
+                    .or_insert(seq);
+            }
+        }
+        self.pending_slot_reclamations.push(PendingSlotReclamation {
+            slot,
+            requirements: merged.into_iter().collect(),
+        });
     }
 
     pub(crate) fn reclaim_buffer_slots(&mut self, handle: BufferHandle) {
         let slots = self.resource_registry.extract_buffer_slots(handle);
         for slot in slots {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, &[]);
         }
     }
 
     pub(crate) fn reclaim_texture_slot(&mut self, key: MetalSlotKey) {
-        self.queue_slot_reclamation(key);
+        self.queue_slot_reclamation(key, &[]);
+    }
+
+    pub(crate) fn reclaim_sampler_slots(
+        &mut self,
+        handle: SamplerHandle,
+        fallback: &[(super::super::ContextHandle, u64)],
+    ) {
+        let slots = self.resource_registry.extract_sampler_slots(handle);
+        for slot in slots {
+            self.queue_slot_reclamation(slot, fallback);
+        }
     }
 
     /// Missing context entry means destroyed, treated as retired.
@@ -128,7 +156,7 @@ impl DescriptorRegistry {
     ) -> Vec<MetalSlotKey> {
         let slots = self.resource_registry.extract_accel_slots(handle);
         for slot in slots.iter().copied() {
-            self.queue_slot_reclamation(slot);
+            self.queue_slot_reclamation(slot, &[]);
         }
         slots
     }
