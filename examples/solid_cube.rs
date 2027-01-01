@@ -254,9 +254,9 @@ impl App {
             .unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
         let (vertices, indices) = build_frame(&self.cube, time)?;
         gpu.queue
-            .write_buffer(&gpu.vertex_buffer, 0, bytemuck::cast_slice(&vertices))?;
+            .write_buffer_sync(&gpu.vertex_buffer, 0, bytemuck::cast_slice(&vertices))?;
         gpu.queue
-            .write_buffer(&gpu.index_buffer, 0, bytemuck::cast_slice(&indices))?;
+            .write_buffer_sync(&gpu.index_buffer, 0, bytemuck::cast_slice(&indices))?;
 
         let mut encoder = gpu.device.create_command_encoder(Some("solid_cube"));
         {

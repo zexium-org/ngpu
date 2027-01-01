@@ -44,7 +44,7 @@ fn scissored_depth_is_read_back() -> Result<()> {
     })?;
     let corner = |x, y| Vertex2D::new(x, y, BLACK);
     let vertices = [corner(-1.0, -1.0), corner(3.0, -1.0), corner(-1.0, 3.0)];
-    let vertex_buffer = device.create_buffer_init(&BufferInitDesc {
+    let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("fullscreen"),
         contents: cast_slice(&vertices),
         kind: BufferKind::Scattered,

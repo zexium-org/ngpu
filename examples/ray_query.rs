@@ -171,7 +171,7 @@ impl App {
         })?;
 
         let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
-        let verts = device.create_buffer_init(&BufferInitDesc {
+        let verts = device.create_buffer_init_sync(&BufferInitDesc {
             label: Some("triangle_positions"),
             contents: bytemuck::cast_slice(&positions),
             kind: BufferKind::Scattered,
@@ -257,7 +257,7 @@ impl RenderState {
             self.queue.poll(Maintain::WaitForSubmission(previous))?;
         }
         self.queue
-            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms))?;
+            .write_buffer_sync(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms))?;
 
         let mut encoder = self.device.create_command_encoder(Some("ray_query"));
         encoder.barrier(&[ResourceBarrier::Texture {

@@ -419,6 +419,7 @@ pub(in crate::backend::dx12) fn create(
             device_last_submitted_seq: std::sync::Arc::clone(&device_last_submitted_seq),
             device_direct_pool: std::sync::Mutex::new(Vec::new()),
             legacy_frame_table: std::sync::Mutex::new(None),
+            pending_texture_inits: std::sync::Mutex::new(Vec::new()),
             submission_worker: std::sync::Arc::new(
                 crate::backend::submission_worker::SubmissionWorker::new(
                     crate::backend::submission_worker::SUBMISSION_QUEUE_CAPACITY,

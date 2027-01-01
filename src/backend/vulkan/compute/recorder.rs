@@ -5,6 +5,7 @@ use super::{
     ComputePipelineHandle, Context, GpuCommand, Result, SubmitSync, VulkanGpuProfilePool,
     VulkanSubmitScope, record_legacy_acquire_barrier, sys,
 };
+use crate::sync::{MutexExt, RwLockExt};
 
 pub(super) struct RecordedCommands<'a> {
     pub(super) cmd: sys::CommandBuffer,
@@ -185,7 +186,36 @@ impl<'a, 's, 'u> GpuCommandRecorder<'a, 's, 'u> {
         })
     }
 
-    pub(super) fn begin(&self, sync: Option<&SubmitSync>) {
+    /// Record initial UNDEFINED -> GENERAL transitions for storage
+    /// textures created since the last submission. Creation used to
+    /// submit + `wait_idle` per texture; now the transition rides this
+    /// submission's prologue, before any command that could read the
+    /// texture (declared reads derive no barrier for fresh resources,
+    /// so this is the only guarantee for read-first use). Entries are
+    /// dropped once a prologue observes a non-UNDEFINED layout:
+    /// retaining them across the claiming submission means a failure
+    /// that rolls the layout back to UNDEFINED re-claims next time.
+    fn claim_pending_texture_inits(&mut self) {
+        let logical_device = self.logical_device;
+        let mut pending = logical_device.pending_texture_inits.lock_unpoisoned();
+        if pending.is_empty() {
+            return;
+        }
+        let textures = self.scope.view.textures.read_unpoisoned();
+        pending.retain(|handle| {
+            let Some(state) = textures.entries.get(handle) else {
+                return false;
+            };
+            if state.image_layout() != sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED {
+                return false;
+            }
+            self.enter_layout(state, sys::VkImageLayout::IMAGE_LAYOUT_GENERAL);
+            true
+        });
+    }
+
+    pub(super) fn begin(&mut self, sync: Option<&SubmitSync>) {
+        self.claim_pending_texture_inits();
         let logical_device = self.logical_device;
         let cmd = self.cmd;
         if SubmitSync::use_legacy_acquire_from(sync) {

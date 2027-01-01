@@ -97,7 +97,7 @@ fn assert_clone_expired(device: &Device, queue: &Queue, texture: &Texture) {
         height: 1,
     };
     let bytes = vec![0; texture.format().bytes_per_pixel() as usize];
-    assert!(queue.write_texture(texture, &bytes, &region).is_err());
+    assert!(queue.write_texture_sync(texture, &bytes, &region).is_err());
 }
 
 #[test]

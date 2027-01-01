@@ -101,7 +101,7 @@ pub(super) fn register_surface_texture(
             storage_indices: vec![bindless_index],
             sampled_bindless_index: None,
             current_layout: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL.to_raw(),
+                sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED.to_raw(),
             )),
             aspect_mask: sys::ImageAspect::COLOR,
             is_storage_image: true,

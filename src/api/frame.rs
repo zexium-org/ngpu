@@ -216,7 +216,7 @@ impl FrameSlice<'_> {
             )));
         }
         self.queue
-            .write_buffer(self.buffer, u64::from(self.range.offset), data)
+            .write_buffer_sync(self.buffer, u64::from(self.range.offset), data)
     }
 
     /// Push words `[buffer bindless ID, slice start offset]` for shaders.

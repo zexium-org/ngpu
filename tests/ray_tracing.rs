@@ -97,7 +97,7 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
     let device = &gpu.device;
     stage("vertex buffer create");
     let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
-    let vertices = device.create_buffer_init(&BufferInitDesc {
+    let vertices = device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("triangle_positions"),
         contents: bytemuck::cast_slice(&positions),
         kind: BufferKind::Scattered,
@@ -146,7 +146,7 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
 }
 
 fn hit_buffer(device: &Device) -> Result<Buffer> {
-    device.create_buffer_init(&BufferInitDesc {
+    device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("hits"),
         contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
         kind: BufferKind::Scattered,

@@ -1,8 +1,7 @@
-use super::super::types::{self, SharedTextureTable, TextureState};
+use super::super::types::{self, SharedTextureTable};
 use super::super::{DeviceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
 use crate::sync::{MutexExt, RwLockExt};
-use anyhow::{Context, Result};
 
 use std::collections::HashMap;
 
@@ -50,113 +49,6 @@ pub(in crate::backend::vulkan) fn destroy(
             .lock_unpoisoned()
             .queue(requirements, deletion);
     }
-}
-
-pub(super) fn transition_image_layout(
-    logical_device: &types::LogicalDevice,
-    image: sys::Image,
-    old_layout: sys::VkImageLayout,
-    new_layout: sys::VkImageLayout,
-) -> Result<()> {
-    let cmd = logical_device.acquire_device_cmd_buffer()?;
-
-    let begin_info = sys::vk_struct!(sys::VkCommandBufferBeginInfo {
-        flags: sys::CommandBufferUsage::ONE_TIME_SUBMIT.bits()
-    });
-
-    let mut submit_attempted = false;
-    let mut submit_succeeded = false;
-    let result = (|| -> Result<()> {
-        unsafe {
-            logical_device
-                .device
-                .begin_command_buffer(cmd, &begin_info)
-                .context("Failed to begin command buffer")?;
-
-            let (src_stage, src_access) = match old_layout {
-                sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED => (
-                    sys::PipelineStageFlags2::TOP_OF_PIPE,
-                    sys::AccessFlags2::empty(),
-                ),
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
-                    sys::PipelineStageFlags2::COMPUTE_SHADER,
-                    sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
-                ),
-                sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (
-                    sys::PipelineStageFlags2::TRANSFER,
-                    sys::AccessFlags2::TRANSFER_READ,
-                ),
-                _ => (
-                    sys::PipelineStageFlags2::ALL_COMMANDS,
-                    sys::AccessFlags2::MEMORY_WRITE | sys::AccessFlags2::MEMORY_READ,
-                ),
-            };
-
-            let (dst_stage, dst_access) = match new_layout {
-                sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
-                    sys::PipelineStageFlags2::COMPUTE_SHADER,
-                    sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
-                ),
-                sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (
-                    sys::PipelineStageFlags2::TRANSFER,
-                    sys::AccessFlags2::TRANSFER_READ,
-                ),
-                _ => (
-                    sys::PipelineStageFlags2::ALL_COMMANDS,
-                    sys::AccessFlags2::MEMORY_WRITE | sys::AccessFlags2::MEMORY_READ,
-                ),
-            };
-
-            let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
-                srcStageMask: src_stage.bits(),
-                srcAccessMask: src_access.bits(),
-                dstStageMask: dst_stage.bits(),
-                dstAccessMask: dst_access.bits(),
-                oldLayout: old_layout,
-                newLayout: new_layout,
-                image: image.raw(),
-                subresourceRange: TextureState::full_range()
-            });
-
-            let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
-                imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
-                pImageMemoryBarriers: sys::slice_ptr(std::slice::from_ref(&barrier))
-            });
-            logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
-
-            logical_device
-                .device
-                .end_command_buffer(cmd)
-                .context("Failed to end command buffer")?;
-
-            let cmd_buffers_arr = [cmd];
-            let submit_info = sys::vk_struct!(sys::VkSubmitInfo {
-                commandBufferCount: sys::slice_len(&cmd_buffers_arr),
-                pCommandBuffers: sys::slice_ptr(&cmd_buffers_arr).cast()
-            });
-            submit_attempted = true;
-            logical_device
-                .synchronized_queue_submit(&[submit_info], sys::Fence::NULL)
-                .context("Failed to submit layout transition")?;
-            submit_succeeded = true;
-            logical_device
-                .synchronized_queue_wait_idle()
-                .context("Failed to wait for layout transition")?;
-        }
-        Ok(())
-    })();
-    // Recycle only when unsubmitted, or when a failed submit is followed by a
-    // confirmed idle queue; a failed wait leaves the buffer possibly pending.
-    let recycle = match &result {
-        Ok(()) => true,
-        Err(_) if !submit_attempted => true,
-        Err(_) if !submit_succeeded => logical_device.synchronized_queue_wait_idle().is_ok(),
-        Err(_) => false,
-    };
-    if recycle {
-        logical_device.recycle_device_cmd_buffer(cmd);
-    }
-    result
 }
 
 pub(in crate::backend::vulkan) fn bindless_index(

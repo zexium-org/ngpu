@@ -7,6 +7,7 @@ use crate::error::NgpuError;
 #[cfg(feature = "graphics")]
 use crate::types::{DepthFormat, SampleCount};
 use crate::types::{ResourceAccess, TextureKind};
+use std::sync::Arc;
 
 impl CommandEncoder {
     /// Copy buffer to buffer.
@@ -46,6 +47,100 @@ impl CommandEncoder {
             dst: dst.raw(),
             dst_offset,
             size,
+        });
+    }
+
+    /// Record a host-data upload into a buffer, batched into this
+    /// submission via the staging belt (no per-upload submit/wait).
+    ///
+    /// Data is copied at record time. Ordering is submission order:
+    /// a following dispatch in the same submission sees the write
+    /// (implicit copy-write tracking; declare the dispatch's uses as
+    /// usual). Host-mapped (`CPU_WRITABLE`, and upload-heap
+    /// broadcast buffers on some backends) buffers may be written
+    /// through the map at record/submit time instead of a GPU copy:
+    /// such a write is NOT ordered against earlier work in the same
+    /// submission or in-flight submissions, so a prior dispatch may
+    /// observe the new data. The caller must ensure no in-flight or
+    /// earlier-recorded work reads the written range, with the same
+    /// caller-synchronization caveat as
+    /// [`Queue::write_buffer_sync`](super::super::queue::Queue::write_buffer_sync).
+    pub fn write_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) {
+        self.write_buffer_owned(buffer, offset, Arc::from(data));
+    }
+
+    /// [`Self::write_buffer`] with owned data: avoids the
+    /// record-time copy when the caller already has a `Vec<u8>`
+    /// (`Arc::from(vec)`).
+    pub fn write_buffer_owned(&mut self, buffer: &Buffer, offset: u64, data: Arc<[u8]>) {
+        if !self.check_buffer(buffer) {
+            return;
+        }
+        let len = match u64::try_from(data.len()) {
+            Ok(len) => len,
+            Err(error) => {
+                self.fail_validation(&error.to_string());
+                return;
+            }
+        };
+        if !self.check(buffer.check_range(offset, len)) {
+            return;
+        }
+        if data.is_empty() {
+            return;
+        }
+        self.hold(buffer.keepalive());
+        self.push(GpuCommand::WriteBuffer {
+            buffer: buffer.raw(),
+            offset,
+            data,
+        });
+    }
+
+    /// Record a host-data upload into a texture mip rectangle,
+    /// batched into this submission via staging (no per-upload
+    /// submit/wait). Data is tightly packed and copied at record
+    /// time; ordering is submission order.
+    pub fn write_texture(&mut self, texture: &Texture, data: &[u8], region: &TextureDataLayout) {
+        self.write_texture_owned(texture, Arc::from(data), region);
+    }
+
+    /// [`Self::write_texture`] with owned data: avoids the
+    /// record-time copy when the caller already has a `Vec<u8>`.
+    pub fn write_texture_owned(
+        &mut self,
+        texture: &Texture,
+        data: Arc<[u8]>,
+        region: &TextureDataLayout,
+    ) {
+        if !self.check_texture(texture) {
+            return;
+        }
+        if !self.check(texture.check_region(region)) {
+            return;
+        }
+        let expected = texture.region_bytes(region);
+        let actual = match u64::try_from(data.len()) {
+            Ok(actual) => actual,
+            Err(error) => {
+                self.fail_validation(&error.to_string());
+                return;
+            }
+        };
+        if actual != expected {
+            self.fail_validation(&format!(
+                "texture data is {actual} bytes, expected {expected}"
+            ));
+            return;
+        }
+        if data.is_empty() {
+            return;
+        }
+        self.hold(texture.keepalive());
+        self.push(GpuCommand::WriteTextureRegion {
+            texture: texture.raw(),
+            region: region.into(),
+            data,
         });
     }
 

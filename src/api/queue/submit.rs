@@ -133,16 +133,18 @@ impl Queue {
         Ok(SubmissionIndex::new(self.context.id(), value))
     }
 
-    /// Write host data into a buffer.
+    /// Write host data into a buffer, blocking until the copy completes.
     ///
-    /// Host-mapped (`CPU_WRITABLE`) writes are not synchronized with
-    /// in-flight GPU work: the caller must ensure the GPU is not reading
-    /// the written range (settled buffer, or a disjoint ring slice).
-    /// Other buffers take a queue-ordered copy.
+    /// Synchronous: one submit + wait per call. Prefer
+    /// [`CommandEncoder::write_buffer`] to batch uploads into a
+    /// submission. Host-mapped (`CPU_WRITABLE`) writes are not
+    /// synchronized with in-flight GPU work: the caller must ensure
+    /// the GPU is not reading the written range (settled buffer, or a
+    /// disjoint ring slice). Other buffers take a queue-ordered copy.
     ///
     /// # Errors
     /// Out of range or backend write fails.
-    pub fn write_buffer(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+    pub fn write_buffer_sync(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
         let len =
             u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
@@ -159,12 +161,17 @@ impl Queue {
         Ok(())
     }
 
-    /// Write tightly packed host data into a texture mip rectangle.
+    /// Write tightly packed host data into a texture mip rectangle,
+    /// blocking until the copy completes.
+    ///
+    /// Synchronous: one submit + wait per call. Prefer
+    /// [`CommandEncoder::write_texture`] to batch uploads into a
+    /// submission.
     ///
     /// # Errors
     /// Mip/rectangle out of range, `data` length is not
     /// `width * height * bytes_per_pixel`, or backend write fails.
-    pub fn write_texture(
+    pub fn write_texture_sync(
         &self,
         texture: &Texture,
         data: &[u8],

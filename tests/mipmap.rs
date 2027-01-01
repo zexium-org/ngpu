@@ -77,7 +77,7 @@ fn generated_levels_match_box_filter() -> Result<()> {
             texture.mip_levels()
         )));
     }
-    queue.write_texture(
+    queue.write_texture_sync(
         &texture,
         &base_pixels(),
         &TextureDataLayout {

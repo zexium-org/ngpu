@@ -61,7 +61,7 @@ pub use crate::texture::TextureCopyFootprint;
 pub use crate::types::*;
 pub use crate::validation_env::Validation;
 
-pub use device::Device;
+pub use device::{Device, UploadBatch};
 pub use encoder::{
     AccelBuild, Access, CommandBuffer, CommandEncoder, ComputePass, RayTracingPass,
     ResourceBarrier, ResourceUse, Stage, TextureCopyRegion, Usage,

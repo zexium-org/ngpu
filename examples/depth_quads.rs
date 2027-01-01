@@ -87,7 +87,7 @@ impl App {
         z: f32,
         color: [f32; 3],
     ) -> ngpu::api::Result<Buffer> {
-        device.create_buffer_init(&BufferInitDesc {
+        device.create_buffer_init_sync(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
             kind: BufferKind::Scattered,
@@ -168,12 +168,12 @@ impl App {
             ));
         }
 
-        gpu.queue.write_buffer(
+        gpu.queue.write_buffer_sync(
             &gpu.warm,
             0,
             &DepthVertex::gpu_encode_slice(&fullscreen_quad(warm_z, WARM)),
         )?;
-        gpu.queue.write_buffer(
+        gpu.queue.write_buffer_sync(
             &gpu.cool,
             0,
             &DepthVertex::gpu_encode_slice(&fullscreen_quad(cool_z, COOL)),
