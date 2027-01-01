@@ -1,14 +1,17 @@
 use super::{
     Arc, AtomicU64, ContextFenceEntry, DescriptorRegistry, DeviceDeletionQueue, Direct3D12,
-    Dx12SubmissionContext, HashMap, Mutex, MutexExt, Ordering, PendingBufferGpuRelease,
-    PendingDeletion, PsoCache, RTV_DSV_HEAP_CAPACITY, ResourceRegistry, RtvDsvSlots, RwLock,
-    RwLockExt, SharedContextFences, device_deletion_requirements_met,
+    Dx12SubmissionContext, HashMap, Mutex, MutexExt, PendingBufferGpuRelease, PendingDeletion,
+    PsoCache, RTV_DSV_HEAP_CAPACITY, ResourceRegistry, RtvDsvSlots, RwLock, RwLockExt,
+    SharedContextFences, device_deletion_requirements_met,
 };
 
 pub struct DeviceDirectSlot {
     pub allocator: Direct3D12::ID3D12CommandAllocator,
     pub command_list: Direct3D12::ID3D12GraphicsCommandList,
     pub fence_value: u64,
+    /// A submit is recording into this slot; parallel acquires must skip it
+    /// even though its previous fence value has completed.
+    pub in_recording: bool,
 }
 
 #[expect(dead_code)]
@@ -51,6 +54,11 @@ pub struct LogicalDevice {
     pub pso_cache: Arc<RwLock<PsoCache>>,
     /// Held only across GPU enqueue (queue is externally synchronized).
     pub queue_lock: Arc<Mutex<()>>,
+    /// Serializes timeline allocation with enqueue/execute so fence values
+    /// signal in allocation order across the worker and synchronous routes.
+    /// Lock order: before `queue_lock`, context, and descriptor locks; the
+    /// submission worker never takes it.
+    pub submit_order_lock: Arc<Mutex<()>>,
     pub device_last_submitted_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub device_direct_pool: std::sync::Mutex<Vec<DeviceDirectSlot>>,
     pub legacy_frame_table: Mutex<Option<SharedContextFrameTable>>,
@@ -191,13 +199,8 @@ fn release_buffer_gpu_resources(ld: &LogicalDevice, entry: PendingBufferGpuRelea
                 &tiles,
             );
         }
-        let fv = ld.timeline_next.fetch_add(1, Ordering::Relaxed);
-        let signaled = super::super::utils::with_queue_lock(ld, || {
-            unsafe { ld.command_queue.Signal(&ld.fence, fv) }.map_err(|e| {
-                anyhow::anyhow!("Failed to signal device fence for reserved buffer deletion: {e:?}")
-            })
-        });
-        if signaled.is_ok() {
+        let signaled = super::super::utils::signal_device_fence_allocated(ld);
+        if let Ok(fv) = signaled {
             let _ = super::super::utils::wait_for_fence_on_device(&ld.fence, fv, Some(ld));
         }
     }
@@ -258,13 +261,8 @@ pub fn destroy_pending_deletion(
                     &tiles,
                 );
             }
-            let fv = ld.timeline_next.fetch_add(1, Ordering::Relaxed);
-            let signaled = super::super::utils::with_queue_lock(ld, || {
-                unsafe { ld.command_queue.Signal(&ld.fence, fv) }.map_err(|e| {
-                    anyhow::anyhow!("Failed to signal device fence for buffer deletion: {e:?}")
-                })
-            });
-            if signaled.is_ok() {
+            let signaled = super::super::utils::signal_device_fence_allocated(ld);
+            if let Ok(fv) = signaled {
                 let _ = super::super::utils::wait_for_fence(&ld.fence, fv);
             }
             drop(resource);

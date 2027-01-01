@@ -94,11 +94,7 @@ impl Dx12Backend {
         context::wait_for_all_contexts_on_device(&self.state, device_handle);
         // Allocate the value so no later submission reuses a fence value
         // that has already completed.
-        let fence_value = device
-            .timeline_next
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        unsafe { device.command_queue.Signal(&device.fence, fence_value) }
-            .context("Failed to signal fence")?;
+        let fence_value = utils::signal_device_fence_allocated(device)?;
         utils::wait_for_fence_on_device(&device.fence, fence_value, Some(device))
     }
 }

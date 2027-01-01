@@ -127,14 +127,13 @@ impl SubmissionWorker {
     }
 
     /// Advance the epoch for synchronous caller-thread GPU work so waits match [`crate::backend::submission_worker::submission_horizon`].
+    /// Every allocated timeline value must reach the epoch (worker job or
+    /// this), or a later flush waiting on the horizon hangs on the gap.
     #[cfg(all(feature = "dx12", target_os = "windows"))]
-    pub fn record_synchronous_submit(&self, tv: u64) -> Result<()> {
-        self.check_error()?;
-        if tv == 0 {
-            return Ok(());
+    pub fn advance_synchronous_epoch(&self, tv: u64) {
+        if tv != 0 {
+            advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
         }
-        advance_submitted_epoch(&self.submitted_epoch, &self.wait_notify, tv);
-        Ok(())
     }
 
     pub fn wait_submitted(&self, tv: u64) -> Result<()> {

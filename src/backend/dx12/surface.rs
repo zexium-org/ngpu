@@ -10,8 +10,7 @@ pub(in crate::backend::dx12) use super::types::{
     FrameSync, LogicalDevice, MAX_FRAMES_IN_FLIGHT, SendSyncHandle, SurfaceState,
 };
 pub(in crate::backend::dx12) use super::utils::{
-    depth_format_to_dxgi, dxgi_to_format, execute_command_lists_and_signal_device,
-    execute_with_waits_and_signal_device,
+    depth_format_to_dxgi, dxgi_to_format, execute_with_waits_and_signal_device,
 };
 pub(in crate::backend::dx12) use super::{
     DeviceHandle, Dx12State, SurfaceHandle, SwapchainImageHandle, TextureHandle,

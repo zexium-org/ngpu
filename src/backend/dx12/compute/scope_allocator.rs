@@ -74,24 +74,6 @@ pub(in crate::backend::dx12) fn resolve_epoch_waits(
     resolve_gpu_epoch_waits(scope, sync)
 }
 
-pub(in crate::backend::dx12) fn device_retired_for_scope(scope: &Dx12SubmitScope<'_>) -> u64 {
-    let device = scope.device_handle;
-    let floor = scope
-        .ld()
-        .retired_floor
-        .load(std::sync::atomic::Ordering::Relaxed);
-    let fences = scope.context_fences.read_unpoisoned();
-    let max_ctx = fences
-        .values()
-        .filter(|(dev, _, _)| *dev == device)
-        .map(|(_, fence, _)| unsafe { fence.GetCompletedValue() })
-        .max()
-        .unwrap_or(0);
-    drop(fences);
-    let device_sync = unsafe { scope.ld().fence.GetCompletedValue() };
-    floor.max(max_ctx).max(device_sync)
-}
-
 pub(in crate::backend::dx12) fn scope_from_state(
     state: &Dx12State,
     ctx: ContextHandle,
@@ -310,7 +292,9 @@ pub(in crate::backend::dx12) fn acquire_device_direct_slot(
     let completed = unsafe { logical_device.fence.GetCompletedValue() };
     let list_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     let mut pool = logical_device.device_direct_pool.lock_unpoisoned();
-    let slot_idx = pool.iter().position(|s| completed >= s.fence_value);
+    let slot_idx = pool
+        .iter()
+        .position(|s| completed >= s.fence_value && !s.in_recording);
     let (cmd_list, slot_idx) = if let Some(idx) = slot_idx {
         let slot = pool
             .get_mut(idx)
@@ -318,6 +302,7 @@ pub(in crate::backend::dx12) fn acquire_device_direct_slot(
         unsafe { slot.allocator.Reset() }.context("Failed to reset device render allocator")?;
         unsafe { slot.command_list.Reset(&slot.allocator, None) }
             .context("Failed to reset device render command list")?;
+        slot.in_recording = true;
         (slot.command_list.clone(), idx)
     } else {
         let new_allocator: ID3D12CommandAllocator =
@@ -333,8 +318,31 @@ pub(in crate::backend::dx12) fn acquire_device_direct_slot(
             allocator: new_allocator,
             command_list: new_list.clone(),
             fence_value: 0,
+            in_recording: true,
         });
         (new_list, pool.len() - 1)
     };
     Ok((cmd_list, slot_idx))
+}
+
+/// End recording on a device direct slot. `fence_value` is the submission
+/// that now owns the allocator; `None` keeps the previous value (nothing
+/// was submitted), and `Some(u64::MAX)` retires the slot when submission
+/// may have happened without a signalled value.
+pub(in crate::backend::dx12) fn release_device_direct_slot(
+    scope: &Dx12SubmitScope<'_>,
+    slot_idx: usize,
+    fence_value: Option<u64>,
+) {
+    if let Some(slot) = scope
+        .ld()
+        .device_direct_pool
+        .lock_unpoisoned()
+        .get_mut(slot_idx)
+    {
+        if let Some(value) = fence_value {
+            slot.fence_value = value;
+        }
+        slot.in_recording = false;
+    }
 }
