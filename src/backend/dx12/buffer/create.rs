@@ -56,6 +56,7 @@ pub(in crate::backend::dx12) fn create(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
+    logical_device.drain_slot_reclamations(&state.contexts.fences);
     let resource = create_main_resource(logical_device, is_storage, allocation_size)?;
 
     let (upload_buffer, cpu_writable_upload_mapped) =
@@ -93,7 +94,7 @@ pub(in crate::backend::dx12) fn create(
             &resource,
             logical_size,
             element_stride,
-        );
+        )?;
         (Some(uav), Some(srv))
     } else if is_uniform {
         let cbv = create_uniform_view(
@@ -287,7 +288,7 @@ fn create_storage_views(
     resource: &ID3D12Resource,
     logical_size: u64,
     element_stride: Option<u32>,
-) -> (u32, u32) {
+) -> Result<(u32, u32)> {
     let stride = element_stride.unwrap_or(4);
     debug_assert!(
         stride > 0 && u32::try_from(logical_size).is_ok_and(|size| size.is_multiple_of(stride)),
@@ -297,7 +298,7 @@ fn create_storage_views(
     );
     let num_elements = saturating_u32(logical_size) / stride;
 
-    let uav_offset = device.resource_registry.register_buffer_uav(handle);
+    let uav_offset = device.resource_registry.register_buffer_uav(handle)?;
     let uav_desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: DXGI_FORMAT_UNKNOWN,
         ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
@@ -320,7 +321,16 @@ fn create_storage_views(
         );
     }
 
-    let srv_offset = device.resource_registry.register_buffer_srv(handle);
+    let srv_offset = match device.resource_registry.register_buffer_srv(handle) {
+        Ok(offset) => offset,
+        Err(error) => {
+            // Never submitted: free the UAV slot immediately.
+            for slot in device.resource_registry.extract_buffer_slots(handle) {
+                device.resource_registry.free_cbv_srv_uav_slot(slot);
+            }
+            return Err(error);
+        }
+    };
     let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_UNKNOWN,
         ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
@@ -348,7 +358,7 @@ fn create_storage_views(
         srv_offset,
         handle
     );
-    (uav_offset, srv_offset)
+    Ok((uav_offset, srv_offset))
 }
 
 fn create_uniform_view(
@@ -363,7 +373,7 @@ fn create_uniform_view(
         aligned_size <= allocation_size,
         "uniform buffer CBV size {aligned_size} exceeds allocation {allocation_size}"
     );
-    let cbv_offset = device.resource_registry.register_buffer_cbv(handle);
+    let cbv_offset = device.resource_registry.register_buffer_cbv(handle)?;
     let cbv_desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
         BufferLocation: unsafe { resource.GetGPUVirtualAddress() },
         SizeInBytes: saturating_u32(aligned_size),

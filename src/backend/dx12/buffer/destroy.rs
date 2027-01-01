@@ -31,7 +31,7 @@ pub(in crate::backend::dx12) fn destroy(state: &Dx12State, buffer_handle: Buffer
         device
             .descriptors
             .lock_unpoisoned()
-            .reclaim_buffer_slots(buffer_handle);
+            .reclaim_buffer_slots(buffer_handle, &requirements);
         return;
     }
     if buffer.coherent_readback_mapped.is_some() {

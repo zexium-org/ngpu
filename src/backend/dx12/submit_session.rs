@@ -78,7 +78,6 @@ impl<'a> Dx12SubmitScope<'a> {
         self.record.shaders
     }
 
-    #[expect(dead_code)]
     pub const fn pipelines(&self) -> &'a SharedPipelineTable {
         self.record.pipelines
     }

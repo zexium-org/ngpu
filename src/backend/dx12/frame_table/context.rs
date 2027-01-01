@@ -57,6 +57,7 @@ pub(in crate::backend::dx12) fn init_context(
     device_handle: super::super::DeviceHandle,
     ld: &LogicalDevice,
 ) -> Result<SharedContextFrameTable> {
+    ld.drain_slot_reclamations(&state.contexts.fences);
     let (selector, selector_slot) = create_scattered_u32_buffer_registered(
         state,
         device_handle,
@@ -201,13 +202,16 @@ pub(in crate::backend::dx12) fn destroy_context(
         tracing::error!("frame table destroy: invalid device handle {device_handle:?}");
         return;
     };
-    destroy_context_resources(&state.resources.buffers, ld, ft);
+    let fallback =
+        super::super::context::reclamation_requirements_all_contexts(state, device_handle);
+    destroy_context_resources(&state.resources.buffers, ld, ft, &fallback);
 }
 
 pub(in crate::backend::dx12) fn destroy_context_resources(
     buffers: &super::super::types::SharedBufferTable,
     ld: &super::super::types::LogicalDevice,
     ft: &ContextFrameTable,
+    fallback: &[(super::super::ContextHandle, u64)],
 ) {
     unsafe {
         ft.staging.Unmap(0, None);
@@ -217,11 +221,23 @@ pub(in crate::backend::dx12) fn destroy_context_resources(
     buffers_write.entries.remove(&ft.device_table);
     drop(buffers_write);
     let mut registry = ld.descriptors.lock_unpoisoned();
-    registry.reclaim_buffer_slots(ft.selector);
-    registry.reclaim_buffer_slots(ft.device_table);
+    registry.reclaim_buffer_slots(ft.selector, fallback);
+    registry.reclaim_buffer_slots(ft.device_table, fallback);
 }
 
 fn release_registered_buffers(state: &Dx12State, ld: &LogicalDevice, handles: &[BufferHandle]) {
+    let device_handle = handles.first().and_then(|handle| {
+        state
+            .resources
+            .buffers
+            .read_unpoisoned()
+            .entries
+            .get(handle)
+            .map(|buffer| buffer.device_handle)
+    });
+    let fallback = device_handle.map_or_default(|device| {
+        super::super::context::reclamation_requirements_all_contexts(state, device)
+    });
     let mut buffers = state.resources.buffers.write_unpoisoned();
     for &handle in handles {
         buffers.entries.remove(&handle);
@@ -229,7 +245,7 @@ fn release_registered_buffers(state: &Dx12State, ld: &LogicalDevice, handles: &[
     drop(buffers);
     let mut registry = ld.descriptors.lock_unpoisoned();
     for &handle in handles {
-        registry.reclaim_buffer_slots(handle);
+        registry.reclaim_buffer_slots(handle, &fallback);
     }
 }
 
@@ -330,7 +346,7 @@ fn create_scattered_u32_buffer_registered(
     }
 
     let handle = state.resources.buffers.write_unpoisoned().alloc_handle();
-    let bindless_slot = ld.resource_registry.register_buffer_uav(handle);
+    let bindless_slot = ld.resource_registry.register_buffer_uav(handle)?;
     state.resources.buffers.write_unpoisoned().entries.insert(
         handle,
         BufferState {

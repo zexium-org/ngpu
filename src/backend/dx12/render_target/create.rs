@@ -160,86 +160,121 @@ pub(in crate::backend::dx12) fn create_with_depth(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let heap_properties = D3D12_HEAP_PROPERTIES {
-        Type: D3D12_HEAP_TYPE_DEFAULT,
-        CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
-        MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
-        CreationNodeMask: 0,
-        VisibleNodeMask: 0,
-    };
-
-    let (depth_texture, dsv_offset) = if let Some(df) = depth_format {
-        let depth_desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            Alignment: 0,
-            Width: u64::from(width),
-            Height: height,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: depth_format_to_dxgi(df),
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: spec.samples.get(),
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+    // Any failure below must release the color attachments and RTV slots
+    // already allocated; MSAA/depth resources were never submitted, so
+    // dropping them is enough.
+    let created = (|| -> Result<(
+        Option<ID3D12Resource>,
+        Option<u32>,
+        ID3D12GraphicsCommandList7,
+    )> {
+        let heap_properties = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_UNKNOWN,
+            CreationNodeMask: 0,
+            VisibleNodeMask: 0,
         };
 
-        let depth_clear = D3D12_CLEAR_VALUE {
-            Format: depth_format_to_dxgi(df),
-            Anonymous: D3D12_CLEAR_VALUE_0 {
-                DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
-                    Depth: 1.0,
-                    Stencil: 0,
+        let (depth_texture, dsv_offset) = if let Some(df) = depth_format {
+            let depth_desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Alignment: 0,
+                Width: u64::from(width),
+                Height: height,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: depth_format_to_dxgi(df),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: spec.samples.get(),
+                    Quality: 0,
                 },
-            },
+                Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            };
+
+            let depth_clear = D3D12_CLEAR_VALUE {
+                Format: depth_format_to_dxgi(df),
+                Anonymous: D3D12_CLEAR_VALUE_0 {
+                    DepthStencil: D3D12_DEPTH_STENCIL_VALUE {
+                        Depth: 1.0,
+                        Stencil: 0,
+                    },
+                },
+            };
+
+            let mut depth_tex: Option<ID3D12Resource> = None;
+            unsafe {
+                logical_device.device.CreateCommittedResource(
+                    &raw const heap_properties,
+                    D3D12_HEAP_FLAG_NONE,
+                    &raw const depth_desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    Some(&raw const depth_clear),
+                    &raw mut depth_tex,
+                )
+            }
+            .context("Failed to create depth buffer")?;
+            let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
+
+            let dsv_off = logical_device.alloc_dsv_slot()?;
+
+            let dsv_handle = unsafe {
+                let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
+                handle.ptr += (dsv_off * logical_device.dsv_descriptor_size) as usize;
+                handle
+            };
+            unsafe {
+                logical_device
+                    .device
+                    .CreateDepthStencilView(&depth_tex, None, dsv_handle);
+            }
+
+            (Some(depth_tex), Some(dsv_off))
+        } else {
+            (None, None)
         };
 
-        let mut depth_tex: Option<ID3D12Resource> = None;
-        unsafe {
-            logical_device.device.CreateCommittedResource(
-                &raw const heap_properties,
-                D3D12_HEAP_FLAG_NONE,
-                &raw const depth_desc,
-                D3D12_RESOURCE_STATE_COMMON,
-                Some(&raw const depth_clear),
-                &raw mut depth_tex,
+        let command_list: ID3D12GraphicsCommandList = match unsafe {
+            logical_device.device.CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &logical_device.command_allocator,
+                None,
             )
-        }
-        .context("Failed to create depth buffer")?;
-        let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
-
-        let dsv_off = logical_device.alloc_dsv_slot()?;
-
-        let dsv_handle = unsafe {
-            let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
-            handle.ptr += (dsv_off * logical_device.dsv_descriptor_size) as usize;
-            handle
+        } {
+            Ok(list) => list,
+            Err(error) => {
+                if let Some(dsv_off) = dsv_offset {
+                    logical_device.free_dsv_slot(dsv_off);
+                }
+                return Err(error).context("Failed to create command list");
+            }
         };
-        unsafe {
-            logical_device
-                .device
-                .CreateDepthStencilView(&depth_tex, None, dsv_handle);
+        let command_list: ID3D12GraphicsCommandList7 = match command_list.cast() {
+            Ok(list) => list,
+            Err(error) => {
+                if let Some(dsv_off) = dsv_offset {
+                    logical_device.free_dsv_slot(dsv_off);
+                }
+                return Err(error).context("ID3D12GraphicsCommandList7");
+            }
+        };
+
+        unsafe { command_list.Close() }.ok();
+        Ok((depth_texture, dsv_offset, command_list))
+    })();
+    let (depth_texture, dsv_offset, command_list) = match created {
+        Ok(created) => created,
+        Err(error) => {
+            logical_device.free_rtv_slots(rtv_offsets);
+            for color in colors {
+                super::super::texture::destroy(state, color);
+            }
+            drop(msaa);
+            return Err(error);
         }
-
-        (Some(depth_tex), Some(dsv_off))
-    } else {
-        (None, None)
     };
-
-    let command_list: ID3D12GraphicsCommandList = unsafe {
-        logical_device.device.CreateCommandList(
-            0,
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            &logical_device.command_allocator,
-            None,
-        )
-    }
-    .context("Failed to create command list")?;
-    let command_list: ID3D12GraphicsCommandList7 =
-        command_list.cast().context("ID3D12GraphicsCommandList7")?;
-
-    unsafe { command_list.Close() }.ok();
 
     let handle = state
         .resources

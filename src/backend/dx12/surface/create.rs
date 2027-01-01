@@ -10,10 +10,36 @@ use super::{
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, DeviceHandle, Dx12State, FrameSync, GetClientRect, HWND,
     ID3D12CommandAllocator, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
-    IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3, Interface, MAX_FRAMES_IN_FLIGHT, RECT,
-    RawWindowHandle, Result, SendSyncHandle, SurfaceHandle, SurfaceState, TextureHandle,
-    depth_format_to_dxgi, saturating_u32, texture,
+    IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain3, Interface, LogicalDevice,
+    MAX_FRAMES_IN_FLIGHT, RECT, RawWindowHandle, Result, SendSyncHandle, SurfaceHandle,
+    SurfaceState, TextureHandle, depth_format_to_dxgi, saturating_u32, texture,
 };
+
+/// Frees RTV/DSV slots and the frame-latency waitable on early return from
+/// surface creation; disarmed once they move into `SurfaceState`.
+struct SurfaceCreateGuard<'a> {
+    logical_device: &'a LogicalDevice,
+    rtv_offsets: Vec<u32>,
+    dsv_offset: Option<u32>,
+    waitable: Option<SendSyncHandle>,
+    armed: bool,
+}
+
+impl Drop for SurfaceCreateGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.logical_device
+            .free_rtv_slots(std::mem::take(&mut self.rtv_offsets));
+        if let Some(dsv_off) = self.dsv_offset.take() {
+            self.logical_device.free_dsv_slot(dsv_off);
+        }
+        if let Some(SendSyncHandle(waitable)) = self.waitable.take() {
+            unsafe { CloseHandle(waitable) }.ok();
+        }
+    }
+}
 
 /// Swapchain is `B8G8R8A8_UNORM` opaque: other preferences fall back to it, and
 /// `PreMultiplied` alpha is rejected (needs a composition swapchain).
@@ -105,8 +131,14 @@ pub(in crate::backend::dx12) fn create(
         }
     };
 
+    let mut guard = SurfaceCreateGuard {
+        logical_device,
+        rtv_offsets: Vec::new(),
+        dsv_offset: None,
+        waitable: frame_latency_waitable,
+        armed: true,
+    };
     let mut render_targets = Vec::new();
-    let mut rtv_offsets = Vec::new();
 
     for i in 0..MAX_FRAMES_IN_FLIGHT {
         let buffer: ID3D12Resource = unsafe { swapchain.GetBuffer(saturating_u32(i)) }
@@ -127,7 +159,7 @@ pub(in crate::backend::dx12) fn create(
         }
 
         render_targets.push(buffer);
-        rtv_offsets.push(rtv_offset);
+        guard.rtv_offsets.push(rtv_offset);
     }
 
     let (depth_texture, dsv_offset) = if let Some(df) = depth_format {
@@ -180,6 +212,7 @@ pub(in crate::backend::dx12) fn create(
         let depth_tex = depth_tex.context("CreateCommittedResource returned null for depth")?;
 
         let dsv_off = logical_device.alloc_dsv_slot()?;
+        guard.dsv_offset = Some(dsv_off);
 
         let dsv_handle = unsafe {
             let mut handle = logical_device.dsv_heap.GetCPUDescriptorHandleForHeapStart();
@@ -237,7 +270,7 @@ pub(in crate::backend::dx12) fn create(
             device_handle,
             swapchain,
             render_targets,
-            rtv_offsets,
+            rtv_offsets: std::mem::take(&mut guard.rtv_offsets),
             width,
             height,
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -250,13 +283,14 @@ pub(in crate::backend::dx12) fn create(
             current_texture_handle: None,
             compute_scratch_textures: vec![None; MAX_FRAMES_IN_FLIGHT],
             present_mode: crate::types::PresentMode::Fifo,
-            frame_latency_waitable,
+            frame_latency_waitable: guard.waitable.take(),
             pending_frame_compute: Vec::new(),
             pending_acquire_count: 0,
             pending_swapchain_returns: Vec::new(),
         },
     );
 
+    guard.armed = false;
     tracing::info!("Created surface {}x{}", width, height);
     Ok(handle)
 }

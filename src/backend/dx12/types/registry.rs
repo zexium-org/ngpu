@@ -20,7 +20,6 @@ const SHARD_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Sharded handle maps; all methods take `&self`. Lock order: a shard lock is a
 /// leaf, never held with another lock or a second shard.
-#[derive(Default)]
 pub struct ResourceRegistry {
     /// Unified allocator: all CBV/SRV/UAV descriptors share one heap.
     pub(super) cbv_srv_uav: super::super::super::shared::SlotAllocator,
@@ -40,10 +39,44 @@ impl TextureSlotSet {
     }
 }
 
+impl Default for ResourceRegistry {
+    fn default() -> Self {
+        Self {
+            cbv_srv_uav: super::super::super::shared::SlotAllocator::with_capacity(
+                0,
+                MAX_BINDLESS_CBV_SRV_UAV,
+            ),
+            sampler: super::super::super::shared::SlotAllocator::with_capacity(
+                0,
+                MAX_BINDLESS_SAMPLERS,
+            ),
+            shards: std::array::from_fn(|_| Mutex::default()),
+        }
+    }
+}
+
 #[expect(dead_code)]
 impl ResourceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn alloc_cbv_srv_uav(&self) -> anyhow::Result<u32> {
+        self.cbv_srv_uav.try_alloc().ok_or_else(|| {
+            anyhow::anyhow!(
+                "DX12 CBV/SRV/UAV descriptor heap exhausted: bindless slots exhausted \
+                 ({MAX_BINDLESS_CBV_SRV_UAV} slots)"
+            )
+        })
+    }
+
+    fn alloc_sampler(&self) -> anyhow::Result<u32> {
+        self.sampler.try_alloc().ok_or_else(|| {
+            anyhow::anyhow!(
+                "DX12 sampler descriptor heap exhausted: bindless slots exhausted \
+                 ({MAX_BINDLESS_SAMPLERS} slots)"
+            )
+        })
     }
 
     /// Index is the hash's top bits, hence in range; shard 0 fallback is unreachable.
@@ -56,44 +89,44 @@ impl ResourceRegistry {
             .lock_unpoisoned()
     }
 
-    pub fn register_buffer_cbv(&self, handle: BufferHandle) -> u32 {
-        let offset = self.cbv_srv_uav.alloc();
+    pub fn register_buffer_cbv(&self, handle: BufferHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_cbv_srv_uav()?;
         self.shard(handle).buffer_offsets.insert(handle, offset);
-        offset
+        Ok(offset)
     }
 
-    pub fn register_buffer_srv(&self, handle: BufferHandle) -> u32 {
-        let offset = self.cbv_srv_uav.alloc();
+    pub fn register_buffer_srv(&self, handle: BufferHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_cbv_srv_uav()?;
         self.shard(handle).buffer_srv_offsets.insert(handle, offset);
-        offset
+        Ok(offset)
     }
 
-    pub fn register_buffer_uav(&self, handle: BufferHandle) -> u32 {
-        let offset = self.cbv_srv_uav.alloc();
+    pub fn register_buffer_uav(&self, handle: BufferHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_cbv_srv_uav()?;
         self.shard(handle).buffer_offsets.insert(handle, offset);
-        offset
+        Ok(offset)
     }
 
-    pub fn register_texture_sampled(&self, handle: TextureHandle) -> u32 {
-        let offset = self.cbv_srv_uav.alloc();
+    pub fn register_texture_sampled(&self, handle: TextureHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_cbv_srv_uav()?;
         self.shard(handle)
             .texture_slots
             .entry(handle)
             .or_default()
             .sampled = Some(offset);
-        offset
+        Ok(offset)
     }
 
     /// Call once per mip level, in order.
-    pub fn register_texture_storage(&self, handle: TextureHandle) -> u32 {
-        let offset = self.cbv_srv_uav.alloc();
+    pub fn register_texture_storage(&self, handle: TextureHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_cbv_srv_uav()?;
         self.shard(handle)
             .texture_slots
             .entry(handle)
             .or_default()
             .storage
             .push(offset);
-        offset
+        Ok(offset)
     }
 
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<u32> {
@@ -103,16 +136,16 @@ impl ResourceRegistry {
             .map_or_default(TextureSlotSet::all)
     }
 
-    pub fn register_sampler(&self, handle: SamplerHandle) -> u32 {
-        let offset = self.sampler.alloc();
+    pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_sampler()?;
         self.shard(handle).sampler_offsets.insert(handle, offset);
-        offset
+        Ok(offset)
     }
 
-    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> u32 {
-        let offset = self.cbv_srv_uav.alloc();
+    pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
+        let offset = self.alloc_cbv_srv_uav()?;
         self.shard(handle).accel_offsets.insert(handle, offset);
-        offset
+        Ok(offset)
     }
 
     pub fn extract_accel_slots(&self, handle: AccelerationStructureHandle) -> Vec<u32> {
@@ -147,8 +180,8 @@ impl ResourceRegistry {
     }
 
     /// For permanent device-lifetime slots.
-    pub fn alloc_cbv_srv_uav_slot(&self) -> u32 {
-        self.cbv_srv_uav.alloc()
+    pub fn alloc_cbv_srv_uav_slot(&self) -> anyhow::Result<u32> {
+        self.alloc_cbv_srv_uav()
     }
 
     /// Caller must queue reclamation; slots are not recycled here.

@@ -34,6 +34,23 @@ fn slot_allocator_concurrent_alloc_free_yields_unique_live_slots() {
     assert_eq!(allocator.live_count() as usize, live_len);
 }
 
+#[test]
+fn slot_allocator_never_allocates_at_or_beyond_capacity() {
+    use super::SlotAllocator;
+    let allocator = SlotAllocator::with_capacity(2, 4);
+    assert_eq!(allocator.try_alloc(), Some(2));
+    assert_eq!(allocator.try_alloc(), Some(3));
+    assert_eq!(
+        allocator.try_alloc(),
+        None,
+        "heap end must not be handed out"
+    );
+    allocator.free(3);
+    assert_eq!(allocator.try_alloc(), Some(3), "freed slot recycles");
+    assert_eq!(allocator.try_alloc(), None);
+    assert_eq!(allocator.live_count(), 4, "reserved slots count as live");
+}
+
 use super::*;
 
 #[test]
