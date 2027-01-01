@@ -92,9 +92,11 @@ impl Dx12Backend {
         device: &LogicalDevice,
     ) -> Result<()> {
         context::wait_for_all_contexts_on_device(&self.state, device_handle);
+        // Allocate the value so no later submission reuses a fence value
+        // that has already completed.
         let fence_value = device
             .timeline_next
-            .load(std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         unsafe { device.command_queue.Signal(&device.fence, fence_value) }
             .context("Failed to signal fence")?;
         utils::wait_for_fence_on_device(&device.fence, fence_value, Some(device))
@@ -140,9 +142,6 @@ impl Dx12Backend {
         super::teardown_diag(format_args!("device worker flushed device={device_handle}"));
         let _ = self.wait_for_gpu(device_handle, logical_device);
         super::teardown_diag(format_args!("device gpu wait done device={device_handle}"));
-        logical_device
-            .timeline_next
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fences = self.state.contexts.fences.read_unpoisoned();
         logical_device.flush_deletion_queue(&fences);
         drop(fences);

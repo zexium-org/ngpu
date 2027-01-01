@@ -176,8 +176,9 @@ impl Dx12PresentGpuWork {
         unsafe { cmd_gfx.Reset(&self.cmd_alloc, None) }
             .context("Failed to reset command list for present copy")?;
 
-        unsafe { cmd_gfx.DiscardResource(&self.backbuffer, None) };
-
+        // No legacy DiscardResource here: the backbuffer is in PRESENT
+        // layout, not RENDER_TARGET, and the full CopyResource below
+        // overwrites it after the UNDEFINED -> COPY_DEST transition.
         let mut prep_barriers = vec![
             barriers::texture_barrier_full(
                 &self.scratch_res,
