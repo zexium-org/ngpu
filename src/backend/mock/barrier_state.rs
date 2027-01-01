@@ -99,10 +99,10 @@ impl MockBarrierState {
             self.register_mip(key);
         } else {
             for mip_key in self.mip_keys(resource) {
-                self.tracker.record_implicit_use(mip_key, usage);
+                self.tracker.record_implicit_use(&mip_key, usage);
             }
         }
-        self.tracker.record_implicit_use(key, usage);
+        self.tracker.record_implicit_use(&key, usage);
     }
 
     pub(super) fn forget(&mut self, resource: BarrierResource) {

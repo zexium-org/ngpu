@@ -115,7 +115,7 @@ pub(super) fn create(
             hit_va: base + region * 2,
             hit_size: region,
             hit_stride: region,
-            push_constant_categories: Vec::new(),
+            push_constant_categories: std::sync::Arc::from(Vec::new()),
             push_constant_slot_kinds: Vec::new(),
             binding_element_strides: Vec::new(),
             shader_debug_name,

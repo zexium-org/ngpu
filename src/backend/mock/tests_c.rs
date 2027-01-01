@@ -46,7 +46,7 @@ fn test_compute_bind_resources_recording() {
     ];
 
     let ctx = backend.create_context(device).unwrap();
-    let tv = backend.submit_standalone(ctx, &commands, None).unwrap();
+    let tv = backend.submit_standalone(ctx, commands, None).unwrap();
     backend.wait_until(ctx, tv).unwrap();
 
     assert_eq!(backend.recorded_compute_commands().len(), 1);
@@ -95,7 +95,7 @@ fn submit_graph_does_not_cpu_wait() {
 
     assert_eq!(backend.wait_until_count(), 0);
     let ctx = backend.create_context(device).unwrap();
-    backend.submit_graph(ctx, &commands, None).unwrap();
+    backend.submit_graph(ctx, commands, None).unwrap();
     assert_eq!(
         backend.wait_until_count(),
         0,
@@ -404,7 +404,7 @@ fn barrier_write_then_read_needs_barrier() {
     let err = backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, WRITE),
                 dispatch(),
                 declared(buffer, READ),
@@ -422,7 +422,7 @@ fn barrier_write_then_read_needs_barrier() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, WRITE),
                 dispatch(),
                 barrier_cmd(buffer, WRITE, READ),
@@ -440,7 +440,7 @@ fn barrier_write_then_write_needs_barrier() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, WRITE),
                 dispatch(),
                 declared(buffer, WRITE),
@@ -452,7 +452,7 @@ fn barrier_write_then_write_needs_barrier() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, WRITE),
                 dispatch(),
                 barrier_cmd(buffer, WRITE, WRITE),

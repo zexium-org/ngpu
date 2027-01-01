@@ -20,6 +20,11 @@ struct ClassBlock {
 #[derive(Default)]
 struct ClassBlocks {
     blocks: Vec<ClassBlock>,
+    /// Indices of blocks that may still fit a texture, LIFO. A block
+    /// that refuses placement is discarded until `compact` rebuilds
+    /// the stack (texture frees have no hook here), so allocation is
+    /// amortized O(1) driver calls instead of one per block.
+    candidates: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -45,9 +50,16 @@ impl TextureClassHeaps {
         let texture = {
             let class = self.classes.entry(key).or_default();
             let mut texture = None;
-            for block in class.blocks.iter().rev() {
+            while let Some(index) = class.candidates.pop() {
+                let Some(block) = class.blocks.get(index) else {
+                    continue;
+                };
                 if let Some(placed) = block.heap.newTextureWithDescriptor(descriptor) {
                     texture = Some(mtl::Texture::from(placed));
+                    let used = mtl::u64_from_ns(block.heap.usedSize());
+                    if used.saturating_add(stride) <= block.bytes {
+                        class.candidates.push(index);
+                    }
                     break;
                 }
             }
@@ -64,7 +76,11 @@ impl TextureClassHeaps {
                                 .newTextureWithDescriptor(descriptor)
                                 .map(mtl::Texture::from);
                             if placed.is_some() {
+                                let used = mtl::u64_from_ns(heap.usedSize());
                                 class.blocks.push(ClassBlock { heap, bytes });
+                                if used.saturating_add(stride) <= bytes {
+                                    class.candidates.push(class.blocks.len() - 1);
+                                }
                             }
                             break placed;
                         }
@@ -96,6 +112,7 @@ impl TextureClassHeaps {
             let cap = retained_empty_cap(key.stride());
             let mut retained_class = 0_u64;
             if let Some(class) = self.classes.get_mut(&key) {
+                let stride = key.stride();
                 class.blocks.retain(|block| {
                     if mtl::u64_from_ns(block.heap.usedSize()) > 0 {
                         return true;
@@ -114,6 +131,18 @@ impl TextureClassHeaps {
                     }
                     fits
                 });
+                // Rebuild candidates against the compacted vec: a
+                // survivor may fit iff its used size leaves a stride.
+                class.candidates = class
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, block)| {
+                        mtl::u64_from_ns(block.heap.usedSize()).saturating_add(stride)
+                            <= block.bytes
+                    })
+                    .map(|(position, _)| position)
+                    .collect();
                 if class.blocks.is_empty() {
                     self.classes.remove(&key);
                 }

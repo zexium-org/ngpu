@@ -92,35 +92,36 @@ fn collect_frame_table_slots(scope: &super::Dx12SubmitScope<'_>, slots: &mut Vec
     slots.push(DeferredSlot::CbvSrvUav(frame_table.table_slot));
 }
 
-type PipelineCategories = std::collections::HashMap<u64, Vec<Option<ResourceCategory>>>;
+type PipelineCategories =
+    std::collections::HashMap<u64, std::sync::Arc<[Option<ResourceCategory>]>>;
 
-/// Clones push-constant categories out of the pipeline tables so the table
-/// locks are not held while walking commands.
-fn pipeline_categories(
-    scope: &super::Dx12SubmitScope<'_>,
-) -> (PipelineCategories, PipelineCategories, PipelineCategories) {
-    let compute = scope
-        .compute_pipelines()
-        .read_unpoisoned()
-        .entries
+/// Categories of only the pipelines `handles` names, Arc-cloned out of the
+/// pipeline table so its lock is not held while walking commands. Cloning
+/// every pipeline's categories per submit was O(all pipelines); this is
+/// O(pipelines used by the submission).
+fn pipeline_categories<T>(
+    entries: &std::collections::HashMap<u64, T>,
+    handles: &mut Vec<u64>,
+    categories: impl Fn(&T) -> &std::sync::Arc<[Option<ResourceCategory>]>,
+) -> PipelineCategories {
+    handles.sort_unstable();
+    handles.dedup();
+    handles
         .iter()
-        .map(|(handle, pipeline)| (*handle, pipeline.push_constant_categories.clone()))
-        .collect();
-    let rt = scope
-        .rt_pipelines()
-        .read_unpoisoned()
-        .entries
-        .iter()
-        .map(|(handle, pipeline)| (*handle, pipeline.push_constant_categories.clone()))
-        .collect();
-    let render = scope
-        .pipelines()
-        .read_unpoisoned()
-        .entries
-        .iter()
-        .map(|(handle, pipeline)| (*handle, pipeline.push_constant_categories.clone()))
-        .collect();
-    (compute, rt, render)
+        .filter_map(|handle| {
+            entries
+                .get(handle)
+                .map(|pipeline| (*handle, std::sync::Arc::clone(categories(pipeline))))
+        })
+        .collect()
+}
+
+fn dedupe_slots(mut slots: Vec<DeferredSlot>) -> Vec<DeferredSlot> {
+    // A slot bound by many dispatches was recorded once per bind; downstream
+    // slot-usage recording is per distinct slot.
+    slots.sort_unstable();
+    slots.dedup();
+    slots
 }
 
 pub(in crate::backend::dx12) fn collect_bindless_slots_from_gpu_commands(
@@ -129,15 +130,32 @@ pub(in crate::backend::dx12) fn collect_bindless_slots_from_gpu_commands(
 ) -> Vec<DeferredSlot> {
     let mut slots = Vec::new();
     collect_frame_table_slots(scope, &mut slots);
-    let (compute, rt, _render) = pipeline_categories(scope);
+    let (mut compute_handles, mut rt_handles) = (Vec::new(), Vec::new());
+    for cmd in commands {
+        match cmd {
+            GpuCommand::SetPipeline(handle) => compute_handles.push(*handle),
+            GpuCommand::SetRayTracingPipeline(handle) => rt_handles.push(*handle),
+            _ => {}
+        }
+    }
+    let compute = pipeline_categories(
+        &scope.compute_pipelines().read_unpoisoned().entries,
+        &mut compute_handles,
+        |pipeline| &pipeline.push_constant_categories,
+    );
+    let rt = pipeline_categories(
+        &scope.rt_pipelines().read_unpoisoned().entries,
+        &mut rt_handles,
+        |pipeline| &pipeline.push_constant_categories,
+    );
     let mut categories: Option<&[Option<ResourceCategory>]> = None;
     for cmd in commands {
         match cmd {
             GpuCommand::SetPipeline(handle) => {
-                categories = compute.get(handle).map(Vec::as_slice);
+                categories = compute.get(handle).map(|cats| &**cats);
             }
             GpuCommand::SetRayTracingPipeline(handle) => {
-                categories = rt.get(handle).map(Vec::as_slice);
+                categories = rt.get(handle).map(|cats| &**cats);
             }
             GpuCommand::BindResourcesRaw { indices, .. } => {
                 collect_raw_bind(indices, categories, &mut slots);
@@ -145,7 +163,7 @@ pub(in crate::backend::dx12) fn collect_bindless_slots_from_gpu_commands(
             _ => {}
         }
     }
-    slots
+    dedupe_slots(slots)
 }
 
 pub(in crate::backend::dx12) fn collect_bindless_slots_from_graph_commands(
@@ -155,17 +173,56 @@ pub(in crate::backend::dx12) fn collect_bindless_slots_from_graph_commands(
 ) -> Vec<DeferredSlot> {
     let mut slots = Vec::new();
     collect_frame_table_slots(scope, &mut slots);
-    let (compute, rt, render) = pipeline_categories(scope);
+    let (mut compute_handles, mut rt_handles, mut render_handles) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for gc in commands {
+        match gc {
+            GraphCommand::Compute(GpuCommand::SetPipeline(handle)) => {
+                compute_handles.push(*handle);
+            }
+            GraphCommand::Compute(GpuCommand::SetRayTracingPipeline(handle)) => {
+                rt_handles.push(*handle);
+            }
+            GraphCommand::Render {
+                commands: render_cmds,
+                ..
+            } => {
+                for rc in render_cmds {
+                    if let RenderCommand::SetPipeline(handle)
+                    | RenderCommand::SetMeshPipeline(handle) = rc
+                    {
+                        render_handles.push(*handle);
+                    }
+                }
+            }
+            GraphCommand::Compute(_) => {}
+        }
+    }
+    let compute = pipeline_categories(
+        &scope.compute_pipelines().read_unpoisoned().entries,
+        &mut compute_handles,
+        |pipeline| &pipeline.push_constant_categories,
+    );
+    let rt = pipeline_categories(
+        &scope.rt_pipelines().read_unpoisoned().entries,
+        &mut rt_handles,
+        |pipeline| &pipeline.push_constant_categories,
+    );
+    let render = pipeline_categories(
+        &scope.pipelines().read_unpoisoned().entries,
+        &mut render_handles,
+        |pipeline| &pipeline.push_constant_categories,
+    );
     let mut compute_categories: Option<&[Option<ResourceCategory>]> = None;
     let mut render_categories: Option<&[Option<ResourceCategory>]> = None;
     for gc in commands {
         match gc {
             GraphCommand::Compute(cmd) => match cmd {
                 GpuCommand::SetPipeline(handle) => {
-                    compute_categories = compute.get(handle).map(Vec::as_slice);
+                    compute_categories = compute.get(handle).map(|cats| &**cats);
                 }
                 GpuCommand::SetRayTracingPipeline(handle) => {
-                    compute_categories = rt.get(handle).map(Vec::as_slice);
+                    compute_categories = rt.get(handle).map(|cats| &**cats);
                 }
                 GpuCommand::BindResourcesRaw { indices, .. } => {
                     collect_raw_bind(indices, compute_categories, &mut slots);
@@ -180,7 +237,7 @@ pub(in crate::backend::dx12) fn collect_bindless_slots_from_graph_commands(
                     match rc {
                         RenderCommand::SetPipeline(handle)
                         | RenderCommand::SetMeshPipeline(handle) => {
-                            render_categories = render.get(handle).map(Vec::as_slice);
+                            render_categories = render.get(handle).map(|cats| &**cats);
                         }
                         RenderCommand::BindResources {
                             buffers: buf_handles,
@@ -207,25 +264,25 @@ pub(in crate::backend::dx12) fn collect_bindless_slots_from_graph_commands(
             }
         }
     }
-    slots
+    dedupe_slots(slots)
 }
 
-/// Merges same-resource entries (union of both sides), preserving first-seen order.
+/// Merges same-resource entries (union of both sides). Sort + linear merge:
+/// O(B log B) instead of O(B^2); output is in resource order.
 pub(in crate::backend::dx12) fn dedupe_resource_barriers(
     barriers: &[ResourceBarrier],
 ) -> Vec<ResourceBarrier> {
-    let mut merged: Vec<ResourceBarrier> = Vec::with_capacity(barriers.len());
-    for barrier in barriers {
-        if let Some(held) = merged
-            .iter_mut()
-            .find(|held| held.resource == barrier.resource)
-        {
-            held.before = held.before.union(barrier.before);
-            held.after = held.after.union(barrier.after);
+    let mut merged: Vec<ResourceBarrier> = barriers.to_vec();
+    merged.sort_by_key(|barrier| barrier.resource.sort_key());
+    merged.dedup_by(|next, kept| {
+        if next.resource == kept.resource {
+            kept.before = kept.before.union(next.before);
+            kept.after = kept.after.union(next.after);
+            true
         } else {
-            merged.push(*barrier);
+            false
         }
-    }
+    });
     merged
 }
 

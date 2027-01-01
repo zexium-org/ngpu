@@ -107,11 +107,7 @@ impl crate::backend::GpuBackendTimelineWait for Dx12Backend {
                 context::drain_pending_gpu_profiles_up_to(ld, &mut sc, completed);
             }
             ld.process_deletion_queue_up_to(&self.state.contexts.fences);
-            let descriptors_arc = std::sync::Arc::clone(&ld.descriptors);
-            let fences = self.state.contexts.fences.read_unpoisoned();
-            descriptors_arc
-                .lock_unpoisoned()
-                .drain_ready_slot_reclamations(&fences);
+            ld.drain_slot_reclamations(&self.state.contexts.fences);
         }
         Ok(())
     }

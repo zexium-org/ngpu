@@ -111,17 +111,20 @@ pub(super) fn derive_barriers(
                     }
                 }
                 // Union same-resource declarations, then judge once.
-                let mut merged: Vec<(BarrierResource, Usage)> = Vec::new();
-                for declared in &uses {
-                    if let Some((_, usage)) = merged
-                        .iter_mut()
-                        .find(|(resource, _)| *resource == declared.resource)
-                    {
-                        *usage = usage.union(declared.usage);
+                // Sort + linear merge: O(U log U), not the O(U^2) scan.
+                let mut merged: Vec<(BarrierResource, Usage)> = uses
+                    .iter()
+                    .map(|declared| (declared.resource, declared.usage))
+                    .collect();
+                merged.sort_by_key(|(resource, _)| resource.sort_key());
+                merged.dedup_by(|next, kept| {
+                    if next.0 == kept.0 {
+                        kept.1 = kept.1.union(next.1);
+                        true
                     } else {
-                        merged.push((declared.resource, declared.usage));
+                        false
                     }
-                }
+                });
                 let mut barriers = Vec::new();
                 for (resource, usage) in merged {
                     if let Some((before, after)) = tracker.needed_barrier(&resource, usage) {
@@ -151,12 +154,12 @@ pub(super) fn derive_barriers(
             } => {
                 for attachment in attachments {
                     tracker.record_implicit_use(
-                        BarrierResource::Texture(*attachment),
+                        &BarrierResource::Texture(*attachment),
                         Usage::COLOR_ATTACHMENT_WRITE,
                     );
                 }
                 if let Some(usage) = depth_attachment {
-                    tracker.record_implicit_use(BarrierResource::DepthAttachment(target), usage);
+                    tracker.record_implicit_use(&BarrierResource::DepthAttachment(target), usage);
                 }
                 derived.push(command);
             }
@@ -278,11 +281,7 @@ pub(super) fn submit_resources(commands: &[GraphCommand]) -> Vec<BarrierResource
             }
         }
     }
-    resources.sort_unstable_by_key(|resource| match resource {
-        BarrierResource::Buffer(handle) => (0, *handle),
-        BarrierResource::Texture(handle) => (1, *handle),
-        BarrierResource::DepthAttachment(handle) => (2, *handle),
-    });
+    resources.sort_unstable_by_key(|resource| resource.sort_key());
     resources.dedup();
     resources
 }
@@ -296,31 +295,31 @@ pub(super) fn record_implicit_uses(
     let texture = BarrierResource::Texture;
     match *command {
         GpuCommand::CopyBuffer { src, dst, .. } => {
-            tracker.record_implicit_use(buffer(src), Usage::COPY_READ);
-            tracker.record_implicit_use(buffer(dst), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&buffer(src), Usage::COPY_READ);
+            tracker.record_implicit_use(&buffer(dst), Usage::COPY_WRITE);
         }
         GpuCommand::CopyTexture { src, dst } | GpuCommand::CopyTextureRegion { src, dst, .. } => {
-            tracker.record_implicit_use(texture(src), Usage::COPY_READ);
-            tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&texture(src), Usage::COPY_READ);
+            tracker.record_implicit_use(&texture(dst), Usage::COPY_WRITE);
         }
         GpuCommand::CopyBufferToTexture { src, dst, .. } => {
-            tracker.record_implicit_use(buffer(src), Usage::COPY_READ);
-            tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&buffer(src), Usage::COPY_READ);
+            tracker.record_implicit_use(&texture(dst), Usage::COPY_WRITE);
         }
         GpuCommand::CopyTextureToReadback { src, dst, .. } => {
-            tracker.record_implicit_use(texture(src), Usage::COPY_READ);
-            tracker.record_implicit_use(buffer(dst), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&texture(src), Usage::COPY_READ);
+            tracker.record_implicit_use(&buffer(dst), Usage::COPY_WRITE);
         }
         GpuCommand::CopyRenderTarget { dst, .. } => {
-            tracker.record_implicit_use(texture(dst), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&texture(dst), Usage::COPY_WRITE);
         }
         GpuCommand::CopyRenderTargetDepth { src, dst } => {
-            tracker.record_implicit_use(BarrierResource::DepthAttachment(src), Usage::COPY_READ);
-            tracker.record_implicit_use(buffer(dst), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&BarrierResource::DepthAttachment(src), Usage::COPY_READ);
+            tracker.record_implicit_use(&buffer(dst), Usage::COPY_WRITE);
         }
         GpuCommand::WriteBuffer { buffer: target, .. }
         | GpuCommand::ClearBuffer { buffer: target, .. } => {
-            tracker.record_implicit_use(buffer(target), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&buffer(target), Usage::COPY_WRITE);
         }
         GpuCommand::WriteTexture {
             texture: target, ..
@@ -328,7 +327,7 @@ pub(super) fn record_implicit_uses(
         | GpuCommand::WriteTextureRegion {
             texture: target, ..
         } => {
-            tracker.record_implicit_use(texture(target), Usage::COPY_WRITE);
+            tracker.record_implicit_use(&texture(target), Usage::COPY_WRITE);
         }
         GpuCommand::BuildAccelerationStructure(AccelBuildCommand::BlasTriangles {
             vertex_buffer,
@@ -340,9 +339,9 @@ pub(super) fn record_implicit_uses(
                 stage: crate::barrier::Stage::ACCEL_BUILD,
             }
             .resolved(false);
-            tracker.record_implicit_use(buffer(vertex_buffer), read);
+            tracker.record_implicit_use(&buffer(vertex_buffer), read);
             if let Some(index_buffer) = index_buffer {
-                tracker.record_implicit_use(buffer(index_buffer), read);
+                tracker.record_implicit_use(&buffer(index_buffer), read);
             }
         }
         _ => {}

@@ -155,7 +155,6 @@ impl GpuBackendMut for VulkanBackend {
         element_stride: Option<u32>,
         flags: crate::types::BufferFlags,
     ) -> Result<BufferHandle> {
-        self.drain_slots_before_create(device_handle);
         buffer::create(
             &self.state.devices.logical,
             &self.state.resources.buffers,
@@ -350,7 +349,6 @@ impl GpuBackendMut for VulkanBackend {
         device: DeviceHandle,
         desc: &crate::backend::GpuAccelCreate,
     ) -> Result<AccelerationStructureHandle> {
-        self.drain_slots_before_create(device);
         accel::create(&self.state, device, desc)
     }
 
@@ -406,7 +404,7 @@ impl GpuBackendMut for VulkanBackend {
     fn submit_standalone(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         self.with_validation_errors(compute::submit(&self.state, ctx, commands, sync))
@@ -415,10 +413,10 @@ impl GpuBackendMut for VulkanBackend {
     fn submit_graph(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
-        self.with_validation_errors(compute::submit_graph(&self.state, ctx, commands, sync))
+        self.with_validation_errors(compute::submit_graph(&self.state, ctx, &commands, sync))
     }
 
     fn reset_buffer_heaps(&mut self, device_handle: DeviceHandle) {

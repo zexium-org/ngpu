@@ -23,6 +23,9 @@ pub enum UseState {
 pub struct UseStamp {
     last_use: AtomicU64,
     pending: AtomicU32,
+    /// Bumped on every guard acquire/mark/drop, so pool settle can skip
+    /// entries whose state provably did not change since the last check.
+    version: AtomicU64,
 }
 
 impl UseStamp {
@@ -33,6 +36,7 @@ impl UseStamp {
     /// Registers one recording; the state stays [`UseState::Pending`] until the guard drops.
     pub(crate) fn acquire(self: &Arc<Self>) -> StampGuard {
         self.pending.fetch_add(1, Ordering::Relaxed);
+        self.version.fetch_add(1, Ordering::Release);
         StampGuard {
             stamp: Arc::clone(self),
         }
@@ -40,6 +44,11 @@ impl UseStamp {
 
     /// State vs GPU progress. `pending` reads before `last_use`: Acquire on
     /// zero makes prior `mark`s (Release guard drops) visible.
+    /// Monotonic change counter; see the field documentation.
+    pub(crate) fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
     pub(crate) fn state(&self, completed: TimelineValue) -> UseState {
         if self.pending.load(Ordering::Acquire) != 0 {
             return UseState::Pending;
@@ -64,15 +73,22 @@ impl StampGuard {
         Arc::ptr_eq(&self.stamp, &other.stamp)
     }
 
+    /// Identity key for hash-set dedup of guards naming one stamp.
+    pub(crate) fn stamp_ptr(&self) -> usize {
+        Arc::as_ptr(&self.stamp) as usize
+    }
+
     /// Records the submission that carries the recording.
     pub(crate) fn mark(&self, value: TimelineValue) {
         self.stamp.last_use.fetch_max(value, Ordering::Release);
+        self.stamp.version.fetch_add(1, Ordering::Release);
     }
 }
 
 impl Drop for StampGuard {
     fn drop(&mut self) {
         self.stamp.pending.fetch_sub(1, Ordering::Release);
+        self.stamp.version.fetch_add(1, Ordering::Release);
     }
 }
 

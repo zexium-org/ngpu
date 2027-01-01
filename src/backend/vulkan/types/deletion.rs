@@ -1,8 +1,6 @@
 use super::super::super::{AccelerationStructureHandle, BufferHandle, TextureHandle};
 use super::device::LogicalDevice;
-use super::registry::{
-    DescriptorRegistry, slot_requirements_met, snapshot_context_completed_values,
-};
+use super::registry::{DescriptorRegistry, snapshot_context_completed_values};
 use super::resource_state::{MsaaAttachment, TextureViews};
 use super::state::{
     ExternalImageOwner, PendingBufferGpuRelease, SharedContextMap, SparseBufferTeardown,
@@ -99,11 +97,11 @@ impl DeletionQueue {
     }
 
     pub fn drain_up_to(&mut self, completed: TimelineValue) -> Vec<PendingDeletion> {
-        self.inner.drain_up_to(completed)
+        self.inner.drain_up_to(&completed)
     }
 
     pub fn flush_all_drain(&mut self) -> Vec<PendingDeletion> {
-        self.inner.flush_all().collect()
+        self.inner.flush_all()
     }
 
     pub const fn len(&self) -> usize {
@@ -111,18 +109,19 @@ impl DeletionQueue {
     }
 }
 
-/// Destroys that may touch more than one context.
+/// Destroys that may touch more than one context. Epoch-bucketed with a
+/// remaining-context counter per entry: draining costs `O(retired)`,
+/// never a scan over everything still pending.
 pub struct DeviceDeletionQueue {
-    inner: super::super::super::shared::DeferredQueue<
-        Vec<(super::super::ContextHandle, u64)>,
-        PendingDeletion,
-    >,
+    inner:
+        super::super::super::shared::RequirementQueue<super::super::ContextHandle, PendingDeletion>,
 }
 
 impl DeviceDeletionQueue {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            inner: super::super::super::shared::DeferredQueue::new(),
+            // Empty requirements retire immediately, as before.
+            inner: super::super::super::shared::RequirementQueue::new(false),
         }
     }
 
@@ -139,11 +138,18 @@ impl DeviceDeletionQueue {
         completed_values: &HashMap<super::super::ContextHandle, u64>,
     ) -> Vec<PendingDeletion> {
         self.inner
-            .drain_where(|reqs| slot_requirements_met(reqs, completed_values))
+            .drain_ready(completed_values)
+            .into_iter()
+            .map(|(_, resource)| resource)
+            .collect()
     }
 
     pub(crate) fn drain_everything(&mut self) -> Vec<PendingDeletion> {
-        self.inner.flush_all().collect()
+        self.inner
+            .drain_everything()
+            .into_iter()
+            .map(|(_, resource)| resource)
+            .collect()
     }
 
     pub(crate) const fn pending_len(&self) -> usize {

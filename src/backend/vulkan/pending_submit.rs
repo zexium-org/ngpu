@@ -170,22 +170,15 @@ pub(super) fn vulkan_post_signal_cleanup(
         .lock_unpoisoned()
         .deletion_queue
         .drain_up_to(completed_hint);
-    if ctx_batch.is_empty() {
-        let descriptors_arc = Arc::clone(&ld.descriptors);
-        let completed_values =
-            types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
-        descriptors_arc
-            .lock_unpoisoned()
-            .drain_ready_slot_reclamations(&completed_values);
-        return;
-    }
+    // Snapshot before the descriptors lock: no semaphore query under it.
+    // Slightly stale values only delay slot reuse, never free early.
+    let completed_values =
+        types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
     let descriptors_arc = Arc::clone(&ld.descriptors);
     let mut registry = descriptors_arc.lock_unpoisoned();
     for r in ctx_batch {
         types::destroy_pending_deletion(ld, &mut registry, r);
     }
-    let completed_values =
-        types::snapshot_context_completed_values(&ld.device, contexts, device_handle);
     registry.drain_ready_slot_reclamations(&completed_values);
 }
 

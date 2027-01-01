@@ -1,9 +1,10 @@
 //! Per-device staging buffers for deferred `GpuCommand::WriteBuffer` uploads on DX12.
 
-use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore};
+use super::super::shared::{BeltChunk as BeltChunkTrait, SizeClassPool, StagingBeltCore};
 use super::types::LogicalDevice;
 use crate::tracy_zone;
 use anyhow::{Context, Result};
+use std::collections::VecDeque;
 use windows::Win32::Graphics::{
     Direct3D12::{
         D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
@@ -58,15 +59,21 @@ impl StagingBelt {
 
     pub fn reclaim(&mut self, fence: &ID3D12Fence) {
         let completed = unsafe { fence.GetCompletedValue() };
-        for (_, mut chunks) in self
+        // Epoch FIFO: head batch only.
+        while self
             .core
             .in_flight
-            .extract_if(.., |(token, _)| completed >= *token)
+            .front()
+            .is_some_and(|(token, _)| completed >= *token)
         {
-            for ch in &mut chunks {
-                ch.reset();
+            let Some((_, chunks)) = self.core.in_flight.pop_front() else {
+                break;
+            };
+            for mut chunk in chunks {
+                chunk.reset();
+                let capacity = BeltChunkTrait::capacity(&chunk);
+                self.core.free.push(chunk, capacity);
             }
-            self.core.free.extend(chunks);
         }
     }
 
@@ -176,15 +183,15 @@ unsafe impl Sync for TextureStagingEntry {}
 
 /// Timeline-gated pool recycling texture-upload staging entries.
 pub(super) struct TextureStagingPool {
-    free: Vec<TextureStagingEntry>,
-    in_flight: Vec<(u64, Vec<TextureStagingEntry>)>,
+    free: SizeClassPool<TextureStagingEntry>,
+    in_flight: VecDeque<(u64, Vec<TextureStagingEntry>)>,
 }
 
 impl TextureStagingPool {
     pub const fn new() -> Self {
         Self {
-            free: Vec::new(),
-            in_flight: Vec::new(),
+            free: SizeClassPool::new(),
+            in_flight: VecDeque::new(),
         }
     }
 
@@ -194,9 +201,9 @@ impl TextureStagingPool {
         logical_device: &LogicalDevice,
         size: u64,
     ) -> Result<TextureStagingEntry> {
-        if let Some(pos) = self.free.iter().rposition(|e| e.capacity >= size) {
+        if let Some(entry) = self.free.pop_fit(size, |entry| entry.capacity) {
             let _tz = tracy_zone!("dx12.texture_staging.acquire.hit");
-            return Ok(self.free.swap_remove(pos));
+            return Ok(entry);
         }
         let _tz = tracy_zone!("dx12.texture_staging.acquire.miss");
         allocate_texture_staging_entry(logical_device, size)
@@ -206,24 +213,31 @@ impl TextureStagingPool {
     pub fn release(&mut self, fence_token: u64, entries: Vec<TextureStagingEntry>) {
         if !entries.is_empty() {
             let _tz = tracy_zone!("dx12.texture_staging.release");
-            self.in_flight.push((fence_token, entries));
+            self.in_flight.push_back((fence_token, entries));
         }
     }
 
     pub fn reclaim(&mut self, completed_fence_value: u64) {
         let _tz = tracy_zone!("dx12.texture_staging.reclaim");
-        for (_, entries) in self
+        while self
             .in_flight
-            .extract_if(.., |(token, _)| *token <= completed_fence_value)
+            .front()
+            .is_some_and(|(token, _)| *token <= completed_fence_value)
         {
-            self.free.extend(entries);
+            let Some((_, entries)) = self.in_flight.pop_front() else {
+                break;
+            };
+            for entry in entries {
+                let capacity = entry.capacity;
+                self.free.push(entry, capacity);
+            }
         }
     }
 
     /// # Safety
     /// Device must be idle: no in-flight copy may reference these entries.
     pub unsafe fn destroy_all(&mut self) {
-        for entry in self.free.drain(..) {
+        for entry in self.free.drain_all() {
             unsafe { entry.destroy() };
         }
         for (_, entries) in self.in_flight.drain(..) {

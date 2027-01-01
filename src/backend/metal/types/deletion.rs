@@ -42,11 +42,11 @@ impl DeletionQueue {
 
     /// Drop resources whose barrier signaled, releasing MTL objects.
     pub fn process_up_to(&mut self, signaled: TimelineValue) {
-        drop(self.inner.drain_up_to(signaled));
+        drop(self.inner.drain_up_to(&signaled));
     }
 
     pub fn flush_all(&mut self) {
-        drop(self.inner.flush_all().collect::<Vec<_>>());
+        drop(self.inner.flush_all());
     }
 
     pub(crate) const fn pending_len(&self) -> usize {

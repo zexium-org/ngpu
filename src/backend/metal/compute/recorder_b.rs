@@ -500,6 +500,16 @@ impl CommandRecorder<'_, '_> {
             super::super::api_log::log_resource_barrier(buffer_count, seen.len() - buffer_count);
         }
         let encoder = self.compute_encoder()?;
+        // Explicit barriers may name resources no DeclaredUses marker
+        // covered; declare them for residency as well.
+        let declared: Vec<super::DeclaredUse> = barriers
+            .iter()
+            .map(|barrier| super::DeclaredUse {
+                resource: barrier.resource,
+                usage: barrier.after,
+            })
+            .collect();
+        super::super::residency::declare_declared_uses(&encoder, state, &declared);
         let encoder = &encoder;
         let count: mtl::NSUInteger = resources.len() as mtl::NSUInteger;
         let ptr = resources.as_ptr();

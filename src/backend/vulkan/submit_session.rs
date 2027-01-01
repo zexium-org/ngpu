@@ -202,13 +202,13 @@ impl crate::backend::ContextSubmitSession for VulkanSubmitSession {
     fn submit_graph(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<TimelineValue> {
         let scope = self.dispatch_scope(ctx);
         super::debug_utils::combine_validation(
             self.validation_sink.as_ref(),
-            compute::submit_graph_with_scope(&scope, scope.ctx, commands, sync),
+            compute::submit_graph_with_scope(&scope, scope.ctx, &commands, sync),
         )
     }
 }

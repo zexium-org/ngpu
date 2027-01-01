@@ -139,9 +139,33 @@ impl Runtime {
     ///
     /// Lock order: registry, then each tracker; submission takes only its own tracker.
     pub(crate) fn forget_barrier_resource(&self, resource: BarrierResource) {
+        // Single-context fast path (the common epoch): no retain scan,
+        // no collection allocation.
+        let single = {
+            let mut trackers = self.inner.usage_trackers.lock_unpoisoned();
+            match trackers.len() {
+                0 => return,
+                1 => {
+                    let upgraded = trackers.first().and_then(Weak::upgrade);
+                    if upgraded.is_none() {
+                        trackers.clear();
+                    }
+                    upgraded
+                }
+                _ => None,
+            }
+        };
+        if let Some(tracker) = single {
+            tracker.lock_unpoisoned().forget(&resource);
+            return;
+        }
         let trackers: Vec<_> = {
             let mut trackers = self.inner.usage_trackers.lock_unpoisoned();
-            trackers.retain(|weak| weak.strong_count() > 0);
+            if trackers.len() > 1 {
+                trackers.retain(|weak| weak.strong_count() > 0);
+            }
+            // Raced with context drops down to the single epoch: the
+            // collect below yields at most that one tracker.
             trackers.iter().filter_map(Weak::upgrade).collect()
         };
         for tracker in trackers {
@@ -151,24 +175,27 @@ impl Runtime {
 
     /// Lock resources in global (kind, handle) order across derivation and backend
     /// submit, so both orders match for shared resources; disjoint submissions never
-    /// wait.
+    /// wait. `resources` must already be sorted by
+    /// [`BarrierResource::sort_key`] and deduped (the submit path's
+    /// `submit_resources` guarantees both); re-sorting here was a second
+    /// O(U log U) per submit.
     ///
     /// Lock order: registry, resource locks, tracker, backend.
     pub(crate) fn lock_submit_resources(
         &self,
         resources: &[BarrierResource],
     ) -> SubmitResourceGuards {
-        let mut sorted: Vec<BarrierResource> = resources.to_vec();
-        sorted.sort_unstable_by_key(|resource| match resource {
-            BarrierResource::Buffer(handle) => (0, *handle),
-            BarrierResource::Texture(handle) => (1, *handle),
-            BarrierResource::DepthAttachment(handle) => (2, *handle),
-        });
-        sorted.dedup();
+        debug_assert!(
+            resources
+                .windows(2)
+                .all(|pair| matches!(pair, [a, b] if a.sort_key() < b.sort_key())),
+            "submit resources must be sorted and deduped"
+        );
         let held: Vec<(BarrierResource, Arc<ResourceSubmitLock>)> = {
             let mut registry = self.inner.submit_locks.lock_unpoisoned();
-            sorted
-                .into_iter()
+            resources
+                .iter()
+                .copied()
                 .map(|resource| {
                     let entry = registry.entry(resource).or_insert_with(|| SubmitLockEntry {
                         lock: Arc::new(ResourceSubmitLock::new()),

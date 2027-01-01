@@ -7,14 +7,6 @@ use super::super::{
 use super::instance::VulkanBackend;
 
 impl VulkanBackend {
-    /// Slot reclaim before any slot-allocating creation, so churn without
-    /// submits reuses retired slots instead of exhausting the heap.
-    pub(super) fn drain_slots_before_create(&self, device_handle: DeviceHandle) {
-        if let Some(ld) = self.state.devices.logical.get(&device_handle) {
-            ld.drain_slot_reclamations(&self.state.contexts.map, device_handle);
-        }
-    }
-
     pub(super) fn create_shader_with_paths_impl(
         &mut self,
         device_handle: DeviceHandle,
@@ -72,7 +64,6 @@ impl VulkanBackend {
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        self.drain_slots_before_create(device_handle);
         texture::create(
             &self.state.instance,
             &self.state.devices.logical,
@@ -93,7 +84,6 @@ impl VulkanBackend {
         access: TextureKind,
         flags: TextureFlags,
     ) -> Result<TextureHandle> {
-        self.drain_slots_before_create(device_handle);
         texture::create(
             &self.state.instance,
             &self.state.devices.logical,
@@ -111,7 +101,6 @@ impl VulkanBackend {
         device_handle: DeviceHandle,
         desc: &crate::types::ExternalTextureDesc<'_>,
     ) -> Result<Vec<TextureHandle>> {
-        self.drain_slots_before_create(device_handle);
         external::import(
             &self.state.instance,
             &self.state.devices.logical,
@@ -179,7 +168,6 @@ impl VulkanBackend {
         device_handle: DeviceHandle,
         desc: &crate::types::SamplerDesc,
     ) -> Result<SamplerHandle> {
-        self.drain_slots_before_create(device_handle);
         sampler::create(
             &self.state.devices.logical,
             &self.state.resources.samplers,

@@ -1,7 +1,6 @@
 use super::{
-    AccelerationStructureHandle, Arc, BufferHandle, ContextFenceEntry, ContextHandle, DeferredSlot,
-    FxHashMap, HashMap, PendingSlotReclamation, ResourceRegistry, SamplerHandle, SmallContextMap,
-    TextureHandle, slot_requirements_met,
+    AccelerationStructureHandle, Arc, BufferHandle, ContextHandle, DeferredSlot, FxHashMap,
+    HashMap, ResourceRegistry, SamplerHandle, SmallContextMap, TextureHandle,
 };
 
 /// Shared bindless state behind `Arc<Mutex<>>` on [`LogicalDevice`].
@@ -9,7 +8,8 @@ pub struct DescriptorRegistry {
     pub resource_registry: Arc<ResourceRegistry>,
     /// Slot to per-context last-submitted seq; removed when reclamation is queued.
     pub slot_last_seen: FxHashMap<DeferredSlot, SmallContextMap<u64>>,
-    pub pending_slot_reclamations: Vec<PendingSlotReclamation>,
+    pub pending_slot_reclamations:
+        super::super::super::shared::RequirementQueue<ContextHandle, DeferredSlot>,
 }
 
 impl DescriptorRegistry {
@@ -17,7 +17,8 @@ impl DescriptorRegistry {
         Self {
             resource_registry,
             slot_last_seen: FxHashMap::default(),
-            pending_slot_reclamations: Vec::new(),
+            // Empty requirements: no context could reference the slot.
+            pending_slot_reclamations: super::super::super::shared::RequirementQueue::new(false),
         }
     }
 
@@ -53,10 +54,8 @@ impl DescriptorRegistry {
                     .or_insert(seq);
             }
         }
-        self.pending_slot_reclamations.push(PendingSlotReclamation {
-            slot,
-            requirements: merged.into_iter().collect(),
-        });
+        self.pending_slot_reclamations
+            .push(merged.into_iter().collect(), slot);
     }
 
     pub(crate) fn reclaim_buffer_slots(
@@ -125,19 +124,18 @@ impl DescriptorRegistry {
         self.merge_slot_requirements(&slots, base)
     }
 
-    /// Takes `context_fences`, not the context map, to avoid lock-order deadlock.
+    /// Takes a pre-snapshotted completion map, so no fence query happens
+    /// under the descriptors lock. Empty requirements mean the queue-time
+    /// snapshot found no context that could reference the slot, so it is
+    /// ready immediately. (The device deletion queue keeps the stricter
+    /// empty-means-wait rule: its snapshots are taken differently.)
+    /// Epoch-bucketed: cost is `O(retired + contexts with pending slots)`.
     pub(crate) fn drain_ready_slot_reclamations(
         &mut self,
-        context_fences: &HashMap<ContextHandle, ContextFenceEntry>,
+        completed: &HashMap<ContextHandle, u64>,
     ) {
-        // Empty requirements mean the queue-time snapshot found no context
-        // that could reference the slot, so it is ready immediately. (The
-        // device deletion queue keeps the stricter empty-means-wait rule:
-        // its snapshots are taken differently.)
-        for entry in self.pending_slot_reclamations.extract_if(.., |entry| {
-            slot_requirements_met(&entry.requirements, context_fences)
-        }) {
-            self.resource_registry.free_deferred_slot(entry.slot);
+        for (_, slot) in self.pending_slot_reclamations.drain_ready(completed) {
+            self.resource_registry.free_deferred_slot(slot);
         }
     }
 
@@ -166,6 +164,32 @@ impl DescriptorRegistry {
         slots: &[u32],
         base: Vec<(super::super::ContextHandle, u64)>,
     ) -> Vec<(super::super::ContextHandle, u64)> {
+        // Single-epoch fast path: base and every slot map name at most
+        // one context (the common destroy), so fold the maximum in
+        // place with no HashMap allocation.
+        if base.len() <= 1 {
+            let mut single = base.first().copied();
+            let mut multi = false;
+            for &slot in slots {
+                if let Some(map) = self.slot_last_seen.get(&DeferredSlot::CbvSrvUav(slot)) {
+                    for (ctx, seq) in map.iter() {
+                        match single {
+                            None => single = Some((ctx, seq)),
+                            Some((held, value)) if held == ctx => {
+                                single = Some((held, value.max(seq)));
+                            }
+                            Some(_) => multi = true,
+                        }
+                    }
+                }
+            }
+            if !multi {
+                let mut base = base;
+                base.clear();
+                base.extend(single);
+                return base;
+            }
+        }
         let mut merged: HashMap<super::super::ContextHandle, u64> = base.into_iter().collect();
         for &slot in slots {
             if let Some(map) = self.slot_last_seen.get(&DeferredSlot::CbvSrvUav(slot)) {

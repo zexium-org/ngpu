@@ -353,7 +353,7 @@ fn untracked_write_needs_initial_barrier_but_read_does_not() {
 #[test]
 fn needed_barrier_then_apply_always_succeeds() {
     let mut tracker = new_tracker();
-    tracker.record_implicit_use(1, Usage::COPY_WRITE);
+    tracker.record_implicit_use(&1, Usage::COPY_WRITE);
     let (before, after) = tracker
         .needed_barrier(&1, Usage::COMPUTE_STORAGE_READ)
         .expect("barrier needed after copy write");
@@ -364,4 +364,55 @@ fn needed_barrier_then_apply_always_succeeds() {
     tracker
         .check_use(1, Usage::COMPUTE_STORAGE_READ)
         .expect("use after derived barrier");
+}
+
+#[test]
+fn transaction_rollback_restores_prior_state() {
+    let mut tracker = new_tracker();
+    tracker
+        .check_use(1, Usage::COMPUTE_STORAGE_WRITE)
+        .expect("write");
+    tracker.submit_boundary();
+
+    let checkpoint = tracker.begin_transaction();
+    tracker
+        .check_barrier(1, Usage::COMPUTE_STORAGE_WRITE, Usage::COMPUTE_SAMPLED_READ)
+        .expect("barrier");
+    tracker
+        .check_use(2, Usage::COMPUTE_STORAGE_WRITE)
+        .expect("new resource write");
+    tracker.forget(&1);
+    tracker
+        .check_use(1, Usage::FRAGMENT_SAMPLED_READ)
+        .expect("re-add after forget");
+    tracker.rollback_transaction(checkpoint);
+
+    assert_eq!(tracker.synced_usage(&1), Some(Usage::COMPUTE_STORAGE_WRITE));
+    assert_eq!(tracker.pending_usage(&1), None);
+    assert_eq!(tracker.synced_usage(&2), None);
+    assert_eq!(tracker.pending_usage(&2), None);
+    // Rolled-back entries are re-touched by the next mutation, so the next
+    // boundary still syncs their pending use.
+    tracker
+        .check_barrier(1, Usage::COMPUTE_STORAGE_WRITE, Usage::COMPUTE_SAMPLED_READ)
+        .expect("barrier after rollback");
+    tracker
+        .check_use(1, Usage::COMPUTE_SAMPLED_READ)
+        .expect("read after rollback");
+    tracker.submit_boundary();
+    assert_eq!(tracker.pending_usage(&1), None);
+    assert_eq!(tracker.synced_usage(&1), Some(Usage::COMPUTE_SAMPLED_READ));
+}
+
+#[test]
+fn transaction_commit_keeps_mutations() {
+    let mut tracker = new_tracker();
+    let checkpoint = tracker.begin_transaction();
+    tracker
+        .check_use(1, Usage::COMPUTE_STORAGE_WRITE)
+        .expect("write");
+    tracker.submit_boundary();
+    tracker.commit_transaction(checkpoint);
+    assert_eq!(tracker.synced_usage(&1), Some(Usage::COMPUTE_STORAGE_WRITE));
+    assert_eq!(tracker.pending_usage(&1), None);
 }

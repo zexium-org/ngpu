@@ -46,6 +46,21 @@ impl ResourceRegistry {
         Self::default()
     }
 
+    /// Exhaustion in any category drains retired slot reclamations once
+    /// and retries; see `SlotAllocator::set_reclaim_hook`.
+    pub fn set_reclaim_hook(&self, hook: &Arc<dyn Fn() + Send + Sync>) {
+        for allocator in [
+            &self.storage_buffer,
+            &self.uniform_buffer,
+            &self.texture,
+            &self.storage_image,
+            &self.sampler,
+            &self.accel,
+        ] {
+            allocator.set_reclaim_hook(Arc::clone(hook));
+        }
+    }
+
     /// Top hash bits index the shard; fallback to shard 0 is unreachable.
     fn shard(&self, handle: u64) -> std::sync::MutexGuard<'_, HandleShard> {
         let hash = handle.wrapping_mul(SHARD_HASH_MULTIPLIER) >> (u64::BITS - REGISTRY_SHARD_BITS);
@@ -438,14 +453,12 @@ fn take_ready(
     signaled: TimelineValue,
     can_free: impl Fn(u32) -> bool,
 ) -> Vec<u32> {
-    let mut ready = Vec::new();
-    while let Some(i) = pending
-        .iter()
-        .position(|&(slot, barrier)| barrier <= signaled && can_free(slot))
-    {
-        ready.push(pending.swap_remove(i).0);
-    }
-    ready
+    pending
+        .extract_if(.., |&mut (slot, barrier)| {
+            barrier <= signaled && can_free(slot)
+        })
+        .map(|(slot, _)| slot)
+        .collect()
 }
 
 #[cfg_attr(not(test), expect(dead_code))]

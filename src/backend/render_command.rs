@@ -185,6 +185,17 @@ impl BarrierResource {
     pub const fn is_texture(self) -> bool {
         matches!(self, Self::Texture(_) | Self::DepthAttachment(_))
     }
+
+    /// Global ordering key (kind, handle): submit lock order and the
+    /// sort-then-linear-merge barrier passes share it.
+    #[must_use]
+    pub const fn sort_key(self) -> (u8, u64) {
+        match self {
+            Self::Buffer(handle) => (0, handle),
+            Self::Texture(handle) => (1, handle),
+            Self::DepthAttachment(handle) => (2, handle),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,28 +214,181 @@ pub struct DeclaredUse {
     pub usage: crate::barrier::Usage,
 }
 
+fn barrier_is_no_op(barrier: &ResourceBarrier) -> bool {
+    let is_texture = barrier.resource.is_texture();
+    !barrier.before.writes()
+        && !barrier.after.writes()
+        && barrier.before.resolved(is_texture).kind() == barrier.after.resolved(is_texture).kind()
+}
+
+/// One incoming-only resource group: leading no-ops drop, the first real
+/// barrier keeps its `before`, later barriers union into `after`.
+fn take_incoming_group(
+    next: &mut std::iter::Peekable<std::vec::IntoIter<ResourceBarrier>>,
+) -> Option<ResourceBarrier> {
+    let resource = next.peek()?.resource;
+    let mut kept: Option<ResourceBarrier> = None;
+    while let Some(barrier) = next.next_if(|b| b.resource == resource) {
+        match &mut kept {
+            Some(kept) => kept.after = kept.after.union(barrier.after),
+            None if !barrier_is_no_op(&barrier) => kept = Some(barrier),
+            None => {}
+        }
+    }
+    kept
+}
+
 /// Coalesce into one batched barrier command: `before` keeps the earliest, `after` unions.
-/// A read-to-read barrier with unchanged kind drops as a no-op unless merging.
+/// A read-to-read barrier with unchanged kind drops as a no-op unless merging
+/// into an already-held entry; a dropped no-op does not become the held entry
+/// for a later barrier on the same resource.
+///
+/// Sorts both sides by resource (stable, so within-resource order is the
+/// arrival order the semantics above refer to), then merges linearly:
+/// O((E+I) log(E+I)) instead of the O(E·I) scan. Output is in resource order.
 pub fn coalesce_barriers(
     existing: &mut Vec<ResourceBarrier>,
     incoming: impl IntoIterator<Item = ResourceBarrier>,
 ) {
-    for barrier in incoming {
-        if let Some(held) = existing
-            .iter_mut()
-            .find(|held| held.resource == barrier.resource)
-        {
-            held.after = held.after.union(barrier.after);
-            continue;
+    let mut incoming: Vec<ResourceBarrier> = incoming.into_iter().collect();
+    if incoming.is_empty() {
+        return;
+    }
+    existing.sort_by_key(|barrier| barrier.resource.sort_key());
+    incoming.sort_by_key(|barrier| barrier.resource.sort_key());
+
+    let mut merged = Vec::with_capacity(existing.len() + incoming.len());
+    let mut held = existing.drain(..).peekable();
+    let mut next = incoming.into_iter().peekable();
+    loop {
+        match (held.peek(), next.peek()) {
+            (None, None) => break,
+            (Some(_), None) => merged.extend(held.by_ref()),
+            (None, Some(_)) => {
+                // Incoming-only group: drop leading no-ops, keep the first
+                // real barrier's `before`, union the rest into `after`.
+                merged.extend(take_incoming_group(&mut next));
+            }
+            (Some(held_barrier), Some(incoming_barrier)) => {
+                match held_barrier
+                    .resource
+                    .sort_key()
+                    .cmp(&incoming_barrier.resource.sort_key())
+                {
+                    std::cmp::Ordering::Less => {
+                        if let Some(barrier) = held.next() {
+                            merged.push(barrier);
+                        }
+                    }
+                    std::cmp::Ordering::Greater => {
+                        merged.extend(take_incoming_group(&mut next));
+                    }
+                    std::cmp::Ordering::Equal => {
+                        let resource = held_barrier.resource;
+                        let Some(mut kept) = held.next() else {
+                            continue;
+                        };
+                        while let Some(duplicate) = held.next_if(|b| b.resource == resource) {
+                            kept.after = kept.after.union(duplicate.after);
+                        }
+                        while let Some(barrier) = next.next_if(|b| b.resource == resource) {
+                            kept.after = kept.after.union(barrier.after);
+                        }
+                        merged.push(kept);
+                    }
+                }
+            }
         }
-        let is_texture = barrier.resource.is_texture();
-        if !barrier.before.writes()
-            && !barrier.after.writes()
-            && barrier.before.resolved(is_texture).kind()
-                == barrier.after.resolved(is_texture).kind()
-        {
-            continue;
+    }
+    drop(held);
+    drop(next);
+    *existing = merged;
+}
+
+#[cfg(test)]
+mod coalesce_tests {
+    use super::{BarrierResource, ResourceBarrier, coalesce_barriers};
+    use crate::barrier::Usage;
+
+    fn barrier(resource: u64, before: Usage, after: Usage) -> ResourceBarrier {
+        ResourceBarrier {
+            resource: BarrierResource::Buffer(resource),
+            before,
+            after,
         }
-        existing.push(barrier);
+    }
+
+    #[test]
+    fn merges_same_resource_keeping_earliest_before() {
+        let mut existing = vec![barrier(
+            2,
+            Usage::COMPUTE_STORAGE_WRITE,
+            Usage::COMPUTE_SAMPLED_READ,
+        )];
+        coalesce_barriers(
+            &mut existing,
+            [
+                barrier(1, Usage::COPY_WRITE, Usage::COMPUTE_STORAGE_READ),
+                barrier(2, Usage::COMPUTE_SAMPLED_READ, Usage::FRAGMENT_SAMPLED_READ),
+                barrier(1, Usage::COMPUTE_STORAGE_READ, Usage::COPY_READ),
+            ],
+        );
+        assert_eq!(
+            existing,
+            vec![
+                barrier(
+                    1,
+                    Usage::COPY_WRITE,
+                    Usage::COMPUTE_STORAGE_READ.union(Usage::COPY_READ),
+                ),
+                barrier(
+                    2,
+                    Usage::COMPUTE_STORAGE_WRITE,
+                    Usage::COMPUTE_SAMPLED_READ.union(Usage::FRAGMENT_SAMPLED_READ),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn dropped_no_op_does_not_become_held_entry() {
+        let mut existing = Vec::new();
+        coalesce_barriers(
+            &mut existing,
+            [
+                // Read->read, same kind: dropped, must not supply `before`.
+                barrier(1, Usage::COMPUTE_SAMPLED_READ, Usage::FRAGMENT_SAMPLED_READ),
+                barrier(1, Usage::COPY_READ, Usage::COMPUTE_STORAGE_WRITE),
+            ],
+        );
+        assert_eq!(
+            existing,
+            vec![barrier(1, Usage::COPY_READ, Usage::COMPUTE_STORAGE_WRITE)]
+        );
+    }
+
+    #[test]
+    fn no_op_merges_into_held_entry() {
+        let mut existing = vec![barrier(
+            1,
+            Usage::COMPUTE_STORAGE_WRITE,
+            Usage::COMPUTE_SAMPLED_READ,
+        )];
+        coalesce_barriers(
+            &mut existing,
+            [barrier(
+                1,
+                Usage::COMPUTE_SAMPLED_READ,
+                Usage::FRAGMENT_SAMPLED_READ,
+            )],
+        );
+        assert_eq!(
+            existing,
+            vec![barrier(
+                1,
+                Usage::COMPUTE_STORAGE_WRITE,
+                Usage::COMPUTE_SAMPLED_READ.union(Usage::FRAGMENT_SAMPLED_READ),
+            )]
+        );
     }
 }

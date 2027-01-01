@@ -168,7 +168,7 @@ fn derive_after_forget_treats_reused_handle_as_fresh() -> Result<()> {
         _ => Vec::new(),
     };
     let mut tracker = UsageTracker::new();
-    tracker.record_implicit_use(resource, Usage::COMPUTE_STORAGE_WRITE);
+    tracker.record_implicit_use(&resource, Usage::COMPUTE_STORAGE_WRITE);
     tracker.submit_boundary();
     // Destroy request forgets; handle is then reused.
     tracker.forget(&resource);

@@ -47,7 +47,7 @@ pub(in crate::backend::metal) fn write_region(
     submit_texture_upload_sync(
         state,
         device_handle,
-        &GpuCommand::WriteTextureRegion {
+        GpuCommand::WriteTextureRegion {
             texture: texture_handle,
             region,
             data: Arc::from(data),

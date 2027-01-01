@@ -186,51 +186,19 @@ fn slot_deferred_until_context_retires() {
     const SEQ: u64 = 5;
     const CTX_A: ContextHandle = 10;
     use crate::backend::ContextHandle;
-    let reg = ResourceRegistry::new();
+    let reg = std::sync::Arc::new(ResourceRegistry::new());
+    let mut descriptors = DescriptorRegistry::new(std::sync::Arc::clone(&reg));
     let handle = 1u64 as BufferHandle;
-    let slot = reg.register_buffer(handle, true).expect("slot");
+    reg.register_buffer(handle, true).expect("slot");
 
-    let slots = reg.extract_buffer_slots(handle);
-    assert_eq!(slots, vec![SlotKey::StorageBuffer(slot)]);
-
-    let mut pending = vec![PendingSlotReclamation {
-        slot: SlotKey::StorageBuffer(slot),
-        requirements: vec![(CTX_A, SEQ)],
-    }];
-
+    descriptors.reclaim_buffer_slots(handle, &[(CTX_A, SEQ)]);
     assert_eq!(reg.storage_buffer.free_count(), 0);
 
-    let mut retired = HashMap::from([(CTX_A, 4u64)]);
-    let mut i = 0;
-    while i < pending.len() {
-        let ready = pending[i]
-            .requirements
-            .iter()
-            .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
-        if ready {
-            let entry = pending.swap_remove(i);
-            reg.free_slot(entry.slot);
-        } else {
-            i += 1;
-        }
-    }
-    assert_eq!(reg.storage_buffer.free_count(), 0);
+    descriptors.drain_ready_slot_reclamations(&HashMap::from([(CTX_A, SEQ - 1)]));
+    assert_eq!(reg.storage_buffer.free_count(), 0, "still in flight");
 
-    retired.insert(CTX_A, SEQ);
-    i = 0;
-    while i < pending.len() {
-        let ready = pending[i]
-            .requirements
-            .iter()
-            .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
-        if ready {
-            let entry = pending.swap_remove(i);
-            reg.free_slot(entry.slot);
-        } else {
-            i += 1;
-        }
-    }
-    assert_eq!(reg.storage_buffer.free_count(), 1);
+    descriptors.drain_ready_slot_reclamations(&HashMap::from([(CTX_A, SEQ)]));
+    assert_eq!(reg.storage_buffer.free_count(), 1, "freed after retire");
 }
 
 #[test]
@@ -238,45 +206,36 @@ fn slot_waits_for_all_referencing_contexts() {
     const CTX_B: ContextHandle = 2;
     const CTX_A: ContextHandle = 1;
     use crate::backend::ContextHandle;
-    let reg = ResourceRegistry::new();
+    let reg = std::sync::Arc::new(ResourceRegistry::new());
+    let mut descriptors = DescriptorRegistry::new(std::sync::Arc::clone(&reg));
     let handle = 2u64 as BufferHandle;
-    let slot = reg.register_buffer(handle, true).expect("slot");
+    reg.register_buffer(handle, true).expect("slot");
 
-    let mut pending = vec![PendingSlotReclamation {
-        slot: SlotKey::StorageBuffer(slot),
-        requirements: vec![(CTX_A, 3), (CTX_B, 7)],
-    }];
-    reg.extract_buffer_slots(handle);
+    descriptors.reclaim_buffer_slots(handle, &[(CTX_A, 3), (CTX_B, 7)]);
 
-    let mut retired = HashMap::from([(CTX_A, 0u64), (CTX_B, 0u64)]);
-
-    let drain_pending = |retired: &HashMap<ContextHandle, u64>,
-                         reg: &ResourceRegistry,
-                         pending: &mut Vec<PendingSlotReclamation>| {
-        let mut i = 0;
-        while i < pending.len() {
-            let ready = pending[i]
-                .requirements
-                .iter()
-                .all(|(ctx, seq)| retired.get(ctx).copied().unwrap_or(0) >= *seq);
-            if ready {
-                let entry = pending.swap_remove(i);
-                reg.free_slot(entry.slot);
-            } else {
-                i += 1;
-            }
-        }
-    };
-
-    drain_pending(&retired, &reg, &mut pending);
+    descriptors.drain_ready_slot_reclamations(&HashMap::from([(CTX_A, 0), (CTX_B, 0)]));
     assert_eq!(reg.storage_buffer.free_count(), 0);
 
-    retired.insert(CTX_A, 3);
-    drain_pending(&retired, &reg, &mut pending);
-    assert_eq!(reg.storage_buffer.free_count(), 0);
+    descriptors.drain_ready_slot_reclamations(&HashMap::from([(CTX_A, 3), (CTX_B, 0)]));
+    assert_eq!(reg.storage_buffer.free_count(), 0, "CTX_B still in flight");
 
-    retired.insert(CTX_B, 7);
-    drain_pending(&retired, &reg, &mut pending);
+    descriptors.drain_ready_slot_reclamations(&HashMap::from([(CTX_A, 3), (CTX_B, 7)]));
+    assert_eq!(reg.storage_buffer.free_count(), 1);
+}
+
+/// A context absent from the snapshot was destroyed: its requirement
+/// counts as retired, so the slot frees on the next drain.
+#[test]
+fn slot_frees_when_referencing_context_destroyed() {
+    use crate::backend::ContextHandle;
+    const CTX_A: ContextHandle = 10;
+    let reg = std::sync::Arc::new(ResourceRegistry::new());
+    let mut descriptors = DescriptorRegistry::new(std::sync::Arc::clone(&reg));
+    let handle = 3u64 as BufferHandle;
+    reg.register_buffer(handle, true).expect("slot");
+
+    descriptors.reclaim_buffer_slots(handle, &[(CTX_A, 5)]);
+    descriptors.drain_ready_slot_reclamations(&HashMap::new());
     assert_eq!(reg.storage_buffer.free_count(), 1);
 }
 

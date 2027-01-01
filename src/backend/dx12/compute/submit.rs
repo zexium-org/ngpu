@@ -261,10 +261,9 @@ pub(in crate::backend::dx12) fn finish_submission(
 pub(in crate::backend::dx12) fn submit_with_scope(
     scope: &Dx12SubmitScope<'_>,
     ctx: ContextHandle,
-    commands: &[GpuCommand],
+    mut commands: Vec<GpuCommand>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
-    let mut commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut commands);
     let _tz = tracy_zone!("dx12.submit");
     let route_device = commands.iter().any(is_device_queue_command);
@@ -385,7 +384,7 @@ fn submit_with_slot(
 pub(in crate::backend::dx12) fn submit(
     state: &Dx12State,
     ctx: ContextHandle,
-    commands: &[GpuCommand],
+    commands: Vec<GpuCommand>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     let scope = scope_from_state(state, ctx)?;

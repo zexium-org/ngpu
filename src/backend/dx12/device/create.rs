@@ -395,7 +395,9 @@ pub(in crate::backend::dx12) fn create(
             compute_batch_dispatch_signature,
             zero_buffer,
             deletion_queue: std::sync::Mutex::new(super::super::types::DeviceDeletionQueue::new()),
-            pending_buffer_gpu_releases: std::sync::Mutex::new(Vec::new()),
+            pending_buffer_gpu_releases: std::sync::Mutex::new(
+                super::super::super::shared::RequirementQueue::new(true),
+            ),
             device_removed: std::sync::Arc::clone(&state.device_removed),
             descriptors: std::sync::Arc::new(std::sync::Mutex::new(
                 super::super::types::DescriptorRegistry::new(std::sync::Arc::clone(
@@ -444,6 +446,16 @@ pub(in crate::backend::dx12) fn create(
             .logical
             .get(&handle)
             .context("Invalid device handle")?;
+        // Slot exhaustion drains retired reclamations and retries once,
+        // instead of every creation draining speculatively.
+        let weak_ld = std::sync::Arc::downgrade(ld);
+        let fences = std::sync::Arc::clone(&state.contexts.fences);
+        ld.resource_registry
+            .set_reclaim_hook(std::sync::Arc::new(move || {
+                if let Some(ld) = weak_ld.upgrade() {
+                    ld.drain_slot_reclamations(&fences);
+                }
+            }));
         super::super::frame_table::reserve_device_bindless_slots(ld);
     }
 

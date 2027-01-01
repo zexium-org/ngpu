@@ -76,9 +76,6 @@ impl crate::backend::ContextDeferredDeletionFlush for Dx12ContextDeferredDeletio
             }
         }
         self.ld.process_deletion_queue_up_to(&self.context_fences);
-        let fences = self.context_fences.read_unpoisoned();
-        descriptors_arc
-            .lock_unpoisoned()
-            .drain_ready_slot_reclamations(&fences);
+        self.ld.drain_slot_reclamations(&self.context_fences);
     }
 }

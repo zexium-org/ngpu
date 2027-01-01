@@ -180,9 +180,10 @@ pub struct LogicalDevice {
 }
 
 impl LogicalDevice {
-    /// Frees slots whose referencing submissions retired. Creation paths run
-    /// this first so create/destroy churn without submits reuses slots
-    /// instead of exhausting the heap.
+    /// Frees slots whose referencing submissions retired. Runs on submit
+    /// and from the slot allocator's exhaustion hook, never speculatively
+    /// before creation. The completed snapshot is taken before the
+    /// descriptors lock, so no semaphore query happens under it.
     pub(crate) fn drain_slot_reclamations(
         &self,
         contexts: &SharedContextMap,

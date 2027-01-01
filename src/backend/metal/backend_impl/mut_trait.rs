@@ -371,7 +371,7 @@ impl GpuBackendMut for MetalBackend {
     fn submit_standalone(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         let state = self.shared.read();
@@ -381,11 +381,11 @@ impl GpuBackendMut for MetalBackend {
     fn submit_graph(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         let state = self.shared.read();
-        compute::submit_graph(&state, ctx, commands, sync)
+        compute::submit_graph(&state, ctx, &commands, sync)
     }
 
     fn destroy_compute_pipeline(&mut self, pipeline: ComputePipelineHandle) {

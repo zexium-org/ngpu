@@ -10,7 +10,7 @@ use super::{
 pub(in super::super) fn submit(
     state: &MetalState,
     ctx: ContextHandle,
-    commands: &[GpuCommand],
+    commands: Vec<GpuCommand>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     autoreleasepool(|_| submit_inner(state, ctx, commands, sync))
@@ -169,13 +169,12 @@ pub(in super::super) fn commit_submission(
 pub(in super::super) fn submit_inner(
     state: &MetalState,
     ctx: ContextHandle,
-    commands: &[GpuCommand],
+    mut owned_commands: Vec<GpuCommand>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     let _tz = tracy_zone!("mtl.submit");
     ensure_device_alive(state, ctx)?;
 
-    let mut owned_commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut owned_commands);
     let commands = owned_commands.as_slice();
 

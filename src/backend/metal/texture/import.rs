@@ -79,7 +79,6 @@ pub(in crate::backend::metal) fn import_external(
     let ExternalHandle::IoSurface(surface) = desc.handle else {
         anyhow::bail!("Metal imports IOSurface handles only");
     };
-    super::super::drain_slot_reclamations(state, device_handle);
     validate_external_planes(desc, surface.get() as *mut std::ffi::c_void)?;
     if let Some(fence) = desc.acquire {
         wait_shared_event(fence)?;

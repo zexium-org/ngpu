@@ -275,7 +275,7 @@ pub trait GpuBackendMut:
     fn submit_standalone(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GpuCommand],
+        commands: Vec<GpuCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue>;
 
@@ -284,14 +284,14 @@ pub trait GpuBackendMut:
     fn submit_graph(
         &mut self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<crate::timeline::TimelineValue> {
         let mut batch: Vec<GpuCommand> = Vec::new();
         let mut last_tv = self.gpu_progress(ctx);
         for cmd in commands {
             match cmd {
-                GraphCommand::Compute(c) => batch.push(c.clone()),
+                GraphCommand::Compute(c) => batch.push(c),
                 GraphCommand::Render {
                     target,
                     colors,
@@ -301,13 +301,13 @@ pub trait GpuBackendMut:
                     #[cfg(feature = "graphics")]
                     {
                         if !batch.is_empty() {
-                            last_tv = self.submit_standalone(ctx, &batch, sync)?;
+                            last_tv =
+                                self.submit_standalone(ctx, std::mem::take(&mut batch), sync)?;
                             self.wait_until(ctx, last_tv)?;
-                            batch.clear();
                         }
                         let device = self.context_device(ctx)?;
-                        self.render_to_target(device, *target, colors, render_cmds)?;
-                        last_tv = self.submit_standalone(ctx, &[], sync)?;
+                        self.render_to_target(device, target, &colors, &render_cmds)?;
+                        last_tv = self.submit_standalone(ctx, Vec::new(), sync)?;
                     }
                     #[cfg(not(feature = "graphics"))]
                     {
@@ -318,7 +318,7 @@ pub trait GpuBackendMut:
             }
         }
         if !batch.is_empty() {
-            last_tv = self.submit_standalone(ctx, &batch, sync)?;
+            last_tv = self.submit_standalone(ctx, batch, sync)?;
         }
         Ok(last_tv)
     }

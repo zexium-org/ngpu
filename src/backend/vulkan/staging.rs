@@ -2,13 +2,16 @@
 //! memory is never reused before its GPU copy finishes.
 
 use super::super::DeviceHandle;
-use super::super::shared::{BeltChunk as BeltChunkTrait, StagingBeltCore, StagingBeltSession};
+use super::super::shared::{
+    BeltChunk as BeltChunkTrait, SizeClassPool, StagingBeltCore, StagingBeltSession,
+};
 use super::types::{ComputeFencePool, LogicalDevice};
 use super::utils::{find_memory_type, with_buffer_sharing};
 use crate::backend::vulkan::sys;
 use crate::checked::CheckedAt;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
+use std::collections::VecDeque;
 
 use std::collections::HashMap;
 
@@ -20,29 +23,6 @@ pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT
 /// always retained (the effective cap is at least the largest entry),
 /// so a single large upload still pools.
 pub(super) const MAX_RETAINED_STAGING_BYTES: u64 = 64 << 20;
-
-/// Indices of free entries to destroy so retained bytes fit `cap`
-/// (raised to the largest entry). Smallest entries go first, keeping
-/// the large buffers that are expensive to reallocate.
-fn excess_retained_indices(capacities: &[u64], cap: u64) -> Vec<usize> {
-    let effective_cap = cap.max(capacities.iter().copied().max().unwrap_or(0));
-    let mut total: u64 = capacities.iter().copied().fold(0, u64::saturating_add);
-    let mut excess = Vec::new();
-    let mut remaining: Vec<usize> = (0..capacities.len()).collect();
-    while total > effective_cap {
-        let Some((position, &index)) = remaining
-            .iter()
-            .enumerate()
-            .min_by_key(|&(_, &index)| capacities.get(index).copied().unwrap_or(u64::MAX))
-        else {
-            break;
-        };
-        remaining.swap_remove(position);
-        total = total.saturating_sub(capacities.get(index).copied().unwrap_or(0));
-        excess.push(index);
-    }
-    excess
-}
 
 pub(super) struct VkBeltChunk {
     buffer: sys::Buffer,
@@ -103,11 +83,12 @@ impl StagingBelt {
         completed_timeline: u64,
         logical_device: &LogicalDevice,
     ) -> Result<()> {
-        let mut i = 0;
-        while i < self.core.in_flight.len() {
-            let (token, _) = self.core.in_flight.at(i)?;
+        // Epoch FIFO: examine the head batch only; later batches wait
+        // for it (tokens are submission-ordered).
+        while let Some((token, _)) = self.core.in_flight.front() {
+            let token = *token;
             let fence_pool = compute_fence_pool.lock_unpoisoned();
-            let done = if let Some((device_handle, fence, _)) = fence_pool.get(token) {
+            let done = if let Some((device_handle, fence, _)) = fence_pool.get(&token) {
                 let logical_device = devices
                     .get(device_handle)
                     .context("StagingBelt::reclaim: device missing")?;
@@ -120,17 +101,19 @@ impl StagingBelt {
                     }
                 }
             } else {
-                *token <= completed_timeline
+                token <= completed_timeline
             };
             drop(fence_pool);
-            if done {
-                let (_, mut chunks) = self.core.in_flight.remove(i);
-                for ch in &mut chunks {
-                    ch.reset();
-                }
-                self.core.free.extend(chunks);
-            } else {
-                i += 1;
+            if !done {
+                break;
+            }
+            let Some((_, chunks)) = self.core.in_flight.pop_front() else {
+                break;
+            };
+            for mut chunk in chunks {
+                chunk.reset();
+                let capacity = BeltChunkTrait::capacity(&chunk);
+                self.core.free.push(chunk, capacity);
             }
         }
         self.enforce_retained_cap(logical_device);
@@ -146,18 +129,7 @@ impl StagingBelt {
     }
 
     fn drain_excess_free(&mut self, cap: u64) -> Vec<VkBeltChunk> {
-        let capacities: Vec<u64> = self
-            .core
-            .free
-            .iter()
-            .map(BeltChunkTrait::capacity)
-            .collect();
-        let mut excess = excess_retained_indices(&capacities, cap);
-        excess.sort_unstable_by(|a, b| b.cmp(a));
-        excess
-            .into_iter()
-            .map(|index| self.core.free.swap_remove(index))
-            .collect()
+        self.core.free.drain_excess(cap, BeltChunkTrait::capacity)
     }
 
     pub fn write_session(
@@ -309,15 +281,15 @@ impl TextureStagingEntry {
 
 /// Timeline-gated free list; entries recycle once their copy retires.
 pub(super) struct TextureStagingPool {
-    free: Vec<TextureStagingEntry>,
-    in_flight: Vec<(u64, Vec<TextureStagingEntry>)>,
+    free: SizeClassPool<TextureStagingEntry>,
+    in_flight: VecDeque<(u64, Vec<TextureStagingEntry>)>,
 }
 
 impl TextureStagingPool {
     pub const fn new() -> Self {
         Self {
-            free: Vec::new(),
-            in_flight: Vec::new(),
+            free: SizeClassPool::new(),
+            in_flight: VecDeque::new(),
         }
     }
 
@@ -327,9 +299,9 @@ impl TextureStagingPool {
         logical_device: &LogicalDevice,
         size: u64,
     ) -> Result<TextureStagingEntry> {
-        if let Some(pos) = self.free.iter().rposition(|e| e.capacity >= size) {
+        if let Some(entry) = self.free.pop_fit(size, |entry| entry.capacity) {
             let _tz = crate::tracy_zone!("vk.texture_staging.acquire.hit");
-            return Ok(self.free.swap_remove(pos));
+            return Ok(entry);
         }
         let _tz = crate::tracy_zone!("vk.texture_staging.acquire.miss");
         allocate_texture_staging_entry(instance, logical_device, size)
@@ -338,15 +310,14 @@ impl TextureStagingPool {
     /// Free-list only; lets tests verify pooling without a device.
     #[cfg(test)]
     pub(super) fn acquire_from_free_only(&mut self, size: u64) -> Option<TextureStagingEntry> {
-        let pos = self.free.iter().rposition(|e| e.capacity >= size)?;
-        Some(self.free.swap_remove(pos))
+        self.free.pop_fit(size, |entry| entry.capacity)
     }
 
     /// Entries recycle once `reclaim(completed)` reaches `timeline_value`.
     pub fn release(&mut self, timeline_value: u64, entries: Vec<TextureStagingEntry>) {
         if !entries.is_empty() {
             let _tz = crate::tracy_zone!("vk.texture_staging.release");
-            self.in_flight.push((timeline_value, entries));
+            self.in_flight.push_back((timeline_value, entries));
         }
     }
 
@@ -360,32 +331,30 @@ impl TextureStagingPool {
 
     fn reclaim_to_free(&mut self, completed_timeline: u64) {
         let _tz = crate::tracy_zone!("vk.texture_staging.reclaim");
-        let mut i = 0;
-        while let Some(&(timeline, _)) = self.in_flight.get(i) {
-            if timeline <= completed_timeline {
-                let (_, entries) = self.in_flight.swap_remove(i);
-                self.free.extend(entries);
-            } else {
-                i += 1;
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|&(timeline, _)| timeline <= completed_timeline)
+        {
+            let Some((_, entries)) = self.in_flight.pop_front() else {
+                break;
+            };
+            for entry in entries {
+                let capacity = entry.capacity;
+                self.free.push(entry, capacity);
             }
         }
     }
 
     fn drain_excess_free(&mut self, cap: u64) -> Vec<TextureStagingEntry> {
-        let capacities: Vec<u64> = self.free.iter().map(|entry| entry.capacity).collect();
-        let mut excess = excess_retained_indices(&capacities, cap);
-        excess.sort_unstable_by(|a, b| b.cmp(a));
-        excess
-            .into_iter()
-            .map(|index| self.free.swap_remove(index))
-            .collect()
+        self.free.drain_excess(cap, |entry| entry.capacity)
     }
 
     /// # Safety
     /// Device must be idle: all copies referencing in-flight entries completed.
     pub unsafe fn destroy_all(&mut self, logical_device: &LogicalDevice) {
         unsafe {
-            for entry in self.free.drain(..) {
+            for entry in self.free.drain_all() {
                 entry.destroy(logical_device);
             }
             for (_, entries) in self.in_flight.drain(..) {

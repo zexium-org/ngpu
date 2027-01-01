@@ -242,8 +242,6 @@ pub(in crate::backend::metal) fn create(
         anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE");
     }
 
-    super::super::drain_slot_reclamations(state, device_handle);
-
     let handle = state.resources.next_buffer_handle;
     state.resources.next_buffer_handle += 1;
 

@@ -13,7 +13,6 @@ pub(super) fn create(
     desc: &crate::types::SamplerDesc,
 ) -> Result<SamplerHandle> {
     validate_sampler_desc(desc)?;
-    super::drain_slot_reclamations(state, device_handle);
     let logical_device = state
         .devices
         .logical

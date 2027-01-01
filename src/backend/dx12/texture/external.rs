@@ -80,7 +80,6 @@ pub(in crate::backend::dx12) fn import_external(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
-    logical_device.drain_slot_reclamations(&state.contexts.fences);
     let raw = windows::Win32::Foundation::HANDLE(shared.get() as *mut std::ffi::c_void);
     let mut resource: Option<ID3D12Resource> = None;
     unsafe {

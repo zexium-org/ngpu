@@ -133,20 +133,14 @@ pub enum PendingDeletion {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DeferredSlot {
     CbvSrvUav(u32),
     Sampler(u32),
 }
 
-/// Ready when every `(context, required_seq)` pair has retired.
-pub struct PendingSlotReclamation {
-    pub slot: DeferredSlot,
-    pub requirements: Vec<(super::super::ContextHandle, u64)>,
-}
-
+/// Gated on requirement pairs held by the queue, not in the payload.
 pub struct PendingBufferGpuRelease {
-    pub requirements: Vec<(super::super::ContextHandle, u64)>,
     pub resource: Direct3D12::ID3D12Resource,
     pub upload_buffer: Option<Direct3D12::ID3D12Resource>,
     pub coherent_readback: Option<Direct3D12::ID3D12Resource>,
@@ -158,27 +152,18 @@ pub type ContextFenceEntry = (DeviceHandle, Direct3D12::ID3D12Fence, Arc<AtomicU
 pub type SharedContextFences =
     Arc<std::sync::RwLock<HashMap<super::super::ContextHandle, ContextFenceEntry>>>;
 
-pub(super) fn slot_requirements_met(
-    requirements: &[(super::super::ContextHandle, u64)],
+/// One completed-value snapshot per drain, taken before any queue or
+/// descriptors lock: driver fence queries never run under those locks,
+/// and each context is queried once however many entries wait on it.
+/// Every live context is included; a context absent from the snapshot
+/// was destroyed and counts as retired.
+pub(super) fn snapshot_context_completed_values(
     context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
-) -> bool {
-    requirements.iter().all(|(ctx_id, required_seq)| {
-        context_fences
-            .get(ctx_id)
-            .is_none_or(|(_, fence, _)| unsafe { fence.GetCompletedValue() >= *required_seq })
-    })
-}
-
-/// No-requirement deletions may be referenced by any live context: drain only
-/// when every context fence is gone.
-pub(super) fn device_deletion_requirements_met(
-    requirements: &[(super::super::ContextHandle, u64)],
-    context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
-) -> bool {
-    if requirements.is_empty() {
-        return context_fences.is_empty();
-    }
-    slot_requirements_met(requirements, context_fences)
+) -> HashMap<super::super::ContextHandle, u64> {
+    context_fences
+        .iter()
+        .map(|(&ctx, (_, fence, _))| (ctx, unsafe { fence.GetCompletedValue() }))
+        .collect()
 }
 
 pub struct DeletionQueue {
@@ -197,11 +182,11 @@ impl DeletionQueue {
     }
 
     pub(crate) fn drain_up_to_completed(&mut self, completed: u64) -> Vec<PendingDeletion> {
-        self.inner.drain_up_to(completed)
+        self.inner.drain_up_to(&completed)
     }
 
     pub(crate) fn drain_everything(&mut self) -> Vec<PendingDeletion> {
-        self.inner.flush_all().collect()
+        self.inner.flush_all()
     }
 
     pub(crate) const fn pending_len(&self) -> usize {
@@ -210,18 +195,20 @@ impl DeletionQueue {
 }
 
 /// Deletions gated on per-context requirement snapshots, for destroys that may
-/// touch several contexts (no single owning fence).
+/// touch several contexts (no single owning fence). Epoch-bucketed with a
+/// remaining-context counter per entry: draining costs `O(retired)`,
+/// never a scan over everything still pending.
 pub struct DeviceDeletionQueue {
-    inner: super::super::super::shared::DeferredQueue<
-        Vec<(super::super::ContextHandle, u64)>,
-        PendingDeletion,
-    >,
+    inner:
+        super::super::super::shared::RequirementQueue<super::super::ContextHandle, PendingDeletion>,
 }
 
 impl DeviceDeletionQueue {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            inner: super::super::super::shared::DeferredQueue::new(),
+            // No-requirement deletions may be referenced by any live
+            // context: drain only when every context fence is gone.
+            inner: super::super::super::shared::RequirementQueue::new(true),
         }
     }
 
@@ -236,16 +223,15 @@ impl DeviceDeletionQueue {
     /// Preserves requirement snapshots; re-snapshotting would miss non-bindless uses.
     pub(crate) fn drain_ready(
         &mut self,
-        context_fences: &HashMap<super::super::ContextHandle, ContextFenceEntry>,
+        completed: &HashMap<super::super::ContextHandle, u64>,
     ) -> Vec<(Vec<(super::super::ContextHandle, u64)>, PendingDeletion)> {
-        self.inner
-            .drain_where_with_keys(|reqs| device_deletion_requirements_met(reqs, context_fences))
+        self.inner.drain_ready(completed)
     }
 
     pub(crate) fn drain_everything(
         &mut self,
     ) -> Vec<(Vec<(super::super::ContextHandle, u64)>, PendingDeletion)> {
-        self.inner.drain_where_with_keys(|_| true)
+        self.inner.drain_everything()
     }
 
     pub(crate) const fn pending_len(&self) -> usize {

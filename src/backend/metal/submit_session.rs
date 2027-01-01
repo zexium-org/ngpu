@@ -39,7 +39,7 @@ impl crate::backend::ContextSubmitSession for MetalSubmitSession {
     fn submit_graph(
         &self,
         ctx: ContextHandle,
-        commands: &[GraphCommand],
+        commands: Vec<GraphCommand>,
         sync: Option<&SubmitSync>,
     ) -> Result<TimelineValue> {
         debug_assert_eq!(
@@ -49,7 +49,7 @@ impl crate::backend::ContextSubmitSession for MetalSubmitSession {
         // Read guard across recording; nothing reachable from `compute::submit_graph`
         // takes the write guard, so this cannot self-deadlock.
         let state = self.shared.read();
-        compute::submit_graph(&state, self.ctx, commands, sync)
+        compute::submit_graph(&state, self.ctx, &commands, sync)
     }
 }
 
@@ -84,7 +84,7 @@ mod tests {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 let result = session
-                    .submit_graph(ctx, &[], None)
+                    .submit_graph(ctx, Vec::new(), None)
                     .map_err(|err| err.to_string());
                 let _ = tx.send(result);
             });

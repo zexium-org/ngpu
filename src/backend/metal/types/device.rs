@@ -47,11 +47,6 @@ impl MetalSlotKey {
     }
 }
 
-pub struct PendingSlotReclamation {
-    pub slot: MetalSlotKey,
-    pub requirements: Vec<(super::super::ContextHandle, u64)>,
-}
-
 /// Requires Argument Buffers Tier 2.
 pub struct LogicalDevice {
     pub device: mtl::Device,
@@ -76,6 +71,11 @@ pub struct LogicalDevice {
     pub accel_encoder: Option<SyncArgumentEncoder>,
     pub frame_table: Mutex<super::super::frame_table::MetalFrameTable>,
     pub descriptors: Arc<Mutex<DescriptorRegistry>>,
+    /// Live contexts' timeline waiters, for completed snapshots without
+    /// the backend state (slot-exhaustion reclaim hook). Waiter values
+    /// lag `context_gpu_progress` (no command-buffer scan), so drains
+    /// through this snapshot are conservative, never early.
+    pub context_waiters: Mutex<HashMap<super::super::ContextHandle, TimelineWaiter>>,
     /// Registration uses this directly, never [`Self::descriptors`].
     pub resource_registry: Arc<ResourceRegistry>,
     /// Contexts signal their own shared events.
@@ -147,6 +147,21 @@ impl LogicalDevice {
     /// `[[buffer(0)]]` copy: the Private snapshot, never CPU staging.
     pub(crate) fn gpu_argument_buffer(&self) -> &mtl::Buffer {
         &self.argument_device
+    }
+
+    /// Slot-exhaustion reclaim: snapshot every live context's waiter
+    /// before locking descriptors, then free retired slots. Device
+    /// deletion queue processing stays on submit/present/acquire.
+    pub(crate) fn drain_slot_reclamations(&self) {
+        let completed: HashMap<super::super::ContextHandle, u64> = self
+            .context_waiters
+            .lock_unpoisoned()
+            .iter()
+            .map(|(&ctx, waiter)| (ctx, waiter.completed_value()))
+            .collect();
+        self.descriptors
+            .lock_unpoisoned()
+            .drain_ready_slot_reclamations(&completed);
     }
 
     /// `completed_by_context: None` must not free slots against a partial view.

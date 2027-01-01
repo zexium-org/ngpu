@@ -142,7 +142,7 @@ pub(in crate::backend::dx12) fn submit_frame(
     };
 
     if !pending.is_empty() {
-        return super::super::compute::submit(state, frame.context, &pending, None);
+        return super::super::compute::submit(state, frame.context, pending, None);
     }
 
     let dev = state

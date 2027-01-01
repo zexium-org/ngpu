@@ -2,8 +2,8 @@
 //! `bufferImageGranularity` does not apply.
 
 use super::sys;
+use crate::backend::slot_heaps::{AcquireOutcome, Placement, SlotHeaps};
 pub(super) use crate::backend::slot_heaps::{ClassKey, Slot};
-use crate::backend::slot_heaps::{Placement, SlotHeaps};
 use crate::sync::MutexExt;
 use anyhow::Result;
 use std::sync::Mutex;
@@ -17,9 +17,31 @@ impl ImageHeaps {
     pub(super) fn acquire(
         &self,
         key: ClassKey,
-        allocate: impl FnMut(u64) -> Result<sys::DeviceMemory>,
+        mut allocate: impl FnMut(u64) -> Result<sys::DeviceMemory>,
     ) -> Result<Placement<sys::DeviceMemory>> {
-        self.heaps.lock_unpoisoned().acquire(key, allocate)
+        // Reserve under the lock, allocate outside it (see slot_heaps).
+        let outcome = self.heaps.lock_unpoisoned().acquire_or_reserve(key);
+        let mut reservation = match outcome {
+            AcquireOutcome::Placed(placement) => return Ok(placement),
+            AcquireOutcome::Reserve(reservation) => reservation,
+        };
+        loop {
+            let Some(bytes) = reservation.bytes() else {
+                reservation.cancel(&mut self.heaps.lock_unpoisoned());
+                anyhow::bail!("image heap size overflows");
+            };
+            match allocate(bytes) {
+                Ok(memory) => {
+                    return Ok(reservation.commit(&mut self.heaps.lock_unpoisoned(), memory));
+                }
+                Err(error) => {
+                    if !reservation.shrink() {
+                        reservation.cancel(&mut self.heaps.lock_unpoisoned());
+                        return Err(error);
+                    }
+                }
+            }
+        }
     }
 
     /// The bound image must be destroyed and its GPU use retired.

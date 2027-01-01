@@ -12,8 +12,8 @@ pub(super) use super::types::MetalSlotKey;
 pub(super) use super::types::RESOURCE_SLOT_BUFFER;
 pub(super) use super::types::{ComputePipelineState, MetalState, PushLayout};
 pub(super) use crate::backend::{
-    AccelBuildCommand, BarrierResource, BufferHandle, ResourceBarrier, TextureCopyFootprint,
-    TextureHandle, TextureRegion,
+    AccelBuildCommand, BarrierResource, BufferHandle, DeclaredUse, ResourceBarrier,
+    TextureCopyFootprint, TextureHandle, TextureRegion,
 };
 pub(super) use crate::checked::{CheckedSpan, read_u32_ne};
 pub(super) use crate::slang::SlangStage;
@@ -187,6 +187,9 @@ struct CommandRecorder<'a, 'u> {
     has_recorded_gpu_work: bool,
     blit_touched_bufs: Vec<BufferHandle>,
     blit_touched_texs: Vec<TextureHandle>,
+    /// Declared uses seen before a compute encoder opened; declared
+    /// for residency when it does (see residency.rs).
+    pending_declared: Vec<DeclaredUse>,
     timer: Option<super::dispatch_timing::DispatchTimer>,
     last_push_bytes: Option<Vec<u8>>,
 }

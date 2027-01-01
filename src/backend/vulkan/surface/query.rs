@@ -123,7 +123,7 @@ pub(in crate::backend::vulkan) fn submit_frame(
     };
 
     if !pending.is_empty() {
-        return super::super::compute::submit(state, frame.context, &pending, None);
+        return super::super::compute::submit(state, frame.context, pending, None);
     }
 
     let ld = state

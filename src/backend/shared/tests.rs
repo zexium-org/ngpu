@@ -175,12 +175,13 @@ fn staging_belt_reclaimed_chunk_is_reused() {
     core.finish(1);
     assert_eq!(core.in_flight.len(), 1);
 
-    let (token, mut chunks) = core.in_flight.remove(0);
+    let (token, chunks) = core.in_flight.pop_front().unwrap();
     assert_eq!(token, 1);
-    for ch in &mut chunks {
+    for mut ch in chunks {
         ch.reset();
+        let capacity = ch.capacity();
+        core.free.push(ch, capacity);
     }
-    core.free.extend(chunks);
     assert_eq!(core.free.len(), 1, "chunk available for reuse");
 
     let alloc_called = std::cell::Cell::new(false);
@@ -222,11 +223,12 @@ fn staging_belt_sessions_do_not_reclaim_each_other() {
     core.finish_session(first, 1);
     assert_eq!(core.in_flight.len(), 1);
     assert_eq!(core.in_flight[0].0, 1);
-    let (_, mut chunks) = core.in_flight.remove(0);
-    for ch in &mut chunks {
+    let (_, chunks) = core.in_flight.pop_front().unwrap();
+    for mut ch in chunks {
         ch.reset();
+        let capacity = ch.capacity();
+        core.free.push(ch, capacity);
     }
-    core.free.extend(chunks);
     assert_eq!(core.free.len(), 1, "only the finished session recycles");
     assert_eq!(
         &second.active[0].backing[..6],
@@ -237,4 +239,113 @@ fn staging_belt_sessions_do_not_reclaim_each_other() {
     // Aborted session returns its chunk for reuse.
     core.release_session(second);
     assert_eq!(core.free.len(), 2);
+}
+
+#[test]
+fn deferred_queue_drains_by_epoch_not_push_order() {
+    let mut queue = DeferredQueue::new();
+    queue.push(10u64, "late");
+    queue.push(3, "early");
+    queue.push(3, "early-2");
+    queue.push(7, "mid");
+    assert_eq!(queue.len(), 4);
+    assert_eq!(queue.drain_up_to(&2), Vec::<&str>::new());
+    assert_eq!(queue.drain_up_to(&3), ["early", "early-2"]);
+    assert_eq!(queue.drain_up_to(&9), ["mid"]);
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue.flush_all(), ["late"]);
+    assert_eq!(queue.len(), 0);
+}
+
+#[test]
+fn requirement_queue_releases_at_remaining_zero() {
+    use std::collections::HashMap;
+    let mut queue = RequirementQueue::new(false);
+    queue.push(vec![(1u64, 5), (2, 7)], "both");
+    queue.push(vec![(1, 3)], "one");
+    queue.push(vec![], "empty");
+    assert_eq!(queue.len(), 3);
+
+    // Empty requirements retire immediately; (1,3) not yet.
+    let ready = queue.drain_ready(&HashMap::from([(1, 2), (2, 0)]));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, "empty");
+
+    let ready = queue.drain_ready(&HashMap::from([(1, 5), (2, 6)]));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, "one");
+
+    // Context 2 absent from the snapshot: destroyed, counts as retired.
+    let ready = queue.drain_ready(&HashMap::from([(1, 5)]));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, "both");
+    assert_eq!(ready[0].0, [(1, 5), (2, 7)]);
+    assert_eq!(queue.len(), 0);
+}
+
+#[test]
+fn requirement_queue_empty_waits_for_no_contexts() {
+    use std::collections::HashMap;
+    let mut queue = RequirementQueue::new(true);
+    queue.push(vec![], "orphan");
+    queue.push(vec![(1u64, 1)], "gated");
+    let ready = queue.drain_ready(&HashMap::from([(1, 1)]));
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, "gated");
+    assert_eq!(
+        queue.drain_ready(&HashMap::from([(1, 9)])),
+        Vec::<(Vec<(u64, u64)>, &str)>::new()
+    );
+    let ready = queue.drain_ready(&HashMap::new());
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, "orphan");
+}
+
+#[test]
+fn requirement_queue_repeated_drains_do_not_double_release() {
+    use std::collections::HashMap;
+    let mut queue = RequirementQueue::new(false);
+    for seq in 0..100u64 {
+        queue.push(vec![(1u64, seq), (2, seq)], seq);
+    }
+    // Drain in steps; each entry releases exactly once, when both
+    // contexts pass its epoch.
+    let mut released = Vec::new();
+    for completed in (0..100u64).step_by(10) {
+        for (_, value) in queue.drain_ready(&HashMap::from([(1, completed), (2, completed)])) {
+            released.push(value);
+        }
+    }
+    for (_, value) in queue.drain_ready(&HashMap::from([(1, 99), (2, 99)])) {
+        released.push(value);
+    }
+    released.sort_unstable();
+    assert_eq!(released, (0..100u64).collect::<Vec<_>>());
+    assert_eq!(queue.len(), 0);
+    assert_eq!(
+        queue.drain_everything(),
+        Vec::<(Vec<(u64, u64)>, u64)>::new()
+    );
+}
+
+#[test]
+fn slot_allocator_reclaim_hook_runs_only_on_exhaustion() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let allocator = std::sync::Arc::new(SlotAllocator::with_capacity(0, 2));
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let hook_allocator = std::sync::Arc::clone(&allocator);
+    let hook_calls = std::sync::Arc::clone(&calls);
+    allocator.set_reclaim_hook(std::sync::Arc::new(move || {
+        hook_calls.fetch_add(1, Ordering::Relaxed);
+        hook_allocator.free(1);
+    }));
+    assert_eq!(allocator.try_alloc(), Some(0));
+    assert_eq!(allocator.try_alloc(), Some(1));
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "no speculative drain");
+    // Exhausted: hook frees slot 1, retry succeeds.
+    assert_eq!(allocator.try_alloc(), Some(1));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    // Hook frees 1 again each time; still exactly one call per failure.
+    assert_eq!(allocator.try_alloc(), Some(1));
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }

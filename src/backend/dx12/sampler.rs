@@ -17,7 +17,6 @@ pub(super) fn create(
         .logical
         .get(&device_handle)
         .context("Invalid device handle")?;
-    logical_device.drain_slot_reclamations(&state.contexts.fences);
 
     let handle = state.resources.samplers.write_unpoisoned().alloc_handle();
     let sampler_offset = logical_device.resource_registry.register_sampler(handle)?;

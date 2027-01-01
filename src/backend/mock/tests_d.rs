@@ -9,7 +9,7 @@ fn barrier_read_then_write_needs_barrier() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, READ),
                 dispatch(),
                 declared(buffer, WRITE),
@@ -21,7 +21,7 @@ fn barrier_read_then_write_needs_barrier() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, READ),
                 dispatch(),
                 barrier_cmd(buffer, READ, WRITE),
@@ -39,7 +39,7 @@ fn barrier_read_then_read_is_ok() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, READ),
                 dispatch(),
                 declared(buffer, READ),
@@ -49,7 +49,7 @@ fn barrier_read_then_read_is_ok() {
         )
         .expect("read -> read in one submit");
     backend
-        .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, READ), dispatch()], None)
         .expect("read -> read across submits");
 }
 
@@ -59,7 +59,7 @@ fn barrier_before_mismatch_fails() {
     let err = backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, WRITE),
                 dispatch(),
                 // `before` claims the prior use was a copy write; it was not.
@@ -93,12 +93,16 @@ fn barrier_copy_then_declared_read_needs_barrier() {
         size: 64,
     };
     backend
-        .submit_standalone(ctx, &[copy.clone(), declared(dst, READ), dispatch()], None)
+        .submit_standalone(
+            ctx,
+            vec![copy.clone(), declared(dst, READ), dispatch()],
+            None,
+        )
         .expect_err("copy write -> declared read without barrier must fail");
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 copy,
                 barrier_cmd(dst, Usage::COPY_WRITE, READ),
                 declared(dst, READ),
@@ -113,17 +117,17 @@ fn barrier_copy_then_declared_read_needs_barrier() {
 fn barrier_cross_submit_synced_mismatch_fails() {
     let (mut backend, _device, ctx, buffer) = barrier_setup();
     backend
-        .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, WRITE), dispatch()], None)
         .expect("first submit writes");
     // The submit boundary syncs the write, but a differing next use still needs a barrier.
     let err = backend
-        .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, READ), dispatch()], None)
         .expect_err("synced write -> read without barrier must fail");
     assert!(err.to_string().contains("SyncedMismatch"), "{err}");
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 barrier_cmd(buffer, WRITE, READ),
                 declared(buffer, READ),
                 dispatch(),
@@ -132,7 +136,7 @@ fn barrier_cross_submit_synced_mismatch_fails() {
         )
         .expect("barrier at the start of the next submit");
     backend
-        .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, WRITE), dispatch()], None)
         .expect_err("synced read -> write without barrier must fail");
 }
 
@@ -147,7 +151,7 @@ fn barrier_bindless_inference_is_conservative_for_buffers() {
     };
     // No declaration: the bound buffer infers as a storage write, so rebinding needs a barrier.
     backend
-        .submit_standalone(ctx, &[bind.clone(), dispatch(), bind, dispatch()], None)
+        .submit_standalone(ctx, vec![bind.clone(), dispatch(), bind, dispatch()], None)
         .expect_err("inferred write -> inferred write must fail");
 }
 
@@ -155,11 +159,11 @@ fn barrier_bindless_inference_is_conservative_for_buffers() {
 fn barrier_host_write_forgets_state() {
     let (mut backend, _device, ctx, buffer) = barrier_setup();
     backend
-        .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, WRITE), dispatch()], None)
         .unwrap();
     backend.write_buffer(buffer, 0, &[1, 2, 3, 4]).unwrap();
     backend
-        .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, READ), dispatch()], None)
         .expect("host write forgets the synced write");
 }
 
@@ -169,20 +173,20 @@ fn barrier_host_write_forgets_state() {
 fn barrier_destroy_forgets_state_for_reused_buffer_handle() {
     let (mut backend, _device, ctx, buffer) = barrier_setup();
     backend
-        .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, WRITE), dispatch()], None)
         .unwrap();
     backend.destroy_buffer(buffer);
     backend
-        .submit_standalone(ctx, &[declared(buffer, READ), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, READ), dispatch()], None)
         .expect("reused handle starts clean: read after old write");
     let err = backend
-        .submit_standalone(ctx, &[declared(buffer, WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared(buffer, WRITE), dispatch()], None)
         .expect_err("new incarnation read->write without barrier must fail");
     assert!(err.to_string().contains("SyncedMismatch"), "{err}");
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 barrier_cmd(buffer, READ, WRITE),
                 declared(buffer, WRITE),
                 dispatch(),
@@ -211,14 +215,14 @@ fn barrier_destroy_forgets_state_for_reused_texture_handle() {
         }])
     };
     backend
-        .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared_tex(WRITE), dispatch()], None)
         .unwrap();
     backend.destroy_texture(texture);
     backend
-        .submit_standalone(ctx, &[declared_tex(READ), dispatch()], None)
+        .submit_standalone(ctx, vec![declared_tex(READ), dispatch()], None)
         .expect("reused handle starts clean: read after old write");
     backend
-        .submit_standalone(ctx, &[declared_tex(WRITE), dispatch()], None)
+        .submit_standalone(ctx, vec![declared_tex(WRITE), dispatch()], None)
         .expect_err("new incarnation read->write without barrier must fail");
 }
 
@@ -237,7 +241,7 @@ fn barrier_render_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 segment(),
                 GraphCommand::Compute(declared_texture(attachment, Usage::COMPUTE_SAMPLED_READ)),
                 GraphCommand::Compute(dispatch()),
@@ -248,7 +252,7 @@ fn barrier_render_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 segment(),
                 GraphCommand::Compute(barrier_texture_cmd(
                     attachment,
@@ -267,7 +271,7 @@ fn barrier_render_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 segment(),
                 GraphCommand::Compute(GpuCommand::BindResourcesRaw {
                     indices: vec![sampled],
@@ -310,7 +314,7 @@ fn barrier_depth_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 segment(Usage::DEPTH_ATTACHMENT_WRITE),
                 declared_depth(Usage::COMPUTE_SAMPLED_READ),
                 GraphCommand::Compute(dispatch()),
@@ -321,7 +325,7 @@ fn barrier_depth_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 segment(Usage::DEPTH_ATTACHMENT_WRITE),
                 GraphCommand::Compute(GpuCommand::ResourceBarrier(vec![
                     crate::backend::ResourceBarrier {
@@ -341,7 +345,7 @@ fn barrier_depth_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 segment(Usage::DEPTH_ATTACHMENT_READ),
                 declared_depth(Usage::COMPUTE_SAMPLED_READ),
                 GraphCommand::Compute(dispatch()),
@@ -357,7 +361,7 @@ fn barrier_depth_attachment_then_compute_sampled_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 declared_depth(render_read),
                 segment(Usage::DEPTH_ATTACHMENT_WRITE),
             ],

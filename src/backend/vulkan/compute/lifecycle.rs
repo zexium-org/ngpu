@@ -103,12 +103,11 @@ pub(in super::super) fn destroy(
 pub(in super::super) fn submit_with_scope(
     scope: &VulkanSubmitScope<'_>,
     ctx: super::super::ContextHandle,
-    commands: &[GpuCommand],
+    mut commands: Vec<GpuCommand>,
     sync: Option<&SubmitSync>,
 ) -> Result<TimelineValue> {
     scope.assert_ctx(ctx);
     let view = &scope.view;
-    let mut commands = commands.to_vec();
     crate::frame_table::lower_gpu_commands(&mut commands);
     let _tz = tracy_zone!("vk.submit");
     if commands.is_empty() {

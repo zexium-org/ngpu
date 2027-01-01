@@ -44,7 +44,7 @@ fn barrier_compute_write_then_render_declared_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 GraphCommand::Compute(declared_texture(texture, Usage::COMPUTE_STORAGE_WRITE)),
                 GraphCommand::Compute(dispatch()),
                 segment(vec![sampled]),
@@ -63,7 +63,7 @@ fn barrier_compute_write_then_render_declared_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 GraphCommand::Compute(declared_texture(texture, Usage::COMPUTE_STORAGE_WRITE)),
                 GraphCommand::Compute(dispatch()),
                 GraphCommand::Compute(barrier_texture_cmd(
@@ -91,7 +91,7 @@ fn barrier_compute_write_then_render_declared_read() {
     backend
         .submit_graph(
             ctx,
-            &[
+            vec![
                 GraphCommand::Compute(declared_texture(texture, Usage::COMPUTE_SAMPLED_READ)),
                 GraphCommand::Compute(dispatch()),
             ],
@@ -107,7 +107,7 @@ fn barrier_validation_can_be_disabled() {
     backend
         .submit_standalone(
             ctx,
-            &[
+            vec![
                 declared(buffer, WRITE),
                 dispatch(),
                 declared(buffer, READ),
@@ -143,9 +143,9 @@ fn parallel_submit_sessions_rendezvous() {
     for (session, ctx) in [(session_a, ctx_a), (session_b, ctx_b)] {
         let tx = tx.clone();
         std::thread::spawn(move || {
-            let commands = [GraphCommand::Compute(dispatch())];
+            let commands = vec![GraphCommand::Compute(dispatch())];
             let result: Result<crate::timeline::TimelineValue, String> = session
-                .submit_graph(ctx, &commands, None)
+                .submit_graph(ctx, commands, None)
                 .map_err(|err| err.to_string());
             let _ = tx.send(result);
         });

@@ -22,7 +22,6 @@ pub(in crate::backend::dx12) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?
         .clone();
-    ld.drain_slot_reclamations(&state.contexts.fences);
     let raytracing_tier = state
         .adapters
         .iter()

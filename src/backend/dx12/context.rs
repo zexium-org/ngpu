@@ -124,12 +124,17 @@ pub(super) fn sole_context_on_device(
     state: &Dx12State,
     device: DeviceHandle,
 ) -> Option<ContextHandle> {
-    let mut on_device = contexts_on_device(state, device);
-    if on_device.len() == 1 {
-        on_device.pop()
-    } else {
-        None
+    // Destroy-path fast path: no collection, stop at the second match.
+    let mut sole = None;
+    for (handle, (dev, _, _)) in state.contexts.fences.read_unpoisoned().iter() {
+        if *dev == device {
+            if sole.is_some() {
+                return None;
+            }
+            sole = Some(*handle);
+        }
     }
+    sole
 }
 
 pub(super) fn destroy_attribution_context(
@@ -166,6 +171,14 @@ pub(super) fn reclamation_requirements_from_fences(
     fences: &std::collections::HashMap<ContextHandle, super::types::ContextFenceEntry>,
     device: DeviceHandle,
 ) -> Vec<(ContextHandle, u64)> {
+    // Single-context fast path: one requirement, no scan bookkeeping.
+    if fences.len() == 1 {
+        return fences
+            .iter()
+            .filter(|(_, (dev, _, _))| *dev == device)
+            .map(|(h, (_, _, seq))| (*h, seq.load(std::sync::atomic::Ordering::Relaxed)))
+            .collect();
+    }
     fences
         .iter()
         .filter(|(_, (dev, _, _))| *dev == device)
