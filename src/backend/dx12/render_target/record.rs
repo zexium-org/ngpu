@@ -4,7 +4,7 @@ use super::super::{DeviceHandle, Dx12State, RenderTargetHandle, TextureHandle, r
 use crate::backend::ContextHandle;
 use crate::backend::RenderCommand;
 use crate::sync::RwLockExt;
-use crate::types::{ColorPassOps, LoadOp};
+use crate::types::{ColorPassOps, LoadOp, StoreOp};
 use anyhow::{Context, Result};
 use windows::Win32::{
     Foundation::RECT,
@@ -38,7 +38,8 @@ struct ColorAttachmentRecord {
     msaa: Option<(ID3D12Resource, DXGI_FORMAT)>,
 }
 
-/// Leaves textures in `sampled_layout`, MSAA resources in `COMMON`.
+/// Leaves textures in `sampled_layout`; MSAA resources rest in `COMMON`,
+/// or `UNDEFINED` after `StoreOp::Discard`.
 fn resolve_msaa(
     cmd_list: &ID3D12GraphicsCommandList7,
     attachments: &[ColorAttachmentRecord],
@@ -68,15 +69,31 @@ fn resolve_msaa(
                 D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
             ),
         ];
+        // StoreOp::Discard discards only the multisample side: transition
+        // it to UNDEFINED (contents and cache writes dropped) instead of
+        // resting in COMMON. The resolve destination is kept either way.
+        let discard = attachment.ops.store == StoreOp::Discard;
         let mut after = [
             barriers::texture_barrier_full(
                 source,
                 D3D12_BARRIER_SYNC_RESOLVE,
-                D3D12_BARRIER_SYNC_ALL,
+                if discard {
+                    D3D12_BARRIER_SYNC_NONE
+                } else {
+                    D3D12_BARRIER_SYNC_ALL
+                },
                 D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,
-                D3D12_BARRIER_ACCESS_COMMON,
+                if discard {
+                    D3D12_BARRIER_ACCESS_NO_ACCESS
+                } else {
+                    D3D12_BARRIER_ACCESS_COMMON
+                },
                 D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE,
-                D3D12_BARRIER_LAYOUT_COMMON,
+                if discard {
+                    D3D12_BARRIER_LAYOUT_UNDEFINED
+                } else {
+                    D3D12_BARRIER_LAYOUT_COMMON
+                },
             ),
             barriers::texture_barrier_full(
                 &attachment.resource,
@@ -220,11 +237,17 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
         .iter()
         .map(|a| {
             let (sync, access, layout) = if a.msaa.is_some() {
-                (
-                    D3D12_BARRIER_SYNC_ALL,
-                    D3D12_BARRIER_ACCESS_COMMON,
-                    D3D12_BARRIER_LAYOUT_COMMON,
-                )
+                let resting =
+                    render_target.msaa_layout(usize::try_from(a.ops.index).unwrap_or(usize::MAX));
+                if resting == D3D12_BARRIER_LAYOUT_UNDEFINED {
+                    (
+                        D3D12_BARRIER_SYNC_NONE,
+                        D3D12_BARRIER_ACCESS_NO_ACCESS,
+                        resting,
+                    )
+                } else {
+                    (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, resting)
+                }
             } else if a.ops.load.overwrites() {
                 (
                     D3D12_BARRIER_SYNC_NONE,
@@ -380,8 +403,29 @@ pub(in crate::backend::dx12) fn record_render_pass_to_list_with_record(
 
     render_commands::record(cmd_list, &lowered, device_handle, record)?;
 
+    // StoreOp::Discard on a non-MSAA attachment: the resource is still
+    // in RENDER_TARGET layout, which DiscardResource requires.
+    for attachment in &attachments {
+        if attachment.msaa.is_none() && attachment.ops.store == StoreOp::Discard {
+            unsafe {
+                cmd_gfx.DiscardResource(&attachment.resource, None);
+            }
+        }
+    }
     let sampled_layout = super::super::shader_resource_layout(true);
     resolve_msaa(cmd_list, &attachments, sampled_layout);
+    for attachment in &attachments {
+        if attachment.msaa.is_some() {
+            render_target.set_msaa_layout(
+                usize::try_from(attachment.ops.index).unwrap_or(usize::MAX),
+                if attachment.ops.store == StoreOp::Discard {
+                    D3D12_BARRIER_LAYOUT_UNDEFINED
+                } else {
+                    D3D12_BARRIER_LAYOUT_COMMON
+                },
+            );
+        }
+    }
     let mut to_sampled: Vec<_> = attachments
         .iter()
         .filter(|a| a.msaa.is_none())

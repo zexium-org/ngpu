@@ -176,6 +176,10 @@ impl RenderPipeline {
         self.inner.depth_write_enabled()
     }
 
+    pub(super) fn depth_format(&self) -> Option<crate::types::DepthFormat> {
+        self.inner.depth_format()
+    }
+
     pub(super) fn raw(&self) -> u64 {
         self.inner.handle
     }
@@ -243,6 +247,10 @@ impl MeshPipeline {
     /// Whether depth writes are enabled; decides implicit depth-attachment use.
     pub(super) fn depth_write_enabled(&self) -> bool {
         self.inner.depth_write_enabled()
+    }
+
+    pub(super) fn depth_format(&self) -> Option<crate::types::DepthFormat> {
+        self.inner.depth_format()
     }
 
     pub(super) fn raw(&self) -> u64 {

@@ -7,8 +7,8 @@ use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::GraphicsPipelineInterface;
 use crate::slang::virtual_main::Stage;
 use crate::types::{
-    ColorTargetState, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology, SampleCount,
-    VertexBufferLayout,
+    ColorTargetState, DepthFormat, DepthStencilState, MAX_COLOR_TARGETS, PrimitiveTopology,
+    SampleCount, VertexBufferLayout,
 };
 use std::sync::Arc;
 
@@ -56,6 +56,7 @@ pub struct RenderPipeline {
     targets: Vec<ColorTargetState>,
     sample_count: SampleCount,
     depth_write_enabled: bool,
+    depth_format: Option<DepthFormat>,
 }
 
 impl RenderPipeline {
@@ -111,6 +112,10 @@ impl RenderPipeline {
     /// Whether draws write depth; classifies implicit depth-attachment use.
     pub(crate) const fn depth_write_enabled(&self) -> bool {
         self.depth_write_enabled
+    }
+
+    pub(crate) const fn depth_format(&self) -> Option<DepthFormat> {
+        self.depth_format
     }
 }
 
@@ -281,6 +286,7 @@ impl<'a> RenderPipelineBuilder<'a> {
                 .depth_stencil
                 .as_ref()
                 .is_some_and(|state| state.depth_write_enabled),
+            depth_format: self.desc.depth_stencil.as_ref().map(|state| state.format),
         })
     }
 }

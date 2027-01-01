@@ -105,6 +105,10 @@ impl CommandEncoder {
         state.set(RenderPassState::DEPTH_CLEAR, desc.depth_clear.is_some());
         state.set(RenderPassState::VALID, valid);
         RenderPass {
+            depth_format: desc
+                .colors
+                .first()
+                .and_then(|first| first.target.depth_format()),
             sample_count,
             encoder: self,
             target,

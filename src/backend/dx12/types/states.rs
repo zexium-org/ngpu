@@ -125,8 +125,11 @@ pub struct RenderTargetState {
     /// Owned by this render target, in attachment order.
     pub colors: Vec<TextureHandle>,
     pub rtv_offsets: Vec<u32>,
-    /// Resolved into `colors`; rest in `COMMON` between passes.
+    /// Resolved into `colors`; rest in `COMMON` between passes, or
+    /// `UNDEFINED` after a `StoreOp::Discard` pass.
     pub msaa: Vec<Direct3D12::ID3D12Resource>,
+    /// Resting layout per `msaa` entry, parallel to it.
+    pub msaa_last_layouts: Vec<AtomicI32>,
     pub depth_format: Option<DepthFormat>,
     pub depth_texture: Option<Direct3D12::ID3D12Resource>,
     pub dsv_offset: Option<u32>,
@@ -144,6 +147,20 @@ impl RenderTargetState {
 
     pub fn set_depth_layout(&self, layout: Direct3D12::D3D12_BARRIER_LAYOUT) {
         self.depth_last_layout.store(layout.0, Ordering::Relaxed);
+    }
+
+    pub fn msaa_layout(&self, index: usize) -> Direct3D12::D3D12_BARRIER_LAYOUT {
+        self.msaa_last_layouts
+            .get(index)
+            .map_or(Direct3D12::D3D12_BARRIER_LAYOUT_COMMON, |layout| {
+                Direct3D12::D3D12_BARRIER_LAYOUT(layout.load(Ordering::Relaxed))
+            })
+    }
+
+    pub fn set_msaa_layout(&self, index: usize, layout: Direct3D12::D3D12_BARRIER_LAYOUT) {
+        if let Some(slot) = self.msaa_last_layouts.get(index) {
+            slot.store(layout.0, Ordering::Relaxed);
+        }
     }
 }
 

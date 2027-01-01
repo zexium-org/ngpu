@@ -295,6 +295,10 @@ pub(in crate::backend::dx12) fn create_with_depth(
                 height,
                 colors,
                 rtv_offsets,
+                msaa_last_layouts: msaa
+                    .iter()
+                    .map(|_| std::sync::atomic::AtomicI32::new(D3D12_BARRIER_LAYOUT_COMMON.0))
+                    .collect(),
                 msaa,
                 depth_format,
                 depth_texture,

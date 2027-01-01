@@ -81,7 +81,11 @@ impl AccelerationStructure {
              adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
              Query device.capabilities().features.".to_string()));
         }
-        if !(max_triangles > 0 && max_vertices > 0 && vertex_stride >= 12) {
+        if !(max_triangles > 0
+            && max_vertices > 0
+            && vertex_stride >= 12
+            && vertex_stride.is_multiple_of(4))
+        {
             return Err(crate::error::NgpuError::Validation(
                 "invalid BLAS sizing".to_string(),
             ));
@@ -170,6 +174,12 @@ impl AccelerationStructure {
 
     pub(crate) fn mark_gpu_built(&self) {
         self.inner.gpu_built.store(true, Ordering::Release);
+    }
+
+    /// Whether a GPU build was recorded. Record-time only: it does not
+    /// prove the recording was submitted or has completed.
+    pub(crate) fn is_gpu_built(&self) -> bool {
+        self.inner.gpu_built.load(Ordering::Acquire)
     }
 
     /// Keep the BLASes referenced by this TLAS alive for as long as `self` lives.

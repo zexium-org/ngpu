@@ -6,7 +6,7 @@ use crate::shader::ShaderModule;
 use crate::slang::ffi::SlangStage;
 use crate::slang::graphics_link::GraphicsPipelineInterface;
 use crate::slang::virtual_main::Stage;
-use crate::types::{ColorTargetState, DepthStencilState, TextureFormat};
+use crate::types::{ColorTargetState, DepthFormat, DepthStencilState, TextureFormat};
 use std::sync::Arc;
 
 /// Mesh (+ optional amplification) pipeline; replaces the vertex stage.
@@ -17,6 +17,7 @@ pub struct MeshPipeline {
     interface: GraphicsPipelineInterface,
     target_format: TextureFormat,
     depth_write_enabled: bool,
+    depth_format: Option<DepthFormat>,
 }
 
 /// Shader modules and raster state for [`MeshPipeline::new`].
@@ -76,6 +77,10 @@ impl MeshPipeline {
     /// Whether draws with this pipeline write depth. See [`super::RenderPipeline::depth_write_enabled`].
     pub(crate) const fn depth_write_enabled(&self) -> bool {
         self.depth_write_enabled
+    }
+
+    pub(crate) const fn depth_format(&self) -> Option<DepthFormat> {
+        self.depth_format
     }
 }
 
@@ -248,6 +253,7 @@ impl<'a> MeshPipelineBuilder<'a> {
                 .depth_stencil
                 .as_ref()
                 .is_some_and(|state| state.depth_write_enabled),
+            depth_format: self.depth_stencil.as_ref().map(|state| state.format),
         })
     }
 }

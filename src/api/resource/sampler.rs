@@ -63,6 +63,11 @@ impl Sampler {
 impl crate::accel::AccelerationStructure {
     #[must_use]
     pub fn bindless_id(&self) -> Option<BindlessId> {
+        // An unbuilt structure has undefined contents; issuing an id would
+        // let a shader trace against it. Record a build first.
+        if !self.is_gpu_built() {
+            return None;
+        }
         self.handle(ResourceAccess::Read).and_then(|handle| {
             BindlessId::issue(
                 self.runtime(),
