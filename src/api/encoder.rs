@@ -6,6 +6,7 @@ use super::pipeline::ComputePipeline;
 use super::resource::{Buffer, Texture, TextureLease};
 use crate::backend::{BarrierResource, DeclaredUse, GraphCommand};
 pub use crate::barrier::{Access, Stage, Usage};
+pub use crate::barrier::{BufferUse, TextureUse};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::use_stamp::StampGuard;
@@ -22,7 +23,7 @@ mod render_pass;
 #[cfg(test)]
 mod tests;
 
-pub use accel::AccelBuild;
+pub use accel::{AccelBuild, BlasGeometry};
 pub use passes::{Bound, BoundPipeline, ComputePass, Mesh, NoPipeline, Raster, RayTracingPass};
 #[cfg(feature = "graphics")]
 pub use render_pass::{ColorAttachment, RenderPass, RenderPassDesc};
@@ -35,24 +36,25 @@ pub enum ResourceBarrier<'a> {
     Buffer {
         buffer: &'a Buffer,
         /// Use before the barrier.
-        before: Usage,
+        before: BufferUse,
         /// Use after the barrier.
-        after: Usage,
+        after: BufferUse,
     },
     Texture {
         texture: &'a Texture,
         /// Use before the barrier.
-        before: Usage,
+        before: TextureUse,
         /// Use after the barrier.
-        after: Usage,
+        after: TextureUse,
     },
 }
 
 /// Declared resource use of a dispatch/trace/draw.
 ///
 /// Via `declare_uses`, the queue derives barriers at submit (before
-/// render-pass begin). `access` may give direction only; kind is inferred
-/// from stage/resource, or specify e.g. `Access::READ | Access::SAMPLED`.
+/// render-pass begin). The declared use names direction and kind (e.g.
+/// [`TextureUse::FRAGMENT_SAMPLED_READ`]); its stage is replaced by the
+/// declaring pass's stage.
 ///
 /// With `NGPU_VALIDATION=declare` (or `all`), a dispatch/trace/draw that
 /// declares some but not all bound resources is a validation error: barriers
@@ -66,25 +68,25 @@ pub enum ResourceBarrier<'a> {
 pub enum ResourceUse<'a> {
     Buffer {
         buffer: &'a Buffer,
-        /// Access direction, optionally with kind.
-        access: Access,
+        /// Declared direction and kind; stage comes from the pass.
+        usage: BufferUse,
     },
     Texture {
         texture: &'a Texture,
-        /// Access direction, optionally with kind.
-        access: Access,
+        /// Declared direction and kind; stage comes from the pass.
+        usage: TextureUse,
     },
 }
 
 impl<'a> ResourceUse<'a> {
     #[must_use]
-    pub const fn buffer(buffer: &'a Buffer, access: Access) -> Self {
-        Self::Buffer { buffer, access }
+    pub const fn buffer(buffer: &'a Buffer, usage: BufferUse) -> Self {
+        Self::Buffer { buffer, usage }
     }
 
     #[must_use]
-    pub const fn texture(texture: &'a Texture, access: Access) -> Self {
-        Self::Texture { texture, access }
+    pub const fn texture(texture: &'a Texture, usage: TextureUse) -> Self {
+        Self::Texture { texture, usage }
     }
 }
 

@@ -202,7 +202,8 @@ impl App {
             .ok_or_else(|| NgpuError::Validation("texture has no read binding".to_owned()))?;
         let sampler_id = sampler
             .bindless_id()
-            .ok_or_else(|| NgpuError::Validation("sampler has no binding".to_owned()))?;
+            .ok_or_else(|| NgpuError::Validation("sampler has no binding".to_owned()))?
+            .erase();
 
         self.gpu = Some(Gpu {
             device,

@@ -100,8 +100,8 @@ pub(in crate::backend::dx12) fn texture_barrier_state_for_usage(
     D3D12_BARRIER_ACCESS,
     D3D12_BARRIER_LAYOUT,
 ) {
-    let resolved = usage.resolved(true);
-    if resolved.stage == Stage::PRESENT {
+    let resolved = usage;
+    if resolved.stage() == Stage::PRESENT {
         return (
             D3D12_BARRIER_SYNC_NONE,
             D3D12_BARRIER_ACCESS_NO_ACCESS,
@@ -109,8 +109,8 @@ pub(in crate::backend::dx12) fn texture_barrier_state_for_usage(
         );
     }
     let kind = resolved.kind();
-    let depth_only = resolved.stage.contains(Stage::DEPTH_STENCIL)
-        && !resolved.stage.contains(Stage::COLOR_OUTPUT);
+    let depth_only = resolved.stage().contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage().contains(Stage::COLOR_OUTPUT);
     if kind.contains(Access::ATTACHMENT) && resolved.writes() && on_direct_queue {
         if depth_only {
             return (

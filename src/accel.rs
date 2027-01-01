@@ -52,8 +52,183 @@ pub struct AccelInstance<'a> {
     pub transform: [f32; 12],
     /// 8-bit visibility mask (`0xFF` to hit everything).
     pub mask: u8,
-    /// Lower 24 bits are `InstanceCustomIndex`.
-    pub custom_index: u32,
+    pub custom_index: InstanceCustomIndex,
+}
+
+/// 24-bit `InstanceCustomIndex`; values above `0x00FF_FFFF` cannot be
+/// constructed, so record-time masking is unnecessary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct InstanceCustomIndex(u32);
+
+impl InstanceCustomIndex {
+    pub const MAX: u32 = 0x00FF_FFFF;
+    pub const ZERO: Self = Self(0);
+
+    #[must_use]
+    pub const fn try_new(value: u32) -> Option<Self> {
+        if value <= Self::MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for InstanceCustomIndex {
+    type Error = crate::error::NgpuError;
+
+    fn try_from(value: u32) -> Result<Self> {
+        Self::try_new(value).ok_or_else(|| {
+            crate::error::NgpuError::Validation(format!(
+                "instance custom index {value} exceeds 24-bit maximum {}",
+                Self::MAX
+            ))
+        })
+    }
+}
+
+/// BLAS build state: allocated, no build recorded yet.
+pub struct Unbuilt;
+/// BLAS/TLAS build state: a build was recorded into an encoder.
+/// Record-time only; it does not prove submission or completion.
+pub struct Recorded;
+
+/// Triangle BLAS with build-state proof `S` (`Unbuilt` by default).
+/// Erase to [`AccelerationStructure`] for heterogeneous storage.
+#[derive(Clone)]
+pub struct Blas<S = Unbuilt> {
+    inner: AccelerationStructure,
+    _state: std::marker::PhantomData<S>,
+}
+
+/// TLAS with build-state proof `S` (`Unbuilt` by default).
+#[derive(Clone)]
+pub struct Tlas<S = Unbuilt> {
+    inner: AccelerationStructure,
+    _state: std::marker::PhantomData<S>,
+}
+
+macro_rules! accel_wrapper {
+    ($name:ident, $kind:expr) => {
+        impl<S> $name<S> {
+            pub(crate) fn from_inner(inner: AccelerationStructure) -> Self {
+                debug_assert_eq!(inner.kind, $kind);
+                Self {
+                    inner,
+                    _state: std::marker::PhantomData,
+                }
+            }
+
+            /// Erase kind and build-state proof.
+            #[must_use]
+            pub fn erase(self) -> AccelerationStructure {
+                self.inner
+            }
+
+            #[must_use]
+            pub const fn kind(&self) -> AccelKind {
+                $kind
+            }
+
+            /// Bindless identity for slot binding.
+            #[must_use]
+            pub fn handle(&self, access: ResourceAccess) -> Option<ResourceHandle> {
+                self.inner.handle(access)
+            }
+
+            pub(crate) const fn as_erased(&self) -> &AccelerationStructure {
+                &self.inner
+            }
+
+            pub(crate) fn into_recorded(self) -> $name<Recorded> {
+                $name::from_inner(self.inner)
+            }
+        }
+    };
+}
+accel_wrapper!(Blas, AccelKind::Blas);
+accel_wrapper!(Tlas, AccelKind::Tlas);
+
+impl Blas<Unbuilt> {
+    /// Allocate an empty triangle BLAS; record a build to obtain
+    /// `Blas<Recorded>`, the only form a TLAS instance accepts.
+    ///
+    /// # Errors
+    /// Operation fails.
+    pub fn triangles(
+        device: &Runtime,
+        max_triangles: std::num::NonZeroU32,
+        max_vertices: std::num::NonZeroU32,
+        vertex_stride: u32,
+    ) -> Result<Self> {
+        Ok(Self::from_inner(AccelerationStructure::blas_triangles(
+            device,
+            max_triangles,
+            max_vertices,
+            vertex_stride,
+        )?))
+    }
+
+    /// Adopt an erased BLAS as unbuilt (conservative: a recorded build
+    /// must be re-recorded to regain the proof). `None` for a TLAS.
+    #[must_use]
+    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+        (inner.kind == AccelKind::Blas).then(|| Self::from_inner(inner))
+    }
+}
+
+impl Blas<Recorded> {
+    /// Adopt an erased BLAS whose build was already recorded through
+    /// the erased path. `None` for a TLAS or an unbuilt BLAS.
+    #[must_use]
+    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+        (inner.kind == AccelKind::Blas && inner.is_gpu_built()).then(|| Self::from_inner(inner))
+    }
+}
+
+impl Tlas<Unbuilt> {
+    /// Allocate an empty TLAS.
+    ///
+    /// # Errors
+    /// Operation fails.
+    pub fn new(device: &Runtime, max_instances: std::num::NonZeroU32) -> Result<Self> {
+        Ok(Self::from_inner(AccelerationStructure::tlas(
+            device,
+            max_instances,
+        )?))
+    }
+
+    /// Adopt an erased TLAS as unbuilt. `None` for a BLAS.
+    #[must_use]
+    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+        (inner.kind == AccelKind::Tlas).then(|| Self::from_inner(inner))
+    }
+}
+
+impl Tlas<Recorded> {
+    /// Adopt an erased TLAS whose build was already recorded.
+    /// `None` for a BLAS or an unbuilt TLAS.
+    #[must_use]
+    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+        (inner.kind == AccelKind::Tlas && inner.is_gpu_built()).then(|| Self::from_inner(inner))
+    }
+}
+
+/// One TLAS instance over a build-proven BLAS; no record-time
+/// kind or built check remains on this path.
+#[derive(Clone, Copy)]
+pub struct TypedAccelInstance<'a> {
+    pub blas: &'a Blas<Recorded>,
+    /// Row-major 3×4 affine transform (same layout as DXR / Vulkan instance desc).
+    pub transform: [f32; 12],
+    /// 8-bit visibility mask (`0xFF` to hit everything).
+    pub mask: u8,
+    pub custom_index: InstanceCustomIndex,
 }
 
 impl AccelerationStructure {
@@ -215,5 +390,14 @@ impl AccelerationStructure {
         let mut held = self.inner.held_blases.lock_unpoisoned();
         held.clear();
         held.extend(instances.iter().map(|inst| inst.blas.clone()));
+    }
+
+    pub(crate) fn retain_erased_blases(&self, blases: &[Self]) {
+        if self.kind != AccelKind::Tlas {
+            return;
+        }
+        let mut held = self.inner.held_blases.lock_unpoisoned();
+        held.clear();
+        held.extend(blases.iter().cloned());
     }
 }

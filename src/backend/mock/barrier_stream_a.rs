@@ -67,23 +67,17 @@ impl BarrierStreamBuilder {
                     .collect();
                 self.push_uses(
                     uses.iter()
-                        .map(|declared| {
-                            (
-                                (declared.resource, None),
-                                declared.usage.resolved(declared.resource.is_texture()),
-                            )
-                        })
+                        .map(|declared| ((declared.resource, None), declared.usage))
                         .collect(),
                 );
                 self.declared_for_next_dispatch = true;
             }
             GpuCommand::ResourceBarrier(barriers) => {
                 for barrier in barriers {
-                    let is_texture = barrier.resource.is_texture();
                     self.events.push(BarrierEvent::Barrier {
                         resource: barrier.resource,
-                        before: barrier.before.resolved(is_texture),
-                        after: barrier.after.resolved(is_texture),
+                        before: barrier.before,
+                        after: barrier.after,
                     });
                 }
             }

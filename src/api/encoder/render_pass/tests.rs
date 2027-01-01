@@ -1,7 +1,7 @@
 mod declare;
 mod depth;
 
-use super::super::{Access, CommandEncoder, ResourceUse};
+use super::super::{CommandEncoder, ResourceUse, TextureUse};
 use super::*;
 use crate::api::{
     ComputePipeline, ComputePipelineDesc, Device, Extent2D, MipLevels, Queue, RenderPipeline,
@@ -112,7 +112,10 @@ impl Fixture {
         let pass = encoder.begin_render_pass(&desc);
         let mut pass = pass.set_pipeline(&self.render_pipeline);
         if let Some(texture) = declared {
-            pass.declare_uses(&[ResourceUse::texture(texture, Access::Read)]);
+            pass.declare_uses(&[ResourceUse::texture(
+                texture,
+                TextureUse::FRAGMENT_SAMPLED_READ,
+            )]);
         }
         if let Some(texture) = bound {
             let id = texture
@@ -129,13 +132,13 @@ impl Fixture {
     pub(super) fn record_dispatch(
         &self,
         encoder: &mut CommandEncoder,
-        declared: Option<(&Texture, Access)>,
+        declared: Option<(&Texture, TextureUse)>,
         bound: Option<&Texture>,
     ) {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(&self.compute_pipeline);
-        if let Some((texture, access)) = declared {
-            pass.declare_uses(&[ResourceUse::texture(texture, access)]);
+        if let Some((texture, usage)) = declared {
+            pass.declare_uses(&[ResourceUse::texture(texture, usage)]);
         }
         if let Some(texture) = bound {
             let id = texture

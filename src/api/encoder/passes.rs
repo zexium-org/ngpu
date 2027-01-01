@@ -58,7 +58,10 @@ impl<'a, S> ComputePass<'a, S> {
 
     /// Bind `pipeline`, returning the bound pass. Rebinding a bound
     /// pass replaces the pipeline the same way.
-    pub fn set_pipeline(mut self, pipeline: &ComputePipeline) -> ComputePass<'a, BoundPipeline> {
+    pub fn set_pipeline<Sig: super::super::PipelineSignature>(
+        mut self,
+        pipeline: &ComputePipeline<Sig>,
+    ) -> ComputePass<'a, Bound<Sig>> {
         let outcome = pipeline.check_runtime(&self.encoder.runtime);
         if self.encoder.check(outcome) {
             self.encoder.hold(pipeline.keepalive());
@@ -73,7 +76,7 @@ impl<'a, S> ComputePass<'a, S> {
     }
 }
 
-impl ComputePass<'_, BoundPipeline> {
+impl<Sig: super::super::PipelineSignature> ComputePass<'_, Bound<Sig>> {
     /// Set push constants (user words, e.g. `BindlessId::get` values).
     /// Empty records nothing; persists until the next set. The word
     /// count is capped by [`PushWords`] at compile time.
@@ -92,6 +95,21 @@ impl ComputePass<'_, BoundPipeline> {
             .bind(resources, words.as_slice(), &self.expected);
     }
 
+    /// Set bindings matching the pipeline signature proven at
+    /// creation. No category/access branches run; device identity
+    /// and lease expiry are still validated. For the erased
+    /// signature this falls back to record-time kind validation.
+    pub fn set_bindings_typed<const N: usize>(
+        &mut self,
+        resources: Sig::Bindings,
+        words: PushWords<N>,
+    ) {
+        let erased = Sig::erase(resources);
+        let expected: &[Option<(crate::types::ResourceCategory, crate::types::ResourceAccess)>] =
+            if Sig::PROVEN { &[] } else { &self.expected };
+        self.encoder.bind(&erased, words.as_slice(), expected);
+    }
+
     /// Dispatch with explicit workgroup counts.
     ///
     /// Each dimension is a [`WorkgroupCount`], so the portable
@@ -108,6 +126,36 @@ impl ComputePass<'_, BoundPipeline> {
     }
 
     /// Dispatch with workgroup counts from 3x`u32` (x, y, z) in `buffer`.
+    /// Indirect dispatch from a slice proven 4-byte aligned and at
+    /// least 12 bytes (the 3×`u32` counts); no alignment or range
+    /// check remains.
+    pub fn dispatch_workgroups_indirect_slice<K: super::super::resource::BufferKindMarker>(
+        &mut self,
+        slice: &super::super::range::BufferSlice<'_, K, 4>,
+    ) {
+        let buffer = slice.buffer();
+        if !self
+            .encoder
+            .check(buffer.check_runtime(&self.encoder.runtime))
+        {
+            return;
+        }
+        if slice.len() < 12 {
+            self.encoder
+                .fail_validation("dispatch_workgroups_indirect_slice needs at least 12 bytes");
+            return;
+        }
+        self.encoder.hold(buffer.keepalive());
+        self.encoder
+            .check_dispatch_declares("dispatch", Some(BarrierResource::Buffer(buffer.raw())));
+        self.encoder.flush_declared_uses();
+        self.encoder.push(GpuCommand::DispatchIndirect {
+            label: None,
+            buffer: buffer.raw(),
+            offset: slice.offset(),
+        });
+    }
+
     pub fn dispatch_workgroups_indirect(&mut self, buffer: &Buffer, offset: u64) {
         if !self.encoder.check_buffer(buffer) {
             return;

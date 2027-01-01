@@ -49,7 +49,7 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
 
     // Same for samplers.
     let sampler = device.create_sampler(&crate::types::SamplerDesc::default())?;
-    let wrong = sampler.bindless_id().expect("sampler bindless id");
+    let wrong = sampler.bindless_id().expect("sampler bindless id").erase();
     assert!(record_binding(&device, &pipeline, wrong).is_err());
     Ok(())
 }
@@ -79,7 +79,7 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
                 let uses: Vec<_> = buffers
                     .iter()
                     .take(declared)
-                    .map(|buffer| ResourceUse::buffer(buffer, Access::Write))
+                    .map(|buffer| ResourceUse::buffer(buffer, BufferUse::COMPUTE_STORAGE_WRITE))
                     .collect();
                 pass.declare_uses(&uses);
             }
@@ -128,8 +128,8 @@ fn declare_miss_bound_set_persists_across_dispatches() -> Result<()> {
         let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
         pass.declare_uses(&[
-            ResourceUse::buffer(&a, Access::Write),
-            ResourceUse::buffer(&b, Access::Write),
+            ResourceUse::buffer(&a, BufferUse::COMPUTE_STORAGE_WRITE),
+            ResourceUse::buffer(&b, BufferUse::COMPUTE_STORAGE_WRITE),
         ]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
@@ -138,7 +138,7 @@ fn declare_miss_bound_set_persists_across_dispatches() -> Result<()> {
         );
         // Bindings persist; declaring only a for the second dispatch
         // leaves b undeclared.
-        pass.declare_uses(&[ResourceUse::buffer(&a, Access::Write)]);
+        pass.declare_uses(&[ResourceUse::buffer(&a, BufferUse::COMPUTE_STORAGE_WRITE)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
             crate::types::WorkgroupCount::ONE,
@@ -163,9 +163,9 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
             let pass = encoder.begin_compute_pass(None);
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
-            let mut uses = vec![ResourceUse::buffer(&data, Access::Write)];
+            let mut uses = vec![ResourceUse::buffer(&data, BufferUse::COMPUTE_STORAGE_WRITE)];
             if declare_args {
-                uses.push(ResourceUse::buffer(&args, Access::READ | Access::INDIRECT));
+                uses.push(ResourceUse::buffer(&args, BufferUse::INDIRECT_READ));
             }
             pass.declare_uses(&uses);
             pass.dispatch_workgroups_indirect(&args, 0);
@@ -263,7 +263,7 @@ fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
             blas: &blas,
             transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             mask: 0xFF,
-            custom_index: 0,
+            custom_index: crate::api::InstanceCustomIndex::ZERO,
         }],
     });
     assert!(encoder.finish().is_err());

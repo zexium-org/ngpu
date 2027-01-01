@@ -2,7 +2,7 @@ use super::super::Result;
 use super::super::queue::Queue;
 use super::super::resource::Texture;
 use super::Surface;
-use crate::api::{Access, Device, ResourceBarrier, ResourceUse, Stage, TextureDataLayout, Usage};
+use crate::api::{Device, ResourceBarrier, ResourceUse, TextureDataLayout, TextureUse};
 use crate::backend::BarrierResource;
 use crate::error::{NgpuError, SurfaceError};
 use crate::types::{PresentMode, SurfaceConfig};
@@ -107,14 +107,8 @@ fn assert_clone_expired(device: &Device, queue: &Queue, texture: &Texture) {
     let mut encoder = device.create_command_encoder(None);
     encoder.barrier(&[ResourceBarrier::Texture {
         texture,
-        before: Usage {
-            access: Access::Write,
-            stage: Stage::Compute,
-        },
-        after: Usage {
-            access: Access::Read,
-            stage: Stage::Compute,
-        },
+        before: TextureUse::COMPUTE_STORAGE_WRITE,
+        after: TextureUse::COMPUTE_SHADER_READ,
     }]);
     assert!(encoder.finish().is_err());
     let region = TextureDataLayout {
@@ -140,14 +134,8 @@ fn cloned_texture_expires_on_present_and_recorded_work_cannot_submit() -> Result
     let mut encoder = device.create_command_encoder(None);
     encoder.barrier(&[ResourceBarrier::Texture {
         texture: &clone,
-        before: Usage {
-            access: Access::Write,
-            stage: Stage::Compute,
-        },
-        after: Usage {
-            access: Access::Read,
-            stage: Stage::Compute,
-        },
+        before: TextureUse::COMPUTE_STORAGE_WRITE,
+        after: TextureUse::COMPUTE_SHADER_READ,
     }]);
     let recorded = encoder.finish()?;
 
@@ -208,7 +196,10 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
         {
             let pass = encoder.begin_compute_pass(None);
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
+            pass.declare_uses(&[ResourceUse::texture(
+                texture,
+                TextureUse::COMPUTE_STORAGE_WRITE,
+            )]);
             pass.dispatch_workgroups(
                 crate::types::WorkgroupCount::ONE,
                 crate::types::WorkgroupCount::ONE,
@@ -281,7 +272,10 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
             if let Some(texture) = texture {
-                pass.declare_uses(&[ResourceUse::texture(texture, Access::Write)]);
+                pass.declare_uses(&[ResourceUse::texture(
+                    texture,
+                    TextureUse::COMPUTE_STORAGE_WRITE,
+                )]);
             }
             pass.dispatch_workgroups(
                 crate::types::WorkgroupCount::ONE,

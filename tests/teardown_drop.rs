@@ -10,7 +10,7 @@
 //! which stage never completed; bisect by drop order from there.
 
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage,
+    BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse,
     ComputePipeline, ComputePipelineDesc, Device, Instance, MemoryPlacement, NgpuError, Queue,
     RequestAdapterOptions, ResourceAccess, Result, RuntimeDescriptor, ShaderDesc,
 };
@@ -88,7 +88,7 @@ fn dispatch(rig: &Rig, pipeline: &ComputePipeline, buffer: &Buffer) -> Result<()
         let mut pass = encoder.begin_compute_pass(Some("double"));
         pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
             buffer,
-            Access::READ | Access::WRITE,
+            BufferUse::COMPUTE_STORAGE_WRITE,
         )]);
         let mut pass = pass.set_pipeline(pipeline);
         pass.set_bindings(&[read_write_binding(buffer)?], ngpu::api::PushWords::EMPTY);

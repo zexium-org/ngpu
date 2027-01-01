@@ -1,9 +1,9 @@
 use super::super::*;
 use super::{Queue, SubmissionIndex};
 use crate::api::{
-    Access, BufferDesc, BufferKindDesc, BufferUsage, ComputePipeline, ComputePipelineDesc, Device,
-    Extent2D, MemoryPlacement, MipLevels, ResourceUse, ShaderDesc, StorageFormat, TextureDesc,
-    TextureKindDesc,
+    BufferDesc, BufferKindDesc, BufferUsage, BufferUse, ComputePipeline, ComputePipelineDesc,
+    Device, Extent2D, MemoryPlacement, MipLevels, ResourceUse, ShaderDesc, StorageFormat,
+    TextureDesc, TextureKindDesc, TextureUse,
 };
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, ResourceBarrier};
 use crate::barrier::{Usage, UsageTracker};
@@ -39,13 +39,13 @@ pub(super) fn submit_declared_buffer(
     device: &Device,
     queue: &Queue,
     buffer: &Buffer,
-    access: Access,
+    usage: BufferUse,
 ) -> Result<()> {
     let mut encoder = device.create_command_encoder(None);
     {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(&pipeline(device)?);
-        pass.declare_uses(&[ResourceUse::buffer(buffer, access)]);
+        pass.declare_uses(&[ResourceUse::buffer(buffer, usage)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
             crate::types::WorkgroupCount::ONE,
@@ -60,22 +60,22 @@ pub(super) fn submit_declared_texture(
     device: &Device,
     queue: &Queue,
     texture: &Texture,
-    access: Access,
+    usage: TextureUse,
 ) -> Result<()> {
-    let _ = queue.submit([record_declared_texture(device, texture, access)?])?;
+    let _ = queue.submit([record_declared_texture(device, texture, usage)?])?;
     Ok(())
 }
 
 pub(super) fn record_declared_texture(
     device: &Device,
     texture: &Texture,
-    access: Access,
+    usage: TextureUse,
 ) -> Result<CommandBuffer> {
     let mut encoder = device.create_command_encoder(None);
     {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(&pipeline(device)?);
-        pass.declare_uses(&[ResourceUse::texture(texture, access)]);
+        pass.declare_uses(&[ResourceUse::texture(texture, usage)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
             crate::types::WorkgroupCount::ONE,

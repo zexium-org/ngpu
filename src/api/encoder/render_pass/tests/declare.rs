@@ -1,4 +1,4 @@
-use super::super::super::{Access, ResourceUse, Stage, Usage};
+use super::super::super::{ResourceUse, Stage, TextureUse};
 use super::super::*;
 use super::{make_fixture, make_fixture_with, texture};
 use crate::api::Result;
@@ -56,10 +56,8 @@ fn declare_uses_emits_marker_before_segment_with_attachments() -> Result<()> {
         ] if uses.len() == 1
             && uses[0].resource == BarrierResource::Texture(sampled.raw())
             && uses[0].usage
-                == (Usage {
-                    access: Access::READ | Access::SAMPLED,
-                    stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
-                })
+                == TextureUse::FRAGMENT_SAMPLED_READ
+                    .at_stage(Stage::VERTEX | Stage::FRAGMENT | Stage::MESH)
             && attachments.as_slice() == [attachment.raw()]
     ));
 
@@ -79,7 +77,10 @@ fn declare_uses_emits_marker_before_segment_with_attachments() -> Result<()> {
         };
         let pass = encoder.begin_render_pass(&desc);
         let mut pass = pass.set_pipeline(&fixture.render_pipeline);
-        pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
+        pass.declare_uses(&[ResourceUse::texture(
+            &sampled,
+            TextureUse::FRAGMENT_SAMPLED_READ,
+        )]);
     }
     assert!(encoder.finish().is_err());
     Ok(())
@@ -145,9 +146,15 @@ fn declare_miss_render_checks_pass_union() -> Result<()> {
             };
             let pass = encoder.begin_render_pass(&desc);
             let mut pass = pass.set_pipeline(&fixture.render_pipeline);
-            let mut uses = vec![ResourceUse::texture(&sampled, Access::Read)];
+            let mut uses = vec![ResourceUse::texture(
+                &sampled,
+                TextureUse::FRAGMENT_SAMPLED_READ,
+            )];
             if declare_other_first {
-                uses.push(ResourceUse::texture(&other, Access::Read));
+                uses.push(ResourceUse::texture(
+                    &other,
+                    TextureUse::FRAGMENT_SAMPLED_READ,
+                ));
             }
             pass.declare_uses(&uses);
             let id = sampled
@@ -158,7 +165,10 @@ fn declare_miss_render_checks_pass_union() -> Result<()> {
                 crate::types::DrawRange::count(3),
                 crate::types::DrawRange::count(1),
             );
-            pass.declare_uses(&[ResourceUse::texture(&sampled, Access::Read)]);
+            pass.declare_uses(&[ResourceUse::texture(
+                &sampled,
+                TextureUse::FRAGMENT_SAMPLED_READ,
+            )]);
             let id = other
                 .bindless_id(ResourceAccess::Read, 0)
                 .expect("other bindless id");
@@ -185,7 +195,7 @@ fn submit_render_then_compute_sampled_read_derives_barrier() -> Result<()> {
     fixture.record_draw(&mut encoder, None, None);
     fixture.record_dispatch(
         &mut encoder,
-        Some((&attachment, Access::READ | Access::SAMPLED)),
+        Some((&attachment, TextureUse::COMPUTE_SAMPLED_READ)),
         Some(&attachment),
     );
     let _ = fixture.queue.submit([encoder.finish()?])?;
@@ -199,11 +209,15 @@ fn submit_compute_write_then_render_declared_read_derives_barrier() -> Result<()
 
     // Compute write -> render declared read -> compute declared read.
     let mut encoder = fixture.device.create_command_encoder(None);
-    fixture.record_dispatch(&mut encoder, Some((&sampled, Access::Write)), None);
+    fixture.record_dispatch(
+        &mut encoder,
+        Some((&sampled, TextureUse::COMPUTE_STORAGE_WRITE)),
+        None,
+    );
     fixture.record_draw(&mut encoder, Some(&sampled), Some(&sampled));
     fixture.record_dispatch(
         &mut encoder,
-        Some((&sampled, Access::READ | Access::SAMPLED)),
+        Some((&sampled, TextureUse::COMPUTE_SAMPLED_READ)),
         Some(&sampled),
     );
     let _ = fixture.queue.submit([encoder.finish()?])?;
@@ -224,7 +238,11 @@ fn submit_missing_declaration_is_rejected_by_mock_validation() -> Result<()> {
     let fixture = make_fixture()?;
     let sampled = texture(&fixture.device)?;
     let mut encoder = fixture.device.create_command_encoder(None);
-    fixture.record_dispatch(&mut encoder, Some((&sampled, Access::Write)), None);
+    fixture.record_dispatch(
+        &mut encoder,
+        Some((&sampled, TextureUse::COMPUTE_STORAGE_WRITE)),
+        None,
+    );
     fixture.record_draw(&mut encoder, None, Some(&sampled));
     assert!(fixture.queue.submit([encoder.finish()?]).is_err());
     Ok(())

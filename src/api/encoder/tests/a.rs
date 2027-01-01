@@ -16,14 +16,8 @@ fn records_in_order_and_defers_validation_errors() -> Result<()> {
     encoder.copy_buffer_to_buffer(&a, 0, &b, 0, 64);
     encoder.barrier(&[ResourceBarrier::Buffer {
         buffer: &b,
-        before: Usage {
-            access: Access::Write,
-            stage: Stage::Transfer,
-        },
-        after: Usage {
-            access: Access::Read,
-            stage: Stage::Compute,
-        },
+        before: BufferUse::COPY_WRITE,
+        after: BufferUse::COMPUTE_SHADER_READ,
     }]);
     let recorded = encoder.finish()?;
     assert!(matches!(
@@ -103,25 +97,25 @@ fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
     // Read->read with unchanged kind is dropped.
     encoder.barrier(&[ResourceBarrier::Buffer {
         buffer: &a,
-        before: Usage::COMPUTE_STORAGE_READ,
-        after: Usage::VERTEX_STORAGE_READ,
+        before: BufferUse::COMPUTE_STORAGE_READ,
+        after: BufferUse::VERTEX_STORAGE_READ,
     }]);
     encoder.barrier(&[ResourceBarrier::Buffer {
         buffer: &a,
-        before: Usage::COPY_WRITE,
-        after: Usage::COMPUTE_STORAGE_READ,
+        before: BufferUse::COPY_WRITE,
+        after: BufferUse::COMPUTE_STORAGE_READ,
     }]);
     // Adjacent barriers merge: oldest before, union after.
     encoder.barrier(&[
         ResourceBarrier::Buffer {
             buffer: &a,
-            before: Usage::COMPUTE_STORAGE_READ,
-            after: Usage::VERTEX_STORAGE_READ,
+            before: BufferUse::COMPUTE_STORAGE_READ,
+            after: BufferUse::VERTEX_STORAGE_READ,
         },
         ResourceBarrier::Buffer {
             buffer: &b,
-            before: Usage::COPY_WRITE,
-            after: Usage::COMPUTE_STORAGE_WRITE,
+            before: BufferUse::COPY_WRITE,
+            after: BufferUse::COMPUTE_STORAGE_WRITE,
         },
     ]);
     let recorded = encoder.finish()?;
@@ -141,17 +135,6 @@ fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
     );
     assert_eq!(barriers[1].after, Usage::COMPUTE_STORAGE_WRITE);
 
-    // Invalid usage is a validation error.
-    let mut invalid = device.create_command_encoder(None);
-    invalid.barrier(&[ResourceBarrier::Buffer {
-        buffer: &a,
-        before: Usage {
-            access: Access::READ | Access::WRITE | Access::SAMPLED,
-            stage: Stage::COMPUTE,
-        },
-        after: Usage::COMPUTE_STORAGE_READ,
-    }]);
-    assert!(invalid.finish().is_err());
     Ok(())
 }
 
@@ -172,7 +155,10 @@ fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     let mut encoder = device.create_command_encoder(None);
     let pass = encoder.begin_compute_pass(None);
     let mut pass = pass.set_pipeline(&pipeline);
-    pass.declare_uses(&[ResourceUse::buffer(&target, Access::Write)]);
+    pass.declare_uses(&[ResourceUse::buffer(
+        &target,
+        BufferUse::COMPUTE_STORAGE_WRITE,
+    )]);
     pass.dispatch_workgroups(
         crate::types::WorkgroupCount::ONE,
         crate::types::WorkgroupCount::ONE,
@@ -193,7 +179,7 @@ fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     // Unconsumed declarations error at finish.
     let mut encoder = device.create_command_encoder(None);
     let mut pass = encoder.begin_compute_pass(None);
-    pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
+    pass.declare_uses(&[ResourceUse::buffer(&target, BufferUse::COMPUTE_SHADER_READ)]);
     let _ = &pass;
     assert!(encoder.finish().is_err());
     Ok(())

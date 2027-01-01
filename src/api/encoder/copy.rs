@@ -1,7 +1,10 @@
 use super::super::Result;
 use super::super::pipeline::{ComputePipeline, ComputePipelineDesc};
-use super::super::resource::{Buffer, Texture, TextureDataLayout};
-use super::{CommandBuffer, CommandEncoder, ResourceBarrier, TextureCopyRegion, Usage};
+use super::super::range::{BufferSlice, TextureRegion as ProvenTextureRegion};
+use super::super::resource::{
+    Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker,
+};
+use super::{CommandBuffer, CommandEncoder, ResourceBarrier, TextureCopyRegion, TextureUse};
 use crate::backend::{GpuCommand, TextureRegion};
 use crate::error::NgpuError;
 #[cfg(feature = "graphics")]
@@ -304,12 +307,12 @@ impl CommandEncoder {
                 return;
             };
             // Both mip operands are storage and the barrier is whole-texture, so
-            // `after` must stay Write; Compute/Read would move the texture to a
+            // `after` must stay a storage write; a sampled read would move it to a
             // sampled layout (DX12 SRV) just before the UAV dispatch writes dst.
             self.barrier(&[ResourceBarrier::Texture {
                 texture,
-                before: Usage::COMPUTE_STORAGE_WRITE,
-                after: Usage::COMPUTE_STORAGE_WRITE,
+                before: TextureUse::COMPUTE_STORAGE_WRITE,
+                after: TextureUse::COMPUTE_STORAGE_WRITE,
             }]);
             let pass = self.begin_compute_pass(Some("generate_mipmaps"));
             let mut pass = pass.set_pipeline(&pipeline);
@@ -428,14 +431,14 @@ impl CommandEncoder {
 
     /// Record a buffer-range copy to host-visible staging (for
     /// `Queue::read_buffer`); caller validates the range.
-    pub(in super::super) fn copy_buffer_to_staging(
+    pub(in super::super) fn copy_buffer_to_staging<K: BufferKindMarker>(
         &mut self,
-        src: &Buffer,
+        src: &Buffer<K>,
         src_offset: u64,
         staging: u64,
         size: u64,
     ) {
-        if !self.check_buffer(src) {
+        if !self.check(src.check_runtime(&self.runtime)) {
             return;
         }
         self.hold(src.keepalive());
@@ -445,6 +448,175 @@ impl CommandEncoder {
             dst: staging,
             dst_offset: 0,
             size,
+        });
+    }
+
+    /// Copy between range-proven slices; lengths must match. No
+    /// range check runs here (proven at slice construction); device
+    /// identity, emptiness, and same-buffer overlap still validate.
+    pub fn copy_slice_to_slice<K: BufferKindMarker, L: BufferKindMarker>(
+        &mut self,
+        src: &BufferSlice<'_, K>,
+        dst: &BufferSlice<'_, L>,
+    ) {
+        if !self.check(src.buffer().check_runtime(&self.runtime))
+            || !self.check(dst.buffer().check_runtime(&self.runtime))
+        {
+            return;
+        }
+        if src.len() != dst.len() || src.is_empty() {
+            self.fail_validation("copy_slice_to_slice requires equal nonzero lengths");
+            return;
+        }
+        if src.buffer().raw() == dst.buffer().raw()
+            && src.offset() < dst.offset().saturating_add(src.len())
+            && dst.offset() < src.offset().saturating_add(src.len())
+        {
+            self.fail_validation("copy_slice_to_slice ranges overlap within the same buffer");
+            return;
+        }
+        self.hold(src.buffer().keepalive());
+        self.hold(dst.buffer().keepalive());
+        self.push(GpuCommand::CopyBuffer {
+            src: src.buffer().raw(),
+            src_offset: src.offset(),
+            dst: dst.buffer().raw(),
+            dst_offset: dst.offset(),
+            size: src.len(),
+        });
+    }
+
+    /// Upload host data into a range-proven slice; `data` must fill
+    /// the slice exactly (subslice first for a partial write).
+    /// Ordering caveats as [`Self::write_buffer`].
+    pub fn write_slice<K: BufferKindMarker>(&mut self, dst: &BufferSlice<'_, K>, data: &[u8]) {
+        self.write_slice_owned(dst, Arc::from(data));
+    }
+
+    /// [`Self::write_slice`] with owned data.
+    pub fn write_slice_owned<K: BufferKindMarker>(
+        &mut self,
+        dst: &BufferSlice<'_, K>,
+        data: Arc<[u8]>,
+    ) {
+        if !self.check(dst.buffer().check_runtime(&self.runtime)) {
+            return;
+        }
+        if u64::try_from(data.len()).ok() != Some(dst.len()) {
+            self.fail_validation("write_slice data must fill the slice exactly");
+            return;
+        }
+        if data.is_empty() {
+            return;
+        }
+        self.hold(dst.buffer().keepalive());
+        self.push(GpuCommand::WriteBuffer {
+            buffer: dst.buffer().raw(),
+            offset: dst.offset(),
+            data,
+        });
+    }
+
+    /// Zero a slice proven 4-byte aligned in offset and length
+    /// ([`BufferSlice::try_aligned`]); no alignment or range check
+    /// remains. Synchronization as [`Self::clear_buffer`].
+    pub fn clear_slice<K: BufferKindMarker>(&mut self, slice: &BufferSlice<'_, K, 4>) {
+        if !self.check(slice.buffer().check_runtime(&self.runtime)) {
+            return;
+        }
+        if slice.is_empty() {
+            self.fail_validation("clear_slice size must be non-zero");
+            return;
+        }
+        self.hold(slice.buffer().keepalive());
+        self.push(GpuCommand::ClearBuffer {
+            buffer: slice.buffer().raw(),
+            offset: slice.offset(),
+            size: slice.len(),
+        });
+    }
+
+    /// Upload host data into a proven texture region; `data` must be
+    /// exactly the region's tightly packed byte size.
+    pub fn write_texture_region<K: TextureKindMarker>(
+        &mut self,
+        region: &ProvenTextureRegion<'_, K>,
+        data: &[u8],
+    ) {
+        if !self.check(region.texture().check_runtime(&self.runtime)) {
+            return;
+        }
+        if u64::try_from(data.len()).ok() != Some(region.bytes()) {
+            self.fail_validation("write_texture_region data must fill the region exactly");
+            return;
+        }
+        self.hold(region.texture().keepalive());
+        self.push(GpuCommand::WriteTextureRegion {
+            texture: region.texture().raw(),
+            region: region.layout().into(),
+            data: Arc::from(data),
+        });
+    }
+
+    /// Copy a range-proven buffer slice into a proven texture
+    /// region; slice length must equal the region byte size.
+    pub fn copy_slice_to_texture_region<K: BufferKindMarker, L: TextureKindMarker>(
+        &mut self,
+        src: &BufferSlice<'_, K>,
+        dst: &ProvenTextureRegion<'_, L>,
+    ) {
+        if !self.check(src.buffer().check_runtime(&self.runtime))
+            || !self.check(dst.texture().check_runtime(&self.runtime))
+        {
+            return;
+        }
+        if src.len() != dst.bytes() {
+            self.fail_validation("copy_slice_to_texture_region length must equal region bytes");
+            return;
+        }
+        self.hold(src.buffer().keepalive());
+        self.hold(dst.texture().keepalive());
+        self.push(GpuCommand::CopyBufferToTexture {
+            src: src.buffer().raw(),
+            src_offset: src.offset(),
+            src_row_pitch: 0,
+            dst: dst.texture().raw(),
+            region: dst.layout().into(),
+        });
+    }
+
+    /// Copy between proven texture regions (any mip levels);
+    /// extents and formats must match and textures must differ.
+    pub fn copy_region_to_region<K: TextureKindMarker, L: TextureKindMarker>(
+        &mut self,
+        src: &ProvenTextureRegion<'_, K>,
+        dst: &ProvenTextureRegion<'_, L>,
+    ) {
+        if !self.check(src.texture().check_runtime(&self.runtime))
+            || !self.check(dst.texture().check_runtime(&self.runtime))
+        {
+            return;
+        }
+        let (src_layout, dst_layout) = (src.layout(), dst.layout());
+        if src_layout.width != dst_layout.width || src_layout.height != dst_layout.height {
+            self.fail_validation("copy_region_to_region requires equal extents");
+            return;
+        }
+        if src.texture().raw() == dst.texture().raw() {
+            self.fail_validation("copy_region_to_region requires distinct textures");
+            return;
+        }
+        if src.texture().format() != dst.texture().format() {
+            self.fail_validation("copy_region_to_region requires equal formats");
+            return;
+        }
+        self.hold(src.texture().keepalive());
+        self.hold(dst.texture().keepalive());
+        self.push(GpuCommand::CopyTextureRegion {
+            src: src.texture().raw(),
+            src_region: src_layout.into(),
+            dst: dst.texture().raw(),
+            dst_region: dst_layout.into(),
         });
     }
 

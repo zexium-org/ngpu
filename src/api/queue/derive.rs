@@ -100,7 +100,7 @@ pub(super) fn derive_barriers(
                         if own_attachment
                             && declared
                                 .usage
-                                .access
+                                .access()
                                 .intersects(Access::SAMPLED | Access::STORAGE)
                         {
                             return Err(NgpuError::Validation(
@@ -334,11 +334,7 @@ pub(super) fn record_implicit_uses(
             index_buffer,
             ..
         }) => {
-            let read = Usage {
-                access: crate::barrier::Access::Read,
-                stage: crate::barrier::Stage::ACCEL_BUILD,
-            }
-            .resolved(false);
+            let read = Usage::ACCEL_BUILD_READ;
             tracker.record_implicit_use(&buffer(vertex_buffer), read);
             if let Some(index_buffer) = index_buffer {
                 tracker.record_implicit_use(&buffer(index_buffer), read);

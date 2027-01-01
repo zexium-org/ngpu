@@ -1,37 +1,22 @@
-use super::{CommandEncoder, ResourceBarrier, ResourceUse, Stage, Usage};
+use super::{CommandEncoder, ResourceBarrier, ResourceUse, Stage};
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, coalesce_barriers};
 
 impl CommandEncoder {
     /// Insert explicit barriers.
     ///
-    /// Uses are validated; unspecified kinds are inferred from the resource. Adjacent
-    /// barriers merge (same resource: oldest `before`, union `after`); read->read with
-    /// unchanged kind drops.
+    /// Adjacent barriers merge (same resource: oldest `before`, union
+    /// `after`); read->read with unchanged kind drops.
     pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_>]) {
         if barriers.is_empty() {
             return;
         }
         for barrier in barriers {
-            let (valid, before, after) = match barrier {
-                ResourceBarrier::Buffer {
-                    buffer,
-                    before,
-                    after,
-                } => (self.check_buffer(buffer), *before, *after),
-                ResourceBarrier::Texture {
-                    texture,
-                    before,
-                    after,
-                } => (self.check_texture(texture), *before, *after),
+            let valid = match barrier {
+                ResourceBarrier::Buffer { buffer, .. } => self.check_buffer(buffer),
+                ResourceBarrier::Texture { texture, .. } => self.check_texture(texture),
             };
             if !valid {
                 return;
-            }
-            for usage in [before, after] {
-                if let Err(reason) = usage.validate() {
-                    self.fail_validation(reason);
-                    return;
-                }
             }
         }
         let lowered: Vec<_> = barriers
@@ -60,8 +45,8 @@ impl CommandEncoder {
             } => (
                 BarrierResource::Buffer(buffer.raw()),
                 buffer.keepalive(),
-                before,
-                after,
+                before.usage(),
+                after.usage(),
             ),
             ResourceBarrier::Texture {
                 texture,
@@ -70,16 +55,15 @@ impl CommandEncoder {
             } => (
                 BarrierResource::Texture(texture.raw()),
                 texture.keepalive(),
-                before,
-                after,
+                before.usage(),
+                after.usage(),
             ),
         };
         self.hold(keepalive);
-        let is_texture = resource.is_texture();
         crate::backend::ResourceBarrier {
             resource,
-            before: before.resolved(is_texture),
-            after: after.resolved(is_texture),
+            before,
+            after,
         }
     }
 
@@ -90,7 +74,7 @@ impl CommandEncoder {
         self.declared_uses = staged;
     }
 
-    /// Validate/resolve declared uses into `out`; render passes emit them
+    /// Stage declared uses into `out` at the pass stage; render passes emit them
     /// as a pre-pass marker at finalization.
     pub(in super::super) fn stage_declared_uses_into(
         &mut self,
@@ -99,38 +83,30 @@ impl CommandEncoder {
         stage: Stage,
     ) {
         for declared in uses {
-            let (resource, keepalive, access) = match *declared {
-                ResourceUse::Buffer { buffer, access } => {
+            let (resource, keepalive, usage) = match *declared {
+                ResourceUse::Buffer { buffer, usage } => {
                     if !self.check_buffer(buffer) {
                         return;
                     }
                     (
                         BarrierResource::Buffer(buffer.raw()),
                         buffer.keepalive(),
-                        access,
+                        usage.at_stage(stage),
                     )
                 }
-                ResourceUse::Texture { texture, access } => {
+                ResourceUse::Texture { texture, usage } => {
                     if !self.check_texture(texture) {
                         return;
                     }
                     (
                         BarrierResource::Texture(texture.raw()),
                         texture.keepalive(),
-                        access,
+                        usage.at_stage(stage),
                     )
                 }
             };
-            let usage = Usage { access, stage };
-            if let Err(reason) = usage.validate() {
-                self.fail_validation(reason);
-                return;
-            }
             self.hold(keepalive);
-            out.push(DeclaredUse {
-                resource,
-                usage: usage.resolved(resource.is_texture()),
-            });
+            out.push(DeclaredUse { resource, usage });
         }
     }
 

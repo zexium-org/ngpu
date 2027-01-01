@@ -71,14 +71,14 @@ enum ReadLayout {
 }
 
 fn read_layout(usage: Usage) -> ReadLayout {
-    let resolved = usage.resolved(true);
-    if resolved.stage.contains(Stage::PRESENT) {
+    let resolved = usage;
+    if resolved.stage().contains(Stage::PRESENT) {
         return ReadLayout::Present;
     }
     let kind = resolved.kind();
     if kind.contains(Access::ATTACHMENT)
-        && resolved.stage.contains(Stage::DEPTH_STENCIL)
-        && !resolved.stage.contains(Stage::COLOR_OUTPUT)
+        && resolved.stage().contains(Stage::DEPTH_STENCIL)
+        && !resolved.stage().contains(Stage::COLOR_OUTPUT)
     {
         return ReadLayout::DepthRead;
     }

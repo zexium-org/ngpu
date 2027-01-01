@@ -3,10 +3,10 @@
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage,
+    BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse,
     ColorAttachment, ComputePipeline, ComputePipelineDesc, Device, Maintain, MemoryPlacement,
-    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage,
-    SubmissionIndex, Usage,
+    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc,
+    SubmissionIndex,
 };
 use ngpu::api::{
     Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
@@ -45,10 +45,6 @@ fn binding(buffer: &Buffer, access: ResourceAccess) -> Result<BindlessId> {
     buffer
         .bindless_id(access)
         .ok_or_else(|| NgpuError::Validation(format!("buffer has no {access:?} binding")))
-}
-
-const fn usage(access: Access, stage: Stage) -> Usage {
-    Usage { access, stage }
 }
 
 fn initial_particles() -> Vec<Particle> {
@@ -214,8 +210,8 @@ impl RenderState {
         let mut encoder = self.device.create_command_encoder(Some("particles"));
         encoder.barrier(&[ResourceBarrier::Buffer {
             buffer: particles,
-            before: usage(Access::Read, Stage::Render),
-            after: usage(Access::Write, Stage::Compute),
+            before: BufferUse::VERTEX_STORAGE_READ,
+            after: BufferUse::COMPUTE_STORAGE_WRITE,
         }]);
         {
             let pass = encoder.begin_compute_pass(Some("update_particles"));
@@ -235,8 +231,8 @@ impl RenderState {
         }
         encoder.barrier(&[ResourceBarrier::Buffer {
             buffer: particles,
-            before: usage(Access::Write, Stage::Compute),
-            after: usage(Access::Read, Stage::Render),
+            before: BufferUse::COMPUTE_STORAGE_WRITE,
+            after: BufferUse::VERTEX_STORAGE_READ,
         }]);
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {

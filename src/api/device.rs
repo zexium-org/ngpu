@@ -5,10 +5,10 @@ use super::encoder::{CommandBuffer, CommandEncoder};
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::queue::Queue;
 use super::resource::{
-    Buffer, BufferDesc, BufferInitDesc, Sampler, ShaderDesc, Texture, TextureDataLayout,
-    TextureDesc, backend_of,
+    BroadcastKind, Buffer, BufferDesc, BufferInitDesc, InterpolatedKind, Sampler, ScatteredKind,
+    ShaderDesc, Texture, TextureDataLayout, TextureDesc, backend_of,
 };
-use crate::accel::AccelerationStructure;
+use crate::accel::{AccelerationStructure, Blas, Tlas, Unbuilt};
 use crate::error::NgpuError;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::shader::ShaderModule;
@@ -91,7 +91,7 @@ impl Device {
         count: std::num::NonZeroU64,
         placement: crate::types::MemoryPlacement,
         usage: crate::types::BufferUsage,
-    ) -> Result<Buffer> {
+    ) -> Result<Buffer<ScatteredKind>> {
         let stride = u64::try_from(T::gpu_element_stride())
             .map_err(|e| NgpuError::Validation(e.to_string()))?;
         let size = count
@@ -111,7 +111,9 @@ impl Device {
                 placement,
             },
             usage,
-        })
+        })?
+        .into_scattered()
+        .ok_or_else(|| NgpuError::Validation("created buffer is not scattered".to_owned()))
     }
 
     /// Create a broadcast (uniform) buffer holding one `T`; size
@@ -123,7 +125,7 @@ impl Device {
         &self,
         placement: crate::types::BroadcastPlacement,
         usage: crate::types::BufferUsage,
-    ) -> Result<Buffer> {
+    ) -> Result<Buffer<BroadcastKind>> {
         let size = std::num::NonZeroU64::new(
             u64::try_from(T::gpu_element_stride())
                 .map_err(|e| NgpuError::Validation(e.to_string()))?,
@@ -134,7 +136,9 @@ impl Device {
             size,
             kind: crate::types::BufferKindDesc::Broadcast { placement },
             usage,
-        })
+        })?
+        .into_broadcast()
+        .ok_or_else(|| NgpuError::Validation("created buffer is not broadcast".to_owned()))
     }
 
     /// Create a buffer with initial contents, blocking until the
@@ -192,7 +196,10 @@ impl Device {
     ///
     /// # Errors
     /// `EXTERNAL_TEXTURE` unsupported or import fails.
-    pub fn import_texture(&self, desc: &ExternalTextureDesc<'_, 1>) -> Result<Texture> {
+    pub fn import_texture(
+        &self,
+        desc: &ExternalTextureDesc<'_, 1>,
+    ) -> Result<Texture<InterpolatedKind>> {
         self.import_texture_with_policy(desc, SlotPolicy::Wait)
     }
 
@@ -202,7 +209,10 @@ impl Device {
     /// # Errors
     /// As [`Self::import_texture`], plus
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
-    pub fn try_import_texture(&self, desc: &ExternalTextureDesc<'_, 1>) -> Result<Texture> {
+    pub fn try_import_texture(
+        &self,
+        desc: &ExternalTextureDesc<'_, 1>,
+    ) -> Result<Texture<InterpolatedKind>> {
         self.import_texture_with_policy(desc, SlotPolicy::Try)
     }
 
@@ -210,10 +220,12 @@ impl Device {
         &self,
         desc: &ExternalTextureDesc<'_, 1>,
         policy: SlotPolicy,
-    ) -> Result<Texture> {
+    ) -> Result<Texture<InterpolatedKind>> {
         // Exactly one plane is enforced by the descriptor type.
         let [texture] = Texture::import_planes_with_policy(&self.runtime, desc, policy)?;
-        Ok(texture)
+        texture
+            .into_interpolated()
+            .ok_or_else(|| NgpuError::Validation("imported texture is not interpolated".to_owned()))
     }
 
     /// Import an external image as one texture per plane.
@@ -362,6 +374,19 @@ impl Device {
         ComputePipeline::create(&self.runtime, desc)
     }
 
+    /// Create a compute pipeline with a proven binding signature.
+    /// The signature is checked once against the shader's declared
+    /// slots; typed `set_bindings` then needs no kind validation.
+    ///
+    /// # Errors
+    /// Signature mismatch, unknown declared slot, or creation fails.
+    pub fn create_compute_pipeline_typed<Sig: super::PipelineSignature>(
+        &self,
+        desc: &ComputePipelineDesc<'_>,
+    ) -> Result<ComputePipeline<Sig>> {
+        ComputePipeline::create_typed(&self.runtime, desc)
+    }
+
     /// Create a render pipeline.
     ///
     /// # Errors
@@ -407,6 +432,30 @@ impl Device {
         desc: &super::pipeline::RenderTargetDesc,
     ) -> Result<super::pipeline::RenderTarget> {
         super::pipeline::RenderTarget::create(&self.runtime, desc)
+    }
+
+    /// Create a render target with compile-time color count `N`.
+    ///
+    /// # Errors
+    /// Backend creation fails.
+    #[cfg(feature = "graphics")]
+    pub fn create_render_target_n<const N: usize>(
+        &self,
+        desc: &super::pipeline::RenderTargetDescN<N>,
+    ) -> Result<super::pipeline::RenderTargetN<N>> {
+        super::pipeline::RenderTargetN::create(&self.runtime, desc)
+    }
+
+    /// Create a render pipeline with compile-time color count `N`.
+    ///
+    /// # Errors
+    /// Stage linking or pipeline creation fails.
+    #[cfg(feature = "graphics")]
+    pub fn create_render_pipeline_n<const N: usize>(
+        &self,
+        desc: &super::pipeline::RenderPipelineDescN<'_, N>,
+    ) -> Result<super::pipeline::RenderPipelineN<N>> {
+        super::pipeline::RenderPipelineN::create(&self.runtime, desc)
     }
 
     /// Create a render target without blocking on slot exhaustion;
@@ -486,6 +535,27 @@ impl Device {
         AccelerationStructure::tlas_with_policy(&self.runtime, max_instances, SlotPolicy::Try)
     }
 
+    /// Create a build-state-proven BLAS (`Blas<Unbuilt>`).
+    ///
+    /// # Errors
+    /// As [`Self::create_blas`].
+    pub fn create_blas_typed(
+        &self,
+        max_triangles: std::num::NonZeroU32,
+        max_vertices: std::num::NonZeroU32,
+        vertex_stride: u32,
+    ) -> Result<Blas<Unbuilt>> {
+        Blas::triangles(&self.runtime, max_triangles, max_vertices, vertex_stride)
+    }
+
+    /// Create a build-state-proven TLAS (`Tlas<Unbuilt>`).
+    ///
+    /// # Errors
+    /// As [`Self::create_tlas`].
+    pub fn create_tlas_typed(&self, max_instances: std::num::NonZeroU32) -> Result<Tlas<Unbuilt>> {
+        Tlas::new(&self.runtime, max_instances)
+    }
+
     /// Create a command encoder.
     pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder {
         CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))
@@ -548,6 +618,24 @@ impl UploadBatch {
     /// Record a host-data upload into a texture mip rectangle.
     pub fn write_texture(&mut self, texture: &Texture, data: &[u8], region: &TextureDataLayout) {
         self.encoder.write_texture(texture, data, region);
+    }
+
+    /// Record a host-data upload into a range-proven slice.
+    pub fn write_slice<K: super::resource::BufferKindMarker>(
+        &mut self,
+        slice: &super::range::BufferSlice<'_, K>,
+        data: &[u8],
+    ) {
+        self.encoder.write_slice(slice, data);
+    }
+
+    /// Record a host-data upload into a proven texture region.
+    pub fn write_texture_region<K: super::resource::TextureKindMarker>(
+        &mut self,
+        region: &super::range::TextureRegion<'_, K>,
+        data: &[u8],
+    ) {
+        self.encoder.write_texture_region(region, data);
     }
 
     /// Finish recording; submit the result on a [`Queue`].

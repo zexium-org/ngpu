@@ -207,10 +207,9 @@ impl UseStage {
         match self {
             Self::Compute => Usage::COMPUTE_STORAGE_WRITE,
             Self::Fragment => Usage::FRAGMENT_STORAGE_WRITE,
-            Self::Mesh | Self::RayTracing => Usage {
-                access: Access::READ | Access::WRITE | Access::STORAGE,
-                stage: self.stage(),
-            },
+            Self::Mesh | Self::RayTracing => {
+                Usage::new(Access::READ | Access::WRITE | Access::STORAGE, self.stage())
+            }
         }
     }
 
@@ -218,18 +217,14 @@ impl UseStage {
         match self {
             Self::Compute => Usage::COMPUTE_SAMPLED_READ,
             Self::Fragment => Usage::FRAGMENT_SAMPLED_READ,
-            Self::Mesh | Self::RayTracing => Usage {
-                access: Access::READ | Access::SAMPLED,
-                stage: self.stage(),
-            },
+            Self::Mesh | Self::RayTracing => {
+                Usage::new(Access::READ | Access::SAMPLED, self.stage())
+            }
         }
     }
 
     pub(super) fn uniform_read(self) -> Usage {
-        Usage {
-            access: Access::READ | Access::UNIFORM,
-            stage: self.stage(),
-        }
+        Usage::new(Access::READ | Access::UNIFORM, self.stage())
     }
 }
 

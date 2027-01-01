@@ -297,19 +297,19 @@ pub(in crate::backend::dx12) const fn shader_sync(
     on_direct_queue: bool,
 ) -> D3D12_BARRIER_SYNC {
     let mut sync = 0;
-    if usage.stage.contains(Stage::COMPUTE) {
+    if usage.stage().contains(Stage::COMPUTE) {
         sync |= D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
     }
-    if usage.stage.contains(Stage::VERTEX) {
+    if usage.stage().contains(Stage::VERTEX) {
         sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0;
     }
-    if usage.stage.contains(Stage::FRAGMENT) {
+    if usage.stage().contains(Stage::FRAGMENT) {
         sync |= D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
     }
-    if usage.stage.contains(Stage::MESH) {
+    if usage.stage().contains(Stage::MESH) {
         sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
     }
-    if usage.stage.contains(Stage::RAY_TRACING) {
+    if usage.stage().contains(Stage::RAY_TRACING) {
         sync |= D3D12_BARRIER_SYNC_RAYTRACING.0;
     }
     if !on_direct_queue {
@@ -329,48 +329,46 @@ pub(in crate::backend::dx12) fn usage_to_dx12_sync(
     usage: Usage,
     on_direct_queue: bool,
 ) -> D3D12_BARRIER_SYNC {
-    // Resolve so filled-in kinds imply their scopes.
-    let usage = usage.resolved(false);
-    if usage.stage == Stage::PRESENT {
+    if usage.stage() == Stage::PRESENT {
         return D3D12_BARRIER_SYNC_ALL;
     }
     let mut sync = 0;
-    if usage.stage.intersects(Stage::SHADER) {
+    if usage.stage().intersects(Stage::SHADER) {
         sync |= shader_sync(usage, on_direct_queue).0;
     }
-    if usage.stage.contains(Stage::TRANSFER) || usage.access.contains(Access::COPY) {
+    if usage.stage().contains(Stage::TRANSFER) || usage.access().contains(Access::COPY) {
         sync |= D3D12_BARRIER_SYNC_COPY.0;
     }
-    if usage.stage.contains(Stage::INDIRECT) || usage.access.contains(Access::INDIRECT) {
+    if usage.stage().contains(Stage::INDIRECT) || usage.access().contains(Access::INDIRECT) {
         sync |= D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0;
     }
-    if usage.stage.contains(Stage::VERTEX_INPUT) {
+    if usage.stage().contains(Stage::VERTEX_INPUT) {
         sync |= D3D12_BARRIER_SYNC_INDEX_INPUT.0 | D3D12_BARRIER_SYNC_VERTEX_SHADING.0;
     }
-    if usage.access.contains(Access::VERTEX_FETCH) {
+    if usage.access().contains(Access::VERTEX_FETCH) {
         sync |= D3D12_BARRIER_SYNC_VERTEX_SHADING.0;
     }
-    if usage.access.contains(Access::INDEX_FETCH) {
+    if usage.access().contains(Access::INDEX_FETCH) {
         sync |= D3D12_BARRIER_SYNC_INDEX_INPUT.0;
     }
-    if usage.stage.contains(Stage::COLOR_OUTPUT) {
+    if usage.stage().contains(Stage::COLOR_OUTPUT) {
         sync |= D3D12_BARRIER_SYNC_RENDER_TARGET.0;
     }
-    if usage.stage.contains(Stage::DEPTH_STENCIL) {
+    if usage.stage().contains(Stage::DEPTH_STENCIL) {
         sync |= D3D12_BARRIER_SYNC_DEPTH_STENCIL.0;
     }
-    if usage.access.contains(Access::ATTACHMENT) {
+    if usage.access().contains(Access::ATTACHMENT) {
         sync |= D3D12_BARRIER_SYNC_RENDER_TARGET.0 | D3D12_BARRIER_SYNC_DEPTH_STENCIL.0;
     }
-    if usage.stage.contains(Stage::ACCEL_BUILD) {
+    if usage.stage().contains(Stage::ACCEL_BUILD) {
         // Geometry buffers are plain buffers: `SYNC_BUILD_...` requires
         // `AS_WRITE` access, which only AS resources may carry (1332).
         return D3D12_BARRIER_SYNC_ALL;
     }
     if usage
-        .access
+        .access()
         .intersects(Access::SAMPLED | Access::STORAGE | Access::UNIFORM)
-        && !usage.stage.intersects(Stage::SHADER)
+        && !usage.stage().intersects(Stage::SHADER)
     {
         sync |= D3D12_BARRIER_SYNC_COMPUTE_SHADING.0;
     }
@@ -398,11 +396,11 @@ pub(in crate::backend::dx12) fn usage_to_dx12_access_for_buffer(
 ) -> D3D12_BARRIER_ACCESS {
     // Initial-state side of a derived first-write barrier: buffers rest in
     // COMMON, not shader-resource.
-    if usage.stage == Stage::PRESENT {
+    if usage.stage() == Stage::PRESENT {
         return D3D12_BARRIER_ACCESS_COMMON;
     }
-    let resolved = usage.resolved(false);
-    let access = resolved.access;
+    let resolved = usage;
+    let access = resolved.access();
     let mut out = 0;
     if access.intersects(Access::SAMPLED | Access::STORAGE | Access::UNIFORM) {
         out |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
@@ -434,7 +432,7 @@ pub(in crate::backend::dx12) fn usage_to_dx12_access_for_buffer(
     if access.contains(Access::ATTACHMENT) {
         out |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
     }
-    if resolved.stage.contains(Stage::ACCEL_BUILD) {
+    if resolved.stage().contains(Stage::ACCEL_BUILD) {
         // Build inputs are read as shader resources; AS access bits on a
         // plain buffer are INCOMPATIBLE_BARRIER_ACCESS (1332).
         out |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;

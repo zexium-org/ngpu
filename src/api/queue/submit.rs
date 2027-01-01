@@ -2,7 +2,10 @@
 
 use super::super::Result;
 use super::super::encoder::{CommandBuffer, CommandEncoder};
-use super::super::resource::{Buffer, Texture, TextureDataLayout, backend_of};
+use super::super::range::{BufferSlice, TextureRegion as ProvenTextureRegion};
+use super::super::resource::{
+    Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker, backend_of,
+};
 use super::TrySubmitError;
 use super::derive::{derive_barriers, lower_compute_bindings, submit_resources};
 use super::{InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex};
@@ -334,9 +337,97 @@ impl Queue {
         read
     }
 
-    fn copy_and_read(
+    /// [`Self::write_buffer_sync`] into a range-proven slice;
+    /// `data` must fill the slice exactly. No range check runs here.
+    ///
+    /// # Errors
+    /// Length mismatch, foreign buffer, or backend write fails.
+    pub fn write_slice_sync<K: BufferKindMarker>(
         &self,
-        buffer: &Buffer,
+        slice: &BufferSlice<'_, K>,
+        data: &[u8],
+    ) -> Result<()> {
+        let buffer = slice.buffer();
+        buffer.check_runtime(self.context.runtime())?;
+        if u64::try_from(data.len()).ok() != Some(slice.len()) {
+            return Err(NgpuError::Validation(
+                "write_slice_sync data must fill the slice exactly".to_string(),
+            ));
+        }
+        let backend = backend_of(self.context.runtime());
+        backend
+            .write_buffer(buffer.raw(), slice.offset(), data)
+            .map_err(NgpuError::from_backend)?;
+        self.context
+            .runtime()
+            .forget_barrier_resource(BarrierResource::Buffer(buffer.raw()));
+        Ok(())
+    }
+
+    /// [`Self::write_texture_sync`] into a proven region; `data`
+    /// must be exactly the region byte size. No region check runs.
+    ///
+    /// # Errors
+    /// Length mismatch, foreign or expired texture, or backend fails.
+    pub fn write_texture_region_sync<K: TextureKindMarker>(
+        &self,
+        region: &ProvenTextureRegion<'_, K>,
+        data: &[u8],
+    ) -> Result<()> {
+        let texture = region.texture();
+        texture.check_runtime(self.context.runtime())?;
+        let _lease_guard = texture.lock_lease()?;
+        if u64::try_from(data.len()).ok() != Some(region.bytes()) {
+            return Err(NgpuError::Validation(
+                "write_texture_region_sync data must fill the region exactly".to_string(),
+            ));
+        }
+        let backend = backend_of(self.context.runtime());
+        backend
+            .write_texture_region(texture.raw(), region.layout().into(), data)
+            .map_err(NgpuError::from_backend)?;
+        self.context
+            .runtime()
+            .forget_barrier_resource(BarrierResource::Texture(texture.raw()));
+        Ok(())
+    }
+
+    /// [`Self::read_buffer`] from a range-proven slice; `out` must
+    /// be exactly the slice length. No range check runs here.
+    ///
+    /// # Errors
+    /// Length mismatch, foreign buffer, or backend read fails.
+    pub fn read_slice<K: BufferKindMarker>(
+        &self,
+        slice: &BufferSlice<'_, K>,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let buffer = slice.buffer();
+        buffer.check_runtime(self.context.runtime())?;
+        if u64::try_from(out.len()).ok() != Some(slice.len()) {
+            return Err(NgpuError::Validation(
+                "read_slice output must match the slice length".to_string(),
+            ));
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        let runtime = self.context.runtime();
+        let staging = backend_of(runtime)
+            .alloc_readback_buffer(runtime.inner.handle, slice.len())
+            .map_err(NgpuError::from_backend)?;
+        let read = self.copy_and_read(buffer, slice.offset(), staging, out);
+        runtime.forget_barrier_resource(BarrierResource::Buffer(staging));
+        {
+            let backend = backend_of(runtime);
+            backend.free_readback_buffer(staging);
+        }
+        read
+    }
+
+    fn copy_and_read<K: BufferKindMarker>(
+        &self,
+        buffer: &Buffer<K>,
         offset: u64,
         staging: u64,
         out: &mut [u8],

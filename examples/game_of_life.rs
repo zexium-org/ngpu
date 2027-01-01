@@ -3,9 +3,9 @@
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    Access, BindlessId, Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, ColorAttachment,
+    BindlessId, Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse, ColorAttachment,
     ComputePipeline, ComputePipelineDesc, Device, MemoryPlacement, Queue, RenderPassDesc,
-    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc, Stage, Usage,
+    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc,
 };
 use ngpu::api::{
     ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
@@ -35,15 +35,11 @@ fn binding(buffer: &Buffer, access: ResourceAccess) -> Result<BindlessId> {
         .ok_or_else(|| NgpuError::Validation(format!("cell buffer has no {access:?} binding")))
 }
 
-const fn usage(access: Access, stage: Stage) -> Usage {
-    Usage { access, stage }
-}
-
-const fn write_to_read(buffer: &Buffer, stage: Stage) -> ResourceBarrier<'_> {
+const fn write_to_read(buffer: &Buffer, after: BufferUse) -> ResourceBarrier<'_> {
     ResourceBarrier::Buffer {
         buffer,
-        before: usage(Access::Write, Stage::Compute),
-        after: usage(Access::Read, stage),
+        before: BufferUse::COMPUTE_STORAGE_WRITE,
+        after,
     }
 }
 
@@ -241,11 +237,11 @@ impl RenderState {
         let (read, write) = (&self.read_cells, &self.write_cells);
         let mut encoder = self.device.create_command_encoder(Some("game_of_life"));
         encoder.barrier(&[
-            write_to_read(read, Stage::Compute),
+            write_to_read(read, BufferUse::COMPUTE_STORAGE_READ),
             ResourceBarrier::Buffer {
                 buffer: write,
-                before: usage(Access::Read, Stage::Render),
-                after: usage(Access::Write, Stage::Compute),
+                before: BufferUse::FRAGMENT_STORAGE_READ,
+                after: BufferUse::COMPUTE_STORAGE_WRITE,
             },
         ]);
         {
@@ -264,7 +260,7 @@ impl RenderState {
                 ngpu::api::WorkgroupCount::ONE,
             );
         }
-        encoder.barrier(&[write_to_read(write, Stage::Render)]);
+        encoder.barrier(&[write_to_read(write, BufferUse::FRAGMENT_STORAGE_READ)]);
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("game_of_life_render"),

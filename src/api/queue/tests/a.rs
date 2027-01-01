@@ -50,8 +50,8 @@ impl PauseFirstSubmit {
 fn concurrent_same_texture_submits_keep_derivation_order() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let texture = test_texture(&device)?;
-    let write = record_declared_texture(&device, &texture, Access::Write)?;
-    let read = record_declared_texture(&device, &texture, Access::Read)?;
+    let write = record_declared_texture(&device, &texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
+    let read = record_declared_texture(&device, &texture, TextureUse::COMPUTE_SHADER_READ)?;
     let (entered, release) =
         PauseFirstSubmit::install(&queue, BarrierResource::Texture(texture.raw()));
 
@@ -109,8 +109,10 @@ fn concurrent_disjoint_texture_submits_still_overlap() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let paused_texture = test_texture(&device)?;
     let other_texture = test_texture(&device)?;
-    let write = record_declared_texture(&device, &paused_texture, Access::Write)?;
-    let other = record_declared_texture(&device, &other_texture, Access::Write)?;
+    let write =
+        record_declared_texture(&device, &paused_texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
+    let other =
+        record_declared_texture(&device, &other_texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
     let (entered, release) =
         PauseFirstSubmit::install(&queue, BarrierResource::Texture(paused_texture.raw()));
 
@@ -194,8 +196,8 @@ fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
     let (_device2, queue2) = Device::new(runtime)?;
     let target = buffer(&device)?;
     let raw = BarrierResource::Buffer(target.raw());
-    submit_declared_buffer(&device, &queue, &target, Access::Write)?;
-    submit_declared_buffer(&device, &queue2, &target, Access::Write)?;
+    submit_declared_buffer(&device, &queue, &target, BufferUse::COMPUTE_STORAGE_WRITE)?;
+    submit_declared_buffer(&device, &queue2, &target, BufferUse::COMPUTE_STORAGE_WRITE)?;
     assert_eq!(
         queue.context.lock_usage_tracker().synced_usage(&raw),
         Some(Usage::COMPUTE_STORAGE_WRITE)
@@ -221,7 +223,7 @@ fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
         mip_levels: MipLevels::ONE,
     })?;
     let raw = BarrierResource::Texture(texture.raw());
-    submit_declared_texture(&device, &queue, &texture, Access::Write)?;
+    submit_declared_texture(&device, &queue, &texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
     assert!(
         queue
             .context
@@ -239,12 +241,12 @@ fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
 fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let target = buffer(&device)?;
-    submit_declared_buffer(&device, &queue, &target, Access::Write)?;
+    submit_declared_buffer(&device, &queue, &target, BufferUse::COMPUTE_STORAGE_WRITE)?;
     let mut encoder = device.create_command_encoder(None);
     {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(&pipeline(&device)?);
-        pass.declare_uses(&[ResourceUse::buffer(&target, Access::Read)]);
+        pass.declare_uses(&[ResourceUse::buffer(&target, BufferUse::COMPUTE_SHADER_READ)]);
         pass.dispatch_workgroups(
             crate::types::WorkgroupCount::ONE,
             crate::types::WorkgroupCount::ONE,
@@ -291,7 +293,7 @@ fn render_target_destroy_forgets_color_texture() -> Result<()> {
     })?;
     let texture = target.texture(0)?;
     let raw = BarrierResource::Texture(texture.raw());
-    submit_declared_texture(&device, &queue, &texture, Access::Read)?;
+    submit_declared_texture(&device, &queue, &texture, TextureUse::COMPUTE_SHADER_READ)?;
     assert!(
         queue
             .context

@@ -1,29 +1,32 @@
 use super::super::passes::{Bound, Mesh, Raster};
 use super::super::{Access, ResourceUse, Stage};
 use super::{DrawKind, RenderPass, RenderPassState};
+use crate::api::pipeline::{PassProof, RenderPipelineN};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
 use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, ScissorRect, WorkgroupCount};
 
-impl<'a, S> RenderPass<'a, S> {
+impl<'a, S, const N: usize> RenderPass<'a, S, N> {
     /// Declare resources the next draw touches.
     ///
     /// Barriers derive and insert before pass begin at submit. Consumed by
     /// the next draw; unconsumed at pass end errors at finish. Declarations
     /// hoist before the pass and union per resource, so intra-pass hazards
     /// need separate passes. Attachments record automatically and must not
-    /// be declared (feedback loop). Declare vertex/index buffers with kind,
-    /// e.g. `Access::READ | Access::VERTEX_FETCH`.
+    /// be declared (feedback loop). Declare vertex/index buffers as
+    /// `BufferUse::VERTEX_FETCH`/`BufferUse::INDEX_FETCH`.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
         // Feedback loop: reject declaring own color attachments for shader
-        // read/write (unspecified kinds resolve to sampled/storage).
-        // `ATTACHMENT`-kind declarations are allowed for pre-pass derivation.
-        // Depth is not exposed as a texture, so it cannot be declared here.
+        // read/write. Attachment-kind declarations are allowed for pre-pass
+        // derivation. Depth is not exposed as a texture, so it cannot be
+        // declared here.
         for declared in uses {
-            if let ResourceUse::Texture { texture, access } = *declared
+            if let ResourceUse::Texture { texture, usage } = *declared
                 && self.inner.attachments.contains(&texture.raw())
-                && ((access & Access::KIND).is_empty()
-                    || access.intersects(Access::SAMPLED | Access::STORAGE))
+                && usage
+                    .usage()
+                    .kind()
+                    .intersects(Access::SAMPLED | Access::STORAGE)
             {
                 self.inner.encoder.fail_validation(
                     "render pass declares a sampled/storage use of its own color attachment (feedback loop)",
@@ -94,6 +97,35 @@ impl<'a, S> RenderPass<'a, S> {
             self.inner.encoder.fail_validation(
                 "pipeline depth format does not match the render target depth attachment",
             );
+        }
+        self.inner.encoder.hold(pipeline.keepalive());
+        if pipeline.depth_write_enabled() {
+            self.inner.state.insert(RenderPassState::DEPTH_WRITE);
+        }
+        self.inner
+            .commands
+            .push(RenderCommand::SetPipeline(pipeline.raw()));
+        self.inner.expected = pipeline.interface().resources.expected();
+        self.transition()
+    }
+
+    /// Bind a proven pipeline: format, sample-count, and depth
+    /// compatibility were checked once when `proof` was minted, so
+    /// only device identity and proof identity validate here.
+    pub fn set_pipeline_proven(
+        mut self,
+        pipeline: &RenderPipelineN<N>,
+        proof: &PassProof<N>,
+    ) -> RenderPass<'a, Bound<Raster>, N> {
+        let pipeline = pipeline.as_erased();
+        let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
+        if !self.inner.encoder.check(outcome) {
+            return self.transition();
+        }
+        if proof.pipeline_raw != pipeline.raw() || proof.target_raw != self.inner.target {
+            self.inner
+                .encoder
+                .fail_validation("pass proof was minted for a different target or pipeline");
         }
         self.inner.encoder.hold(pipeline.keepalive());
         if pipeline.depth_write_enabled() {
@@ -217,7 +249,7 @@ impl<'a, S> RenderPass<'a, S> {
     }
 }
 
-impl<K> RenderPass<'_, Bound<K>> {
+impl<K, const C: usize> RenderPass<'_, Bound<K>, C> {
     /// Set push constants (user words); empty records nothing. The
     /// word count is capped by [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
@@ -253,7 +285,7 @@ impl<K> RenderPass<'_, Bound<K>> {
     }
 }
 
-impl RenderPass<'_, Bound<Mesh>> {
+impl<const N: usize> RenderPass<'_, Bound<Mesh>, N> {
     /// Dispatch mesh workgroups. Each dimension is a
     /// [`WorkgroupCount`]; the Vulkan backend additionally checks
     /// queried mesh limits.
@@ -267,7 +299,7 @@ impl RenderPass<'_, Bound<Mesh>> {
     }
 }
 
-impl RenderPass<'_, Bound<Raster>> {
+impl<const N: usize> RenderPass<'_, Bound<Raster>, N> {
     /// Non-indexed draw.
     pub fn draw(&mut self, vertices: DrawRange, instances: DrawRange) {
         self.consume_declared_uses(DrawKind::Draw);

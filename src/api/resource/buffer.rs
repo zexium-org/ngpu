@@ -1,11 +1,16 @@
 use super::super::Result;
 use super::common::{BindlessId, Owned, backend_of};
+use super::kind::{
+    AnyBufferKind, BroadcastCategory, BroadcastKind, BufferKindMarker, ReadAccess, ReadWriteAccess,
+    ScatteredCategory, ScatteredKind, WriteAccess,
+};
 use crate::backend::BarrierResource;
 use crate::error::NgpuError;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{
     BufferKind, BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess, ResourceCategory,
 };
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub struct BufferDesc<'a> {
@@ -38,10 +43,27 @@ struct BufferShared {
     cbv: Option<u32>,
 }
 
-/// GPU buffer; clones share one resource.
+/// GPU buffer; clones share one resource. `K` proves the kind:
+/// only legal `bindless_id` forms exist on typed buffers.
 #[derive(Clone)]
-pub struct Buffer {
+pub struct Buffer<K: BufferKindMarker = AnyBufferKind> {
     shared: Arc<BufferShared>,
+    _marker: PhantomData<K>,
+}
+
+impl<K: BufferKindMarker> Buffer<K> {
+    const fn from_shared(shared: Arc<BufferShared>) -> Self {
+        Self {
+            shared,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Erase kind proof for heterogeneous collections.
+    #[must_use]
+    pub fn erase(self) -> Buffer {
+        Buffer::from_shared(self.shared)
+    }
 }
 
 impl Buffer {
@@ -86,24 +108,24 @@ impl Buffer {
                 None,
             ),
         };
-        Ok(Self {
-            shared: Arc::new(BufferShared {
-                owned: Owned::new(
-                    runtime,
-                    handle,
-                    |backend, handle| backend.destroy_buffer(handle),
-                    Some(BarrierResource::Buffer(handle)),
-                ),
-                size: desc.size.get(),
-                kind: desc.kind,
-                usage: desc.usage,
-                uav,
-                srv,
-                cbv,
-            }),
-        })
+        Ok(Self::from_shared(Arc::new(BufferShared {
+            owned: Owned::new(
+                runtime,
+                handle,
+                |backend, handle| backend.destroy_buffer(handle),
+                Some(BarrierResource::Buffer(handle)),
+            ),
+            size: desc.size.get(),
+            kind: desc.kind,
+            usage: desc.usage,
+            uav,
+            srv,
+            cbv,
+        })))
     }
+}
 
+impl<K: BufferKindMarker> Buffer<K> {
     pub(in super::super) fn raw(&self) -> u64 {
         self.shared.owned.handle
     }
@@ -186,5 +208,52 @@ impl Buffer {
                 Some(BarrierResource::Buffer(self.raw())),
             )
         })
+    }
+}
+
+impl Buffer {
+    /// Prove scattered kind once; `None` for broadcast buffers.
+    #[must_use]
+    pub fn into_scattered(self) -> Option<Buffer<ScatteredKind>> {
+        (self.kind() == BufferKind::Scattered).then(|| Buffer::from_shared(self.shared))
+    }
+
+    /// Prove broadcast kind once; `None` for scattered buffers.
+    #[must_use]
+    pub fn into_broadcast(self) -> Option<Buffer<BroadcastKind>> {
+        (self.kind() == BufferKind::Broadcast).then(|| Buffer::from_shared(self.shared))
+    }
+}
+
+impl Buffer<ScatteredKind> {
+    /// SRV id; `None` only if no slot is assigned.
+    #[must_use]
+    pub fn read_id(&self) -> Option<BindlessId<ScatteredCategory, ReadAccess>> {
+        self.bindless_id(ResourceAccess::Read)
+            .map(super::common::BindlessId::retype)
+    }
+
+    /// UAV write id; `None` only if no slot is assigned.
+    #[must_use]
+    pub fn write_id(&self) -> Option<BindlessId<ScatteredCategory, WriteAccess>> {
+        self.bindless_id(ResourceAccess::Write)
+            .map(super::common::BindlessId::retype)
+    }
+
+    /// UAV read-write id; `None` only if no slot is assigned.
+    #[must_use]
+    pub fn read_write_id(&self) -> Option<BindlessId<ScatteredCategory, ReadWriteAccess>> {
+        self.bindless_id(ResourceAccess::ReadWrite)
+            .map(super::common::BindlessId::retype)
+    }
+}
+
+impl Buffer<BroadcastKind> {
+    /// CBV id; `None` only if no slot is assigned. Broadcast
+    /// buffers have no write id: that form does not exist.
+    #[must_use]
+    pub fn read_id(&self) -> Option<BindlessId<BroadcastCategory, ReadAccess>> {
+        self.bindless_id(ResourceAccess::Read)
+            .map(super::common::BindlessId::retype)
     }
 }

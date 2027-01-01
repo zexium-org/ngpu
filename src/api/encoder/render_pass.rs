@@ -53,15 +53,15 @@ bitflags::bitflags! {
 /// it and returns `Bound<Raster>`/`Bound<Mesh>`, so draws before a
 /// pipeline and raster/mesh draw mixing are compile errors.
 #[must_use = "bind the pass to a variable and keep it alive while recording"]
-pub struct RenderPass<'a, S = NoPipeline> {
+pub struct RenderPass<'a, S = NoPipeline, const N: usize = 0> {
     pub(super) inner: RenderPassInner<'a>,
     pub(super) marker: PhantomData<S>,
 }
 
-impl<'a, S> RenderPass<'a, S> {
+impl<'a, S, const N: usize> RenderPass<'a, S, N> {
     /// Move the recording state into a pass of state `T` without
     /// finalizing: the inner state is transferred, not dropped.
-    pub(super) fn transition<T>(self) -> RenderPass<'a, T> {
+    pub(super) fn transition<T, const M: usize>(self) -> RenderPass<'a, T, M> {
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so reading `inner` out
         // moves it exactly once into the returned pass, which owns

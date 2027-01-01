@@ -1,9 +1,11 @@
 use super::super::Result;
+use super::kind::{AccessMarker, AnyAccess, AnyCategory, CategoryMarker};
 use crate::backend::{BarrierResource, GpuBackend, SharedBackend};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
 use crate::sync::RwLockExt;
 use crate::types::{ResourceAccess, ResourceCategory};
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
@@ -31,7 +33,7 @@ pub(in super::super) fn check_same_runtime(
 /// [`CommandEncoder::finish`](super::super::CommandEncoder::finish)); submit
 /// revalidates expiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BindlessId {
+pub struct BindlessId<C: CategoryMarker = AnyCategory, A: AccessMarker = AnyAccess> {
     /// Backend bindless slot; independent space per category.
     index: u32,
     category: ResourceCategory,
@@ -45,9 +47,10 @@ pub struct BindlessId {
     /// Lease generation at issue; expiry advances it, so reused slots
     /// never match old ids.
     generation: u64,
+    _marker: PhantomData<(C, A)>,
 }
 
-impl BindlessId {
+impl<C: CategoryMarker, A: AccessMarker> BindlessId<C, A> {
     /// Issue an id from a resource; `None` if its lease already expired.
     pub(super) fn issue(
         runtime: &Runtime,
@@ -89,6 +92,7 @@ impl BindlessId {
             device: runtime.bindless_device_id(),
             lease: lease_token,
             generation,
+            _marker: PhantomData,
         })
     }
 
@@ -105,6 +109,42 @@ impl BindlessId {
     #[must_use]
     pub const fn category(self) -> ResourceCategory {
         self.category
+    }
+
+    #[must_use]
+    pub const fn access(self) -> ResourceAccess {
+        self.access
+    }
+
+    /// Re-type an id whose category/access were just established
+    /// by the issuing resource kind.
+    pub(super) fn retype<C2: CategoryMarker, A2: AccessMarker>(self) -> BindlessId<C2, A2> {
+        debug_assert!(C2::CATEGORY.is_none_or(|c| c == self.category));
+        debug_assert!(A2::ACCESS.is_none_or(|a| a == self.access));
+        BindlessId {
+            index: self.index,
+            category: self.category,
+            access: self.access,
+            device: self.device,
+            lease: self.lease,
+            generation: self.generation,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Erase category/access proof for heterogeneous binding lists.
+    /// The erased `set_bindings` path validates at record time.
+    #[must_use]
+    pub const fn erase(self) -> BindlessId {
+        BindlessId {
+            index: self.index,
+            category: self.category,
+            access: self.access,
+            device: self.device,
+            lease: self.lease,
+            generation: self.generation,
+            _marker: PhantomData,
+        }
     }
 
     /// Validate device, slot category, and lease generation.

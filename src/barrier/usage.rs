@@ -1,6 +1,6 @@
 bitflags::bitflags! {
-    /// Barrier access: direction bits plus kind bits. Legacy `Read`/`Write`
-    /// are direction-only (`Write` includes read); kind is resolved later.
+    /// Barrier access: direction bits plus kind bits (`WRITE` includes read).
+    /// Every use names its kind; there is no direction-only form.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Access: u32 {
         const READ = 1 << 0;
@@ -22,12 +22,6 @@ bitflags::bitflags! {
         /// Index-buffer read.
         const INDEX_FETCH = 1 << 9;
 
-        /// Legacy: read only, kind unspecified.
-        const Read = Self::READ.bits();
-        /// Legacy: includes write, kind unspecified.
-        const Write = Self::READ.bits() | Self::WRITE.bits();
-
-        const DIRECTION = Self::READ.bits() | Self::WRITE.bits();
         const KIND = Self::SAMPLED.bits()
             | Self::STORAGE.bits()
             | Self::ATTACHMENT.bits()
@@ -40,7 +34,7 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// Pipeline stages; legacy `Compute`/`Transfer`/`Render` are stage sets.
+    /// Pipeline stages. A use names exact stages; there are no stage-set aliases.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct Stage: u32 {
         const COMPUTE = 1 << 0;
@@ -57,18 +51,6 @@ bitflags::bitflags! {
         const PRESENT = 1 << 10;
         const ACCEL_BUILD = 1 << 11;
 
-        /// Legacy: compute family (includes RT and indirect).
-        const Compute = Self::COMPUTE.bits() | Self::RAY_TRACING.bits() | Self::INDIRECT.bits();
-        /// Legacy: copy.
-        const Transfer = Self::TRANSFER.bits();
-        /// Legacy: all render stages.
-        const Render = Self::VERTEX.bits()
-            | Self::FRAGMENT.bits()
-            | Self::MESH.bits()
-            | Self::VERTEX_INPUT.bits()
-            | Self::COLOR_OUTPUT.bits()
-            | Self::DEPTH_STENCIL.bits();
-
         const SHADER = Self::COMPUTE.bits()
             | Self::VERTEX.bits()
             | Self::FRAGMENT.bits()
@@ -77,177 +59,203 @@ bitflags::bitflags! {
     }
 }
 
-/// One side of a barrier.
+/// One side of a barrier: direction+kind access at exact pipeline stages.
+///
+/// Fields are private and construction is limited to the named constants
+/// (plus crate-internal aggregation), so every value is valid by
+/// construction: non-empty stage, a direction, a kind, and never
+/// `SAMPLED|WRITE`. The public vocabulary is [`BufferUse`]/[`TextureUse`],
+/// which additionally keep buffer-only and texture-only kinds apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Usage {
-    pub access: Access,
-    pub stage: Stage,
+    access: Access,
+    stage: Stage,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "named constants are the internal vocabulary; some are only used by tests and other backends"
+    )
+)]
 impl Usage {
-    pub const COMPUTE_STORAGE_WRITE: Self = Self {
-        access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
-        stage: Stage::COMPUTE,
-    };
-    pub const COMPUTE_STORAGE_READ: Self = Self {
-        access: Access::READ.union(Access::STORAGE),
-        stage: Stage::COMPUTE,
-    };
-    pub const COMPUTE_SAMPLED_READ: Self = Self {
-        access: Access::READ.union(Access::SAMPLED),
-        stage: Stage::COMPUTE,
-    };
-    pub const FRAGMENT_SAMPLED_READ: Self = Self {
-        access: Access::READ.union(Access::SAMPLED),
-        stage: Stage::FRAGMENT,
-    };
-    pub const FRAGMENT_STORAGE_WRITE: Self = Self {
-        access: Access::READ.union(Access::WRITE).union(Access::STORAGE),
-        stage: Stage::FRAGMENT,
-    };
-    pub const VERTEX_STORAGE_READ: Self = Self {
-        access: Access::READ.union(Access::STORAGE),
-        stage: Stage::VERTEX,
-    };
-    pub const INDIRECT_READ: Self = Self {
-        access: Access::READ.union(Access::INDIRECT),
-        stage: Stage::INDIRECT,
-    };
-    pub const VERTEX_FETCH: Self = Self {
-        access: Access::READ.union(Access::VERTEX_FETCH),
-        stage: Stage::VERTEX_INPUT,
-    };
-    pub const INDEX_FETCH: Self = Self {
-        access: Access::READ.union(Access::INDEX_FETCH),
-        stage: Stage::VERTEX_INPUT,
-    };
-    pub const COPY_READ: Self = Self {
-        access: Access::READ.union(Access::COPY),
-        stage: Stage::TRANSFER,
-    };
-    pub const COPY_WRITE: Self = Self {
-        access: Access::READ.union(Access::WRITE).union(Access::COPY),
-        stage: Stage::TRANSFER,
-    };
-    pub const COLOR_ATTACHMENT_WRITE: Self = Self {
-        access: Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
-        stage: Stage::COLOR_OUTPUT,
-    };
+    pub(crate) const fn new(access: Access, stage: Stage) -> Self {
+        Self { access, stage }
+    }
+
+    pub(crate) const fn access(self) -> Access {
+        self.access
+    }
+
+    pub(crate) const fn stage(self) -> Stage {
+        self.stage
+    }
+
+    /// Same access at `stage`; declared uses take the pass stage.
+    pub(crate) const fn with_stage(self, stage: Stage) -> Self {
+        Self {
+            access: self.access,
+            stage,
+        }
+    }
+
+    pub(crate) const COMPUTE_STORAGE_WRITE: Self = Self::new(
+        Access::READ.union(Access::WRITE).union(Access::STORAGE),
+        Stage::COMPUTE,
+    );
+    pub(crate) const COMPUTE_STORAGE_READ: Self =
+        Self::new(Access::READ.union(Access::STORAGE), Stage::COMPUTE);
+    pub(crate) const COMPUTE_SAMPLED_READ: Self =
+        Self::new(Access::READ.union(Access::SAMPLED), Stage::COMPUTE);
+    pub(crate) const FRAGMENT_SAMPLED_READ: Self =
+        Self::new(Access::READ.union(Access::SAMPLED), Stage::FRAGMENT);
+    pub(crate) const FRAGMENT_STORAGE_WRITE: Self = Self::new(
+        Access::READ.union(Access::WRITE).union(Access::STORAGE),
+        Stage::FRAGMENT,
+    );
+    pub(crate) const VERTEX_STORAGE_READ: Self =
+        Self::new(Access::READ.union(Access::STORAGE), Stage::VERTEX);
+    pub(crate) const INDIRECT_READ: Self =
+        Self::new(Access::READ.union(Access::INDIRECT), Stage::INDIRECT);
+    pub(crate) const VERTEX_FETCH: Self = Self::new(
+        Access::READ.union(Access::VERTEX_FETCH),
+        Stage::VERTEX_INPUT,
+    );
+    pub(crate) const INDEX_FETCH: Self =
+        Self::new(Access::READ.union(Access::INDEX_FETCH), Stage::VERTEX_INPUT);
+    pub(crate) const COPY_READ: Self = Self::new(Access::READ.union(Access::COPY), Stage::TRANSFER);
+    pub(crate) const COPY_WRITE: Self = Self::new(
+        Access::READ.union(Access::WRITE).union(Access::COPY),
+        Stage::TRANSFER,
+    );
+    pub(crate) const COLOR_ATTACHMENT_WRITE: Self = Self::new(
+        Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
+        Stage::COLOR_OUTPUT,
+    );
     /// Depth write (clear, or depth-writing draw).
-    pub const DEPTH_ATTACHMENT_WRITE: Self = Self {
-        access: Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
-        stage: Stage::DEPTH_STENCIL,
-    };
+    pub(crate) const DEPTH_ATTACHMENT_WRITE: Self = Self::new(
+        Access::READ.union(Access::WRITE).union(Access::ATTACHMENT),
+        Stage::DEPTH_STENCIL,
+    );
     /// Depth read only (load + depth test).
-    pub const DEPTH_ATTACHMENT_READ: Self = Self {
-        access: Access::READ.union(Access::ATTACHMENT),
-        stage: Stage::DEPTH_STENCIL,
-    };
-    pub const PRESENT_READ: Self = Self {
-        access: Access::READ.union(Access::SAMPLED),
-        stage: Stage::PRESENT,
-    };
+    pub(crate) const DEPTH_ATTACHMENT_READ: Self =
+        Self::new(Access::READ.union(Access::ATTACHMENT), Stage::DEPTH_STENCIL);
+    pub(crate) const PRESENT_READ: Self =
+        Self::new(Access::READ.union(Access::SAMPLED), Stage::PRESENT);
+    /// Acceleration-structure build input read. The build reads the buffer
+    /// as both storage and uniform from the backend's point of view, so
+    /// both kinds are named.
+    pub(crate) const ACCEL_BUILD_READ: Self = Self::new(
+        Access::READ.union(Access::STORAGE).union(Access::UNIFORM),
+        Stage::ACCEL_BUILD,
+    );
 
     #[must_use]
-    pub const fn writes(self) -> bool {
+    pub(crate) const fn writes(self) -> bool {
         self.access.contains(Access::WRITE)
     }
 
     /// Kind bits only.
     #[must_use]
-    pub fn kind(self) -> Access {
+    pub(crate) fn kind(self) -> Access {
         self.access & Access::KIND
     }
 
-    /// Fill unspecified kind from resource type and stage.
-    ///
-    /// Transfer->`COPY`, indirect->`INDIRECT`, vertex-input->
-    /// `VERTEX_FETCH|INDEX_FETCH`, texture attachment write->`ATTACHMENT`,
-    /// render/present read->`SAMPLED`, compute read->`SAMPLED|STORAGE`,
-    /// shader write->`STORAGE`, buffer read->`STORAGE|UNIFORM`. Idempotent.
+    /// Union of access/stage bits; mixed kinds keep all bits (internal
+    /// aggregation; backends see all).
     #[must_use]
-    pub fn resolved(self, is_texture: bool) -> Self {
-        if !self.kind().is_empty() {
-            return self;
-        }
-        // Legacy aliases are stage sets, so union all matching rules; else-if
-        // would drop kinds (e.g. Write+Compute losing STORAGE).
-        let mut kind = Access::empty();
-        if self.stage.contains(Stage::TRANSFER) {
-            kind |= Access::COPY;
-        }
-        if !is_texture && self.stage.contains(Stage::INDIRECT) {
-            kind |= Access::INDIRECT;
-        }
-        if !is_texture && self.stage.contains(Stage::VERTEX_INPUT) {
-            kind |= Access::VERTEX_FETCH | Access::INDEX_FETCH;
-        }
-        if self.writes() {
-            if is_texture
-                && self
-                    .stage
-                    .intersects(Stage::COLOR_OUTPUT | Stage::DEPTH_STENCIL)
-            {
-                kind |= Access::ATTACHMENT;
-            } else if self.stage.intersects(Stage::SHADER) {
-                kind |= Access::STORAGE;
-            }
-        } else if is_texture {
-            if self.stage.intersects(
-                Stage::VERTEX
-                    | Stage::FRAGMENT
-                    | Stage::MESH
-                    | Stage::COLOR_OUTPUT
-                    | Stage::DEPTH_STENCIL
-                    | Stage::PRESENT,
-            ) {
-                kind |= Access::SAMPLED;
-            } else if self.stage.intersects(Stage::SHADER) {
-                kind |= Access::SAMPLED | Access::STORAGE;
-            }
-        } else if self.stage.intersects(Stage::SHADER) {
-            kind |= Access::STORAGE | Access::UNIFORM;
-        }
-        if kind.is_empty() {
-            // Legacy fallback when stage does not determine kind.
-            kind = if self.writes() {
-                Access::STORAGE
-            } else if is_texture {
-                Access::SAMPLED
-            } else {
-                Access::STORAGE | Access::UNIFORM
-            };
-        }
-        Self {
-            access: self.access | kind,
-            stage: self.stage,
-        }
-    }
-
-    /// Union of access/stage bits; mixed kinds keep all bits, possibly
-    /// failing [`Self::validate`] (internal aggregation; backends see all).
-    #[must_use]
-    pub fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         Self {
             access: self.access | other.access,
             stage: self.stage | other.stage,
         }
     }
-
-    /// Validate: empty stage, no direction, or `SAMPLED|WRITE` is invalid.
-    ///
-    /// # Errors
-    /// Returns the reason for an invalid combination.
-    pub const fn validate(self) -> Result<(), &'static str> {
-        if self.stage.is_empty() {
-            return Err("usage stage must be non-empty");
-        }
-        if !self.access.intersects(Access::DIRECTION) {
-            return Err("usage access must contain READ or WRITE");
-        }
-        if self.access.contains(Access::SAMPLED) && self.writes() {
-            return Err("usage access must not combine SAMPLED with WRITE");
-        }
-        Ok(())
-    }
 }
+
+macro_rules! use_type {
+    ($name:ident, $doc:literal, $($(#[$attr:meta])* $konst:ident = $access:expr, $stage:expr;)*) => {
+        #[doc = $doc]
+        ///
+        /// Construction is limited to the named constants, so invalid
+        /// direction/kind/stage combinations are unrepresentable. In
+        /// `declare_uses` the stage is replaced by the declaring pass's
+        /// stage; only the access (direction+kind) is taken from the
+        /// constant. In an explicit barrier the constant is used as-is.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $name(Usage);
+
+        impl $name {
+            $($(#[$attr])* pub const $konst: Self = Self(Usage::new($access, $stage));)*
+
+            #[must_use]
+            pub const fn writes(self) -> bool {
+                self.0.writes()
+            }
+
+            pub(crate) const fn usage(self) -> Usage {
+                self.0
+            }
+
+            /// Declared use at the pass stage.
+            pub(crate) const fn at_stage(self, stage: Stage) -> Usage {
+                self.0.with_stage(stage)
+            }
+        }
+    };
+}
+
+use_type!(
+    BufferUse,
+    "A buffer use: one side of a buffer barrier, or a declared buffer use.",
+    COMPUTE_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::COMPUTE;
+    COMPUTE_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::COMPUTE;
+    COMPUTE_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::COMPUTE;
+    /// Storage or uniform read in compute; both kinds are synchronized.
+    COMPUTE_SHADER_READ = Access::READ.union(Access::STORAGE).union(Access::UNIFORM), Stage::COMPUTE;
+    VERTEX_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::VERTEX;
+    VERTEX_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::VERTEX;
+    FRAGMENT_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::FRAGMENT;
+    FRAGMENT_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::FRAGMENT;
+    FRAGMENT_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::FRAGMENT;
+    MESH_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::MESH;
+    MESH_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::MESH;
+    MESH_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::MESH;
+    RAY_TRACING_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::RAY_TRACING;
+    RAY_TRACING_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::RAY_TRACING;
+    RAY_TRACING_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::RAY_TRACING;
+    INDIRECT_READ = Access::READ.union(Access::INDIRECT), Stage::INDIRECT;
+    VERTEX_FETCH = Access::READ.union(Access::VERTEX_FETCH), Stage::VERTEX_INPUT;
+    INDEX_FETCH = Access::READ.union(Access::INDEX_FETCH), Stage::VERTEX_INPUT;
+    COPY_READ = Access::READ.union(Access::COPY), Stage::TRANSFER;
+    COPY_WRITE = Access::READ.union(Access::WRITE).union(Access::COPY), Stage::TRANSFER;
+    ACCEL_BUILD_READ = Access::READ.union(Access::STORAGE).union(Access::UNIFORM), Stage::ACCEL_BUILD;
+);
+
+use_type!(
+    TextureUse,
+    "A texture use: one side of a texture barrier, or a declared texture use.",
+    COMPUTE_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::COMPUTE;
+    COMPUTE_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::COMPUTE;
+    COMPUTE_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::COMPUTE;
+    /// Sampled or storage read in compute; both kinds are synchronized.
+    COMPUTE_SHADER_READ = Access::READ.union(Access::SAMPLED).union(Access::STORAGE), Stage::COMPUTE;
+    VERTEX_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::VERTEX;
+    VERTEX_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::VERTEX;
+    FRAGMENT_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::FRAGMENT;
+    FRAGMENT_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::FRAGMENT;
+    FRAGMENT_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::FRAGMENT;
+    MESH_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::MESH;
+    MESH_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::MESH;
+    MESH_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::MESH;
+    RAY_TRACING_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::RAY_TRACING;
+    RAY_TRACING_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::RAY_TRACING;
+    RAY_TRACING_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::RAY_TRACING;
+    COPY_READ = Access::READ.union(Access::COPY), Stage::TRANSFER;
+    COPY_WRITE = Access::READ.union(Access::WRITE).union(Access::COPY), Stage::TRANSFER;
+    COLOR_ATTACHMENT_READ = Access::READ.union(Access::ATTACHMENT), Stage::COLOR_OUTPUT;
+    COLOR_ATTACHMENT_WRITE = Access::READ.union(Access::WRITE).union(Access::ATTACHMENT), Stage::COLOR_OUTPUT;
+    DEPTH_ATTACHMENT_READ = Access::READ.union(Access::ATTACHMENT), Stage::DEPTH_STENCIL;
+    DEPTH_ATTACHMENT_WRITE = Access::READ.union(Access::WRITE).union(Access::ATTACHMENT), Stage::DEPTH_STENCIL;
+    PRESENT_READ = Access::READ.union(Access::SAMPLED), Stage::PRESENT;
+);

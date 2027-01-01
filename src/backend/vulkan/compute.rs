@@ -80,7 +80,7 @@ mod barrier_lowering_tests {
     use crate::barrier::{Access, Stage, Usage};
 
     fn usage(access: Access, stage: Stage) -> Usage {
-        Usage { access, stage }
+        Usage::new(access, stage)
     }
 
     #[test]
@@ -118,7 +118,7 @@ mod barrier_lowering_tests {
     #[test]
     fn render_read_texture_includes_shader_read() {
         // Regression: render-stage texture reads must not lower to attachment-write only.
-        let access = usage_to_vk_access(usage(Access::Read, Stage::Render), false, true);
+        let access = usage_to_vk_access(Usage::FRAGMENT_SAMPLED_READ, false, true);
         assert!(access.contains(sys::AccessFlags2::SHADER_READ));
         assert!(access.contains(sys::AccessFlags2::SHADER_SAMPLED_READ));
         assert!(!access.contains(sys::AccessFlags2::COLOR_ATTACHMENT_WRITE));
@@ -138,7 +138,7 @@ mod barrier_lowering_tests {
 
     #[test]
     fn compute_queue_masks_graphics_stages() {
-        let stage = usage_to_vk_stage(usage(Access::Read, Stage::Render), false);
+        let stage = usage_to_vk_stage(Usage::FRAGMENT_SAMPLED_READ, false);
         assert_eq!(stage, sys::PipelineStageFlags2::COMPUTE_SHADER);
         let access = usage_to_vk_access(Usage::COLOR_ATTACHMENT_WRITE, false, false);
         assert!(!access.contains(sys::AccessFlags2::COLOR_ATTACHMENT_WRITE));
@@ -177,15 +177,27 @@ mod barrier_lowering_tests {
             usage_to_vk_layout(Usage::PRESENT_READ, sampled_only),
             sys::VkImageLayout::IMAGE_LAYOUT_PRESENT_SRC_KHR
         );
-        // Legacy compute read resolves to sampled|storage; mixed reads rest
-        // sampled (tracker class), matching the sampled descriptor layout.
+        // Mixed sampled|storage reads rest sampled (tracker class),
+        // matching the sampled descriptor layout.
         assert_eq!(
-            usage_to_vk_layout(usage(Access::Read, Stage::Compute), sampled_only),
+            usage_to_vk_layout(
+                usage(
+                    Access::READ | Access::SAMPLED | Access::STORAGE,
+                    Stage::COMPUTE
+                ),
+                sampled_only
+            ),
             sampled_only
         );
         // On a storage/dual-access image the settled layout is `GENERAL`.
         assert_eq!(
-            usage_to_vk_layout(usage(Access::Read, Stage::Compute), storage),
+            usage_to_vk_layout(
+                usage(
+                    Access::READ | Access::SAMPLED | Access::STORAGE,
+                    Stage::COMPUTE
+                ),
+                storage,
+            ),
             storage
         );
         // Sampled|copy read rests sampled; pure storage read rests GENERAL.

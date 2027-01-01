@@ -1,7 +1,10 @@
 //! Acceleration-structure build recording.
 
 use super::{CommandEncoder, Keepalive};
-use crate::accel::{AccelInstance, AccelKind, AccelerationStructure};
+use crate::accel::{
+    AccelInstance, AccelKind, AccelerationStructure, Blas, Recorded, Tlas, TypedAccelInstance,
+    Unbuilt,
+};
 use crate::api::Buffer;
 use crate::api::resource::check_same_runtime;
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};
@@ -31,7 +34,110 @@ pub enum AccelBuild<'a> {
     },
 }
 
+/// Triangle geometry for [`CommandEncoder::record_blas_build`].
+pub struct BlasGeometry<'a> {
+    pub vertex_buffer: &'a Buffer,
+    /// Byte offset in the vertex buffer.
+    pub vertex_offset: u64,
+    pub vertex_count: u32,
+    /// Vertex stride in bytes.
+    pub vertex_stride: u32,
+    /// `None` for non-indexed geometry.
+    pub index_buffer: Option<&'a Buffer>,
+    /// Byte offset in the index buffer.
+    pub index_offset: u64,
+    pub index_count: u32,
+}
+
 impl CommandEncoder {
+    /// Record a BLAS build, consuming the unbuilt proof. On success
+    /// the returned `Blas<Recorded>` is the only form a TLAS instance
+    /// accepts; on validation failure the unbuilt BLAS is returned
+    /// and the error is kept for [`Self::finish`].
+    ///
+    /// # Errors
+    /// Returns `dest` unchanged when recording was rejected.
+    pub fn record_blas_build(
+        &mut self,
+        dest: Blas<Unbuilt>,
+        geometry: &BlasGeometry<'_>,
+    ) -> Result<Blas<Recorded>, Blas<Unbuilt>> {
+        self.build_acceleration_structure(&AccelBuild::Blas {
+            dest: dest.as_erased(),
+            vertex_buffer: geometry.vertex_buffer,
+            vertex_offset: geometry.vertex_offset,
+            vertex_count: geometry.vertex_count,
+            vertex_stride: geometry.vertex_stride,
+            index_buffer: geometry.index_buffer,
+            index_offset: geometry.index_offset,
+            index_count: geometry.index_count,
+        });
+        // The erased path sets the built flag only after every check
+        // passes, so it is the success witness for the proof.
+        if dest.as_erased().is_gpu_built() {
+            Ok(dest.into_recorded())
+        } else {
+            Err(dest)
+        }
+    }
+
+    /// Record a TLAS build from build-proven BLAS instances; kind and
+    /// built checks do not exist on this path. Empty `instances` or a
+    /// foreign-device instance returns `dest` unchanged.
+    ///
+    /// # Errors
+    /// Returns `dest` unchanged when recording was rejected.
+    pub fn record_tlas_build(
+        &mut self,
+        dest: Tlas<Unbuilt>,
+        instances: &[TypedAccelInstance<'_>],
+    ) -> Result<Tlas<Recorded>, Tlas<Unbuilt>> {
+        let erased = dest.as_erased();
+        let outcome = check_same_runtime(&self.runtime, erased.runtime(), "acceleration structure")
+            .and_then(|()| {
+                instances.iter().try_for_each(|instance| {
+                    check_same_runtime(
+                        &self.runtime,
+                        instance.blas.as_erased().runtime(),
+                        "acceleration structure",
+                    )
+                })
+            });
+        if !self.check(outcome) {
+            return Err(dest);
+        }
+        if instances.is_empty() {
+            self.fail_validation("TLAS build requires at least one instance");
+            return Err(dest);
+        }
+        let records: Arc<[AccelInstanceRecord]> = instances
+            .iter()
+            .map(|instance| AccelInstanceRecord {
+                blas: instance.blas.as_erased().handle,
+                transform: instance.transform,
+                mask: instance.mask,
+                custom_index: instance.custom_index.get(),
+            })
+            .collect();
+        let held: Vec<AccelerationStructure> = instances
+            .iter()
+            .map(|instance| instance.blas.as_erased().clone())
+            .collect();
+        erased.retain_erased_blases(&held);
+        erased.mark_gpu_built();
+        self.hold(Arc::new(erased.clone()));
+        for blas in held {
+            self.hold(Arc::new(blas));
+        }
+        self.push(GpuCommand::BuildAccelerationStructure(
+            AccelBuildCommand::Tlas {
+                dest: erased.handle,
+                instances: records,
+            },
+        ));
+        Ok(dest.into_recorded())
+    }
+
     /// Record an acceleration-structure build.
     pub fn build_acceleration_structure(&mut self, build: &AccelBuild<'_>) {
         match build {
@@ -174,7 +280,7 @@ impl CommandEncoder {
                 blas: instance.blas.handle,
                 transform: instance.transform,
                 mask: instance.mask,
-                custom_index: instance.custom_index,
+                custom_index: instance.custom_index.get(),
             })
             .collect();
         dest.retain_blases(instances);

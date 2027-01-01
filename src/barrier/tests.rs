@@ -5,125 +5,37 @@ fn new_tracker() -> UsageTracker<u64> {
 }
 
 #[test]
-fn legacy_aliases_match_spec() {
-    assert_eq!(Access::Read, Access::READ);
-    assert_eq!(Access::Write, Access::READ | Access::WRITE);
+fn buffer_and_texture_uses_name_kind_and_stage() {
+    // Buffer-only and texture-only kinds stay apart; shared kinds agree.
     assert_eq!(
-        Stage::Compute,
-        Stage::COMPUTE | Stage::RAY_TRACING | Stage::INDIRECT
-    );
-    assert_eq!(Stage::Transfer, Stage::TRANSFER);
-    assert_eq!(
-        Stage::Render,
-        Stage::VERTEX
-            | Stage::FRAGMENT
-            | Stage::MESH
-            | Stage::VERTEX_INPUT
-            | Stage::COLOR_OUTPUT
-            | Stage::DEPTH_STENCIL
-    );
-}
-
-#[test]
-fn resolved_fills_kind_when_unspecified() {
-    let usage = |access, stage| Usage { access, stage };
-    // Transfer, indirect, vertex input.
-    assert_eq!(
-        usage(Access::Write, Stage::Transfer).resolved(false),
-        Usage::COPY_WRITE
-    );
-    assert_eq!(
-        usage(Access::Read, Stage::INDIRECT).resolved(false),
-        Usage::INDIRECT_READ
-    );
-    assert_eq!(
-        usage(Access::Read, Stage::VERTEX_INPUT)
-            .resolved(false)
-            .kind(),
-        Access::VERTEX_FETCH | Access::INDEX_FETCH
-    );
-    // Texture: render write is attachment, read is sampled.
-    assert_eq!(
-        usage(Access::Write, Stage::Render).resolved(true).kind(),
-        Access::ATTACHMENT
-    );
-    assert_eq!(
-        usage(Access::Read, Stage::Render).resolved(true).kind(),
-        Access::SAMPLED
-    );
-    assert_eq!(
-        usage(Access::Read, Stage::FRAGMENT).resolved(true),
-        Usage::FRAGMENT_SAMPLED_READ
-    );
-    // Texture compute read is both candidates, write is storage.
-    assert_eq!(
-        usage(Access::Read, Stage::COMPUTE).resolved(true).kind(),
-        Access::SAMPLED | Access::STORAGE
-    );
-    assert_eq!(
-        usage(Access::Write, Stage::COMPUTE).resolved(true),
+        BufferUse::COMPUTE_STORAGE_WRITE.usage(),
         Usage::COMPUTE_STORAGE_WRITE
     );
-    // Buffer shader read is both candidates.
     assert_eq!(
-        usage(Access::Read, Stage::COMPUTE).resolved(false).kind(),
+        TextureUse::COMPUTE_STORAGE_WRITE.usage(),
+        Usage::COMPUTE_STORAGE_WRITE
+    );
+    assert_eq!(BufferUse::COPY_WRITE.usage(), Usage::COPY_WRITE);
+    assert_eq!(TextureUse::PRESENT_READ.usage(), Usage::PRESENT_READ);
+    assert_eq!(BufferUse::ACCEL_BUILD_READ.usage(), Usage::ACCEL_BUILD_READ);
+    // Mixed-kind reads name both kinds instead of inferring them.
+    assert_eq!(
+        BufferUse::COMPUTE_SHADER_READ.usage().kind(),
         Access::STORAGE | Access::UNIFORM
     );
-    // Legacy Stage::Compute includes INDIRECT but keeps STORAGE.
-    assert!(
-        usage(Access::Write, Stage::Compute)
-            .resolved(false)
-            .kind()
-            .contains(Access::STORAGE)
-    );
-    assert!(
-        usage(Access::Write, Stage::Compute)
-            .resolved(true)
-            .kind()
-            .contains(Access::STORAGE)
-    );
-    assert!(
-        usage(Access::Read, Stage::Compute)
-            .resolved(false)
-            .kind()
-            .contains(Access::STORAGE)
-    );
-    // Specified kind is unchanged and idempotent.
     assert_eq!(
-        Usage::COMPUTE_SAMPLED_READ.resolved(true),
-        Usage::COMPUTE_SAMPLED_READ
+        TextureUse::COMPUTE_SHADER_READ.usage().kind(),
+        Access::SAMPLED | Access::STORAGE
     );
-    let once = usage(Access::Read, Stage::Compute).resolved(true);
-    assert_eq!(once.resolved(true), once);
-}
-
-#[test]
-fn validate_rejects_bad_usages() {
-    assert!(Usage::COMPUTE_STORAGE_WRITE.validate().is_ok());
-    assert!(Usage::PRESENT_READ.validate().is_ok());
-    assert!(
-        Usage {
-            access: Access::READ,
-            stage: Stage::empty()
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        Usage {
-            access: Access::STORAGE,
-            stage: Stage::COMPUTE
-        }
-        .validate()
-        .is_err()
-    );
-    assert!(
-        Usage {
-            access: Access::READ | Access::WRITE | Access::SAMPLED,
-            stage: Stage::COMPUTE
-        }
-        .validate()
-        .is_err()
+    assert!(BufferUse::COMPUTE_STORAGE_WRITE.writes());
+    assert!(!TextureUse::FRAGMENT_SAMPLED_READ.writes());
+    // Declared uses keep their access and take the pass stage.
+    assert_eq!(
+        TextureUse::FRAGMENT_SAMPLED_READ.at_stage(Stage::VERTEX | Stage::FRAGMENT),
+        Usage::new(
+            Access::READ | Access::SAMPLED,
+            Stage::VERTEX | Stage::FRAGMENT
+        )
     );
 }
 

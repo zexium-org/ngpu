@@ -60,8 +60,10 @@ fn try_submit_would_block_returns_buffers_for_retry() -> Result<()> {
     queue.set_in_flight_budget(Some(budget(1, None)));
     let first_texture = test_texture(&device)?;
     let second_texture = test_texture(&device)?;
-    let first = record_declared_texture(&device, &first_texture, Access::Write)?;
-    let second = record_declared_texture(&device, &second_texture, Access::Write)?;
+    let first =
+        record_declared_texture(&device, &first_texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
+    let second =
+        record_declared_texture(&device, &second_texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
     let (entered, release) =
         PauseFirstSubmit::install(&queue, BarrierResource::Texture(first_texture.raw()));
 
@@ -99,8 +101,10 @@ fn submit_waits_for_in_flight_budget() -> Result<()> {
     queue.set_in_flight_budget(Some(budget(1, None)));
     let first_texture = test_texture(&device)?;
     let second_texture = test_texture(&device)?;
-    let first = record_declared_texture(&device, &first_texture, Access::Write)?;
-    let second = record_declared_texture(&device, &second_texture, Access::Write)?;
+    let first =
+        record_declared_texture(&device, &first_texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
+    let second =
+        record_declared_texture(&device, &second_texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
     let (entered, release) =
         PauseFirstSubmit::install(&queue, BarrierResource::Texture(first_texture.raw()));
 
@@ -186,7 +190,7 @@ fn retained_pressure_query_and_zero_budget() -> Result<()> {
         max_count: Some(0),
     }));
     let target = buffer(&device)?;
-    submit_declared_buffer(&device, &queue, &target, Access::Write)?;
+    submit_declared_buffer(&device, &queue, &target, BufferUse::COMPUTE_STORAGE_WRITE)?;
     drop(target);
     queue.poll(Maintain::Wait)?;
     let pressure = queue.retained_pressure();

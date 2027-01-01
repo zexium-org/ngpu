@@ -20,10 +20,10 @@ fn barrier_compute_write_then_render_declared_read() {
             TextureFlags::empty(),
         )
         .unwrap();
-    let render_read = Usage {
-        access: Access::READ | Access::SAMPLED,
-        stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
-    };
+    let render_read = Usage::new(
+        Access::READ | Access::SAMPLED,
+        Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+    );
     let sampled = backend.texture_bindless_sampled_index(texture).unwrap();
     let segment = |indices: Vec<u32>| {
         render_segment_cmd(
@@ -56,10 +56,10 @@ fn barrier_compute_write_then_render_declared_read() {
     // Declared read with its barrier passes; the segment also binds `buffer` declared read,
     // proving bindless inference (conservative write) did not run on top.
     let buffer_index = backend.buffer_bindless_index(buffer).unwrap();
-    let render_buffer_read = Usage {
-        access: Access::READ | Access::STORAGE | Access::UNIFORM,
-        stage: Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
-    };
+    let render_buffer_read = Usage::new(
+        Access::READ | Access::STORAGE | Access::UNIFORM,
+        Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+    );
     backend
         .submit_graph(
             ctx,

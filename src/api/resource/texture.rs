@@ -1,5 +1,9 @@
 use super::super::Result;
 use super::common::{BindlessId, Owned, TextureLease, backend_of};
+use super::kind::{
+    AnyTextureKind, DirectInterpolatedKind, DirectKind, InterpolatedKind, ReadAccess,
+    ReadWriteAccess, StorageImageCategory, TextureCategory, TextureKindMarker, WriteAccess,
+};
 use crate::backend::{BarrierResource, GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
 use crate::runtime::{Runtime, RuntimeFeatures, SlotPolicy};
@@ -8,6 +12,7 @@ use crate::types::{
     TextureFormat, TextureKind, TextureKindDesc,
 };
 use crate::use_stamp::{StampGuard, UseStamp};
+use std::marker::PhantomData;
 use std::sync::{Arc, RwLockReadGuard};
 
 pub struct TextureDesc<'a> {
@@ -86,10 +91,27 @@ struct TextureShared {
     stamp: Option<Arc<UseStamp>>,
 }
 
-/// GPU texture; clones share one resource.
+/// GPU texture; clones share one resource. `K` proves the kind:
+/// only legal `bindless_id` forms exist on typed textures.
 #[derive(Clone)]
-pub struct Texture {
+pub struct Texture<K: TextureKindMarker = AnyTextureKind> {
     shared: Arc<TextureShared>,
+    _marker: PhantomData<K>,
+}
+
+impl<K: TextureKindMarker> Texture<K> {
+    const fn from_shared(shared: Arc<TextureShared>) -> Self {
+        Self {
+            shared,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Erase kind proof for heterogeneous collections.
+    #[must_use]
+    pub fn erase(self) -> Texture {
+        Texture::from_shared(self.shared)
+    }
 }
 
 impl Texture {
@@ -185,26 +207,24 @@ impl Texture {
             backend.set_texture_debug_name(handle, label);
         }
         let slots = TextureSlots::query(&**backend, handle, desc.kind.kind(), mip_levels);
-        Ok(Self {
-            shared: Arc::new(TextureShared {
-                owned: Owned::new(
-                    runtime,
-                    handle,
-                    |backend, handle| backend.destroy_texture(handle),
-                    Some(BarrierResource::Texture(handle)),
-                ),
-                width: desc.extent.width().get(),
-                height: desc.extent.height().get(),
-                mip_levels,
-                format: desc.kind.format(),
-                kind: desc.kind.kind(),
-                flags: desc.flags,
-                slots,
-                _parent: None,
-                lease: None,
-                stamp,
-            }),
-        })
+        Ok(Self::from_shared(Arc::new(TextureShared {
+            owned: Owned::new(
+                runtime,
+                handle,
+                |backend, handle| backend.destroy_texture(handle),
+                Some(BarrierResource::Texture(handle)),
+            ),
+            width: desc.extent.width().get(),
+            height: desc.extent.height().get(),
+            mip_levels,
+            format: desc.kind.format(),
+            kind: desc.kind.kind(),
+            flags: desc.flags,
+            slots,
+            _parent: None,
+            lease: None,
+            stamp,
+        })))
     }
 
     /// Import an external image as sampled textures, one per plane.
@@ -266,8 +286,8 @@ impl Texture {
         let textures: Vec<Self> = handles
             .into_iter()
             .zip(desc.planes)
-            .map(|(handle, plane)| Self {
-                shared: Arc::new(TextureShared {
+            .map(|(handle, plane)| {
+                Self::from_shared(Arc::new(TextureShared {
                     owned: owned(handle),
                     width: plane.width.get(),
                     height: plane.height.get(),
@@ -279,7 +299,7 @@ impl Texture {
                     _parent: None,
                     lease: None,
                     stamp: None,
-                }),
+                }))
             })
             .collect();
         // Length was checked against PLANES above.
@@ -304,23 +324,23 @@ impl Texture {
     ) -> Self {
         let backend = backend_of(runtime);
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
-        Self {
-            shared: Arc::new(TextureShared {
-                owned: Owned::new(runtime, handle, |_backend, _handle| {}, None),
-                width,
-                height,
-                mip_levels: 1,
-                format,
-                kind,
-                flags,
-                slots,
-                _parent: parent,
-                lease,
-                stamp: None,
-            }),
-        }
+        Self::from_shared(Arc::new(TextureShared {
+            owned: Owned::new(runtime, handle, |_backend, _handle| {}, None),
+            width,
+            height,
+            mip_levels: 1,
+            format,
+            kind,
+            flags,
+            slots,
+            _parent: parent,
+            lease,
+            stamp: None,
+        }))
     }
+}
 
+impl<K: TextureKindMarker> Texture<K> {
     pub(in super::super) fn raw(&self) -> u64 {
         self.shared.owned.handle
     }
@@ -467,5 +487,87 @@ impl Texture {
                 Some(BarrierResource::Texture(self.raw())),
             )
         })
+    }
+}
+
+impl Texture {
+    /// Prove interpolated kind once.
+    #[must_use]
+    pub fn into_interpolated(self) -> Option<Texture<InterpolatedKind>> {
+        (self.kind() == TextureKind::Interpolated).then(|| Texture::from_shared(self.shared))
+    }
+
+    /// Prove direct kind once.
+    #[must_use]
+    pub fn into_direct(self) -> Option<Texture<DirectKind>> {
+        (self.kind() == TextureKind::Direct).then(|| Texture::from_shared(self.shared))
+    }
+
+    /// Prove direct+interpolated kind once.
+    #[must_use]
+    pub fn into_direct_interpolated(self) -> Option<Texture<DirectInterpolatedKind>> {
+        (self.kind() == TextureKind::DirectInterpolated).then(|| Texture::from_shared(self.shared))
+    }
+}
+
+impl Texture<InterpolatedKind> {
+    /// Sampled SRV id covering all mips. `None` only for an
+    /// expired lease or unassigned slot. No write form exists.
+    #[must_use]
+    pub fn read_id(&self) -> Option<BindlessId<TextureCategory, ReadAccess>> {
+        self.bindless_id(ResourceAccess::Read, 0)
+            .map(super::common::BindlessId::retype)
+    }
+}
+
+impl Texture<DirectKind> {
+    /// Storage UAV id for `mip_level`; `None` only for an
+    /// out-of-range level, expired lease, or unassigned slot.
+    #[must_use]
+    pub fn write_id(
+        &self,
+        mip_level: u32,
+    ) -> Option<BindlessId<StorageImageCategory, WriteAccess>> {
+        self.bindless_id(ResourceAccess::Write, mip_level)
+            .map(super::common::BindlessId::retype)
+    }
+
+    /// Storage UAV read-write id for `mip_level`.
+    #[must_use]
+    pub fn read_write_id(
+        &self,
+        mip_level: u32,
+    ) -> Option<BindlessId<StorageImageCategory, ReadWriteAccess>> {
+        self.bindless_id(ResourceAccess::ReadWrite, mip_level)
+            .map(super::common::BindlessId::retype)
+    }
+}
+
+impl Texture<DirectInterpolatedKind> {
+    /// Sampled SRV id covering all mips.
+    #[must_use]
+    pub fn read_id(&self) -> Option<BindlessId<TextureCategory, ReadAccess>> {
+        self.bindless_id(ResourceAccess::Read, 0)
+            .map(super::common::BindlessId::retype)
+    }
+
+    /// Storage UAV id for `mip_level`.
+    #[must_use]
+    pub fn write_id(
+        &self,
+        mip_level: u32,
+    ) -> Option<BindlessId<StorageImageCategory, WriteAccess>> {
+        self.bindless_id(ResourceAccess::Write, mip_level)
+            .map(super::common::BindlessId::retype)
+    }
+
+    /// Storage UAV read-write id for `mip_level`.
+    #[must_use]
+    pub fn read_write_id(
+        &self,
+        mip_level: u32,
+    ) -> Option<BindlessId<StorageImageCategory, ReadWriteAccess>> {
+        self.bindless_id(ResourceAccess::ReadWrite, mip_level)
+            .map(super::common::BindlessId::retype)
     }
 }
