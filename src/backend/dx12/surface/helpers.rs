@@ -14,10 +14,13 @@ pub(super) fn wait_for_fence(fence: &ID3D12Fence, value: u64) -> Result<()> {
 }
 
 pub(super) fn wait_for_gpu(device: &LogicalDevice) -> Result<()> {
+    // Allocate the value: signalling `timeline_next` without consuming it
+    // lets the next submission reuse a value the fence already reached, so
+    // waits on that submission return before its work completes.
     let fence_value = device
         .timeline_next
-        .load(std::sync::atomic::Ordering::Relaxed);
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     unsafe { device.command_queue.Signal(&device.fence, fence_value) }
         .context("Failed to signal fence")?;
-    wait_for_fence(&device.fence, fence_value)
+    super::super::utils::wait_for_fence_on_device(&device.fence, fence_value, Some(device))
 }
