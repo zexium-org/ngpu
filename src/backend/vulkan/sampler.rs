@@ -22,7 +22,7 @@ pub(super) fn create(
     // `maxAnisotropy` must not exceed the device limit; clamp like DX12.
     let max_anisotropy = desc
         .max_anisotropy
-        .clamp(1.0, logical_device.max_sampler_anisotropy);
+        .clamp(1.0, logical_device.limits.max_sampler_anisotropy);
 
     let sampler_info = sys::vk_struct!(sys::VkSamplerCreateInfo {
         magFilter: filter_to_vk(desc.mag_filter),

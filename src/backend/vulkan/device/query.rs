@@ -1,4 +1,4 @@
-use super::super::types::PhysicalDeviceInfo;
+use super::super::types::{DeviceLimits, PhysicalDeviceInfo};
 use crate::backend::vulkan::sys;
 use crate::backend::{AdapterInfo, BackendType};
 use crate::types::DeviceType;
@@ -182,7 +182,7 @@ pub(in crate::backend::vulkan) fn adapter_capabilities(
     );
     caps.subgroup_width = dev.subgroup_width;
     caps.sample_support = dev.sample_support;
-    caps.storage_binding_range = u64::from(dev.properties.limits.maxStorageBufferRange);
+    caps.storage_binding_range = dev.limits.max_storage_buffer_range;
     caps
 }
 
@@ -236,4 +236,43 @@ pub(in crate::backend::vulkan) fn query_subgroup_width(
     let fixed = size_control.minSubgroupSize == subgroup.subgroupSize
         && size_control.maxSubgroupSize == subgroup.subgroupSize;
     (shuffles && fixed && subgroup.subgroupSize > 0).then_some(subgroup.subgroupSize)
+}
+
+/// Core limits plus Vulkan 1.1/1.2/1.3 properties in one
+/// `vkGetPhysicalDeviceProperties2` chain; mesh and
+/// acceleration-structure properties join the chain only when those
+/// features will be enabled, since chaining an unsupported extension's
+/// property struct is invalid.
+pub(in crate::backend::vulkan) fn query_device_limits(
+    instance: &sys::Instance,
+    handle: sys::PhysicalDevice,
+    properties: &sys::VkPhysicalDeviceProperties,
+    features: &sys::VkPhysicalDeviceFeatures,
+    rt_mesh: RtMeshFeatures,
+) -> DeviceLimits {
+    let mut props11 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan11Properties {});
+    let mut props12 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan12Properties {});
+    let mut props13 = sys::vk_struct!(sys::VkPhysicalDeviceVulkan13Properties {});
+    let mut mesh_props = sys::vk_struct!(sys::VkPhysicalDeviceMeshShaderPropertiesEXT {});
+    let mut accel_props =
+        sys::vk_struct!(sys::VkPhysicalDeviceAccelerationStructurePropertiesKHR {});
+    let enable_mesh = rt_mesh.mesh.mesh_shaders;
+    let enable_accel = rt_mesh.ray_tracing.ray_query || rt_mesh.ray_tracing.pipelines;
+    let mut chain_root = sys::chain!(sys::vk_struct!(sys::VkPhysicalDeviceProperties2 {  }); &mut props11, &mut props12, &mut props13);
+    if enable_mesh {
+        chain_root = chain_root.push(&mut mesh_props);
+    }
+    if enable_accel {
+        chain_root = chain_root.push(&mut accel_props);
+    }
+    unsafe { instance.get_physical_device_properties2(handle, &mut chain_root) };
+    DeviceLimits::from_properties(
+        properties,
+        features,
+        &props11,
+        &props12,
+        &props13,
+        enable_mesh.then_some(&mesh_props),
+        enable_accel.then_some(&accel_props),
+    )
 }

@@ -41,6 +41,7 @@ pub(super) fn create_gpu_buffer(
     size: u64,
     usage: sys::BufferUsage,
 ) -> Result<(sys::Buffer, sys::DeviceMemory)> {
+    ld.limits.validate_buffer(size.max(1), size.max(1), false)?;
     let qf = ld.concurrent_queue_families();
     let buffer_info = super::super::utils::with_buffer_sharing(
         sys::vk_struct!(sys::VkBufferCreateInfo {
@@ -90,13 +91,17 @@ pub(super) fn write_accel_descriptor(
     }
 }
 
-pub(super) fn create_geometry(
-    desc: &GpuAccelCreate,
-) -> (
-    sys::VkAccelerationStructureTypeKHR,
-    sys::VkAccelerationStructureGeometryKHR,
-    u32,
-) {
+/// Creation geometry plus the ceilings the build is later checked
+/// against (`max_vertices`/`vertex_stride` are `0` for a TLAS).
+pub(super) struct CreatedGeometry {
+    pub ty: sys::VkAccelerationStructureTypeKHR,
+    pub geom: sys::VkAccelerationStructureGeometryKHR,
+    pub max_primitives: u32,
+    pub max_vertices: u32,
+    pub vertex_stride: u32,
+}
+
+pub(super) fn create_geometry(desc: &GpuAccelCreate) -> CreatedGeometry {
     match *desc {
         GpuAccelCreate::BlasTriangles {
             max_triangles,
@@ -114,11 +119,13 @@ pub(super) fn create_geometry(
                 geometry: sys::VkAccelerationStructureGeometryDataKHR { triangles },
                 flags: sys::GeometryFlags::OPAQUE.bits()
             });
-            (
-                sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+            CreatedGeometry {
+                ty: sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
                 geom,
-                max_triangles,
-            )
+                max_primitives: max_triangles,
+                max_vertices,
+                vertex_stride,
+            }
         }
         GpuAccelCreate::Tlas { max_instances } => {
             let instances = sys::vk_struct!(sys::VkAccelerationStructureGeometryInstancesDataKHR {
@@ -128,11 +135,13 @@ pub(super) fn create_geometry(
                 geometryType: sys::VkGeometryTypeKHR::GEOMETRY_TYPE_INSTANCES_KHR,
                 geometry: sys::VkAccelerationStructureGeometryDataKHR { instances }
             });
-            (
-                sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+            CreatedGeometry {
+                ty: sys::VkAccelerationStructureTypeKHR::ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
                 geom,
-                max_instances,
-            )
+                max_primitives: max_instances,
+                max_vertices: 0,
+                vertex_stride: 0,
+            }
         }
     }
 }

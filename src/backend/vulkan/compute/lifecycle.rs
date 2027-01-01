@@ -225,6 +225,7 @@ pub(in super::super) fn submit_empty_compute(
         super::super::staging::BeltSession::new(),
         Vec::new(),
         None,
+        super::super::types::LayoutJournal::new(),
     )?;
     Ok(signal_value)
 }

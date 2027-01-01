@@ -27,6 +27,26 @@ fn create_attachment(
     spec: &AttachmentSpec,
 ) -> Result<(sys::Image, sys::DeviceMemory, sys::ImageView)> {
     let label = spec.label;
+    let format_limits = super::super::types::ImageFormatLimits::from(
+        unsafe {
+            instance.get_physical_device_image_format_properties(
+                ld.physical_device,
+                spec.format,
+                sys::VkImageType::IMAGE_TYPE_2D,
+                sys::VkImageTiling::IMAGE_TILING_OPTIMAL,
+                spec.usage,
+                sys::ImageCreate::empty(),
+            )
+        }
+        .with_context(|| {
+            format!(
+                "{label} format {:?} is not supported as an attachment on this device",
+                spec.format
+            )
+        })?,
+    );
+    ld.limits
+        .validate_image(width, height, 1, spec.samples.bits(), &format_limits)?;
     let qf = ld.concurrent_queue_families();
     let image_info = with_image_sharing(
         sys::vk_struct!(sys::VkImageCreateInfo {
@@ -50,6 +70,13 @@ fn create_attachment(
         .context(format!("Failed to create {label} image"))?;
     let bound = (|| -> Result<sys::DeviceMemory> {
         let reqs = unsafe { ld.device.get_image_memory_requirements(image) };
+        anyhow::ensure!(
+            reqs.size <= format_limits.max_resource_size,
+            "{label} memory size {} exceeds format maxResourceSize {}",
+            reqs.size,
+            format_limits.max_resource_size
+        );
+        ld.limits.validate_memory_allocation(reqs.size)?;
         let memory_type = find_memory_type(
             instance,
             ld.physical_device,
@@ -181,6 +208,11 @@ pub(in crate::backend::vulkan) fn create_with_depth(
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
+    logical_device.limits.validate_render_target(
+        spec.width,
+        spec.height,
+        spec.color_formats.len(),
+    )?;
     let (width, height) = (spec.width, spec.height);
     let extent = (width, height);
 

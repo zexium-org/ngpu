@@ -330,6 +330,13 @@ pub(super) fn enumerate_compatible_physical_devices(
                     external_texture: device::query_external_texture(instance, handle),
                     subgroup_width: device::query_subgroup_width(instance, handle),
                     sample_support: device::query_sample_support(instance, handle),
+                    limits: device::query_device_limits(
+                        instance,
+                        handle,
+                        &properties,
+                        &pdev_features,
+                        rt_mesh,
+                    ),
                 })
             } else {
                 rejected.push(format!("{}: {}.{}", name.to_string_lossy(), major, minor));

@@ -108,6 +108,8 @@ impl RecreatedSwapchain {
         surface_state.depth_view = self.depth.map(|d| d.view);
         surface_state.pending_acquire_count = 0;
         surface_state.pending_swapchain_returns.clear();
+        surface_state.suboptimal = false;
+        surface_state.needs_recreate = false;
     }
 }
 

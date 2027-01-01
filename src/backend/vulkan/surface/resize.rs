@@ -196,7 +196,10 @@ fn resolve_resize_target(
     let requested_present_mode = present_mode.unwrap_or(surface_state.requested_present_mode);
     let vk_present_mode = pick_vk_present_mode(requested_present_mode, &present_modes)?;
     let extent = clamp_swapchain_extent(&capabilities, width, height);
-    let unchanged = surface_state.width == extent.width
+    // A stale/absent swapchain recreates even at the same extent: an
+    // out-of-date present at an unchanged size must still recover.
+    let unchanged = !surface_state.needs_recreate
+        && surface_state.width == extent.width
         && surface_state.height == extent.height
         && surface_state.format == format.format
         && surface_state.color_space == format.color_space
@@ -311,6 +314,43 @@ pub(in crate::backend::vulkan) fn resize(
     let logical_device = devices
         .get(&target.device_handle)
         .context("Surface's device is invalid")?;
+
+    if target.extent.width == 0 || target.extent.height == 0 {
+        // Occluded: publish the empty state (no swapchain) instead of
+        // creating a zero-extent swapchain, which the WSI rejects. A
+        // later non-zero resize creates one with `oldSwapchain = NULL`.
+        logical_device.synchronized_device_wait_idle()?;
+        let surface_state = surfaces.require_mut(&surface_handle)?;
+        release_swapchain_resources(devices, textures, surface_state, logical_device);
+        surface_state.swapchain = sys::Swapchain::NULL;
+        surface_state.swapchain_images.clear();
+        surface_state.width = target.extent.width;
+        surface_state.height = target.extent.height;
+        surface_state.format = target.format.format;
+        surface_state.texture_format = target.texture_format;
+        surface_state.color_space = target.format.color_space;
+        surface_state.composite_alpha = target.composite_alpha;
+        surface_state.present_mode = target.present_mode;
+        surface_state.requested_present_mode = target.requested_present_mode;
+        surface_state.current_frame = 0;
+        surface_state.current_image_index = None;
+        surface_state.acquired_frame_slot = None;
+        surface_state.present_attempted = false;
+        surface_state.current_texture_handle = None;
+        surface_state.pending_acquire_count = 0;
+        surface_state.pending_swapchain_returns.clear();
+        surface_state.suboptimal = false;
+        surface_state.needs_recreate = false;
+        crate::backend::vulkan::utils::log_failed(
+            unsafe {
+                logical_device
+                    .device
+                    .destroy_swapchain(target.old_swapchain)
+            },
+            "destroy_swapchain",
+        );
+        return Ok(());
+    }
 
     let mut new = build_new_swapchain(instance, devices, textures, logical_device, &target)?;
 

@@ -383,6 +383,7 @@ pub(in super::super) fn record_resource_barriers(
     view: &VulkanSubmitView<'_>,
     barriers: &[ResourceBarrier],
     on_graphics_queue: bool,
+    journal: &mut super::super::types::LayoutJournal,
 ) {
     let merged = dedupe_resource_barriers(barriers);
     if merged.is_empty() {
@@ -422,6 +423,7 @@ pub(in super::super) fn record_resource_barriers(
                     let old_layout = state.image_layout();
                     let new_layout =
                         usage_to_vk_layout(barrier.after, state.settled_shader_read_layout());
+                    journal.record(state, old_layout, new_layout);
                     state.set_image_layout(new_layout);
                     sys::vk_struct!(sys::VkImageMemoryBarrier2 {
                         srcStageMask: src_stage.bits(),

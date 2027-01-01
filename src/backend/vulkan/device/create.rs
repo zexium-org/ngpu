@@ -426,18 +426,7 @@ pub(in crate::backend::vulkan) fn create(
             enable_mesh,
             rt_mesh: physical_device.rt_mesh,
             external_texture: physical_device.external_texture,
-            max_storage_buffer_range: u64::from(
-                physical_device.properties.limits.maxStorageBufferRange,
-            ),
-            max_sampler_anisotropy: if pdev_features.samplerAnisotropy == sys::VK_FALSE {
-                1.0
-            } else {
-                physical_device
-                    .properties
-                    .limits
-                    .maxSamplerAnisotropy
-                    .clamp(1.0, 16.0)
-            },
+            limits: physical_device.limits,
             vk_timestamp_compute_and_graphics: physical_device.vk_timestamp_compute_and_graphics,
             vk_timestamp_period_ns: physical_device.vk_timestamp_period_ns,
         },

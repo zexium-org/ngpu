@@ -78,6 +78,8 @@ pub(in crate::backend::vulkan::sys) struct InstanceFns {
     >,
     pub(in crate::backend::vulkan::sys) get_physical_device_surface_present_modes:
         Option<unsafe extern "system" fn(*mut c_void, u64, *mut u32, *mut i32) -> RawResult>,
+    pub(in crate::backend::vulkan::sys) get_physical_device_surface_support:
+        Option<unsafe extern "system" fn(*mut c_void, u32, u64, *mut u32) -> RawResult>,
     #[cfg(target_os = "windows")]
     pub(in crate::backend::vulkan::sys) create_win32_surface: Option<
         unsafe extern "system" fn(
@@ -169,6 +171,9 @@ impl InstanceFns {
             ),
             get_physical_device_surface_present_modes: optional(
                 table.vkGetPhysicalDeviceSurfacePresentModesKHR,
+            ),
+            get_physical_device_surface_support: optional(
+                table.vkGetPhysicalDeviceSurfaceSupportKHR,
             ),
             #[cfg(target_os = "windows")]
             create_win32_surface: optional(table.vkCreateWin32SurfaceKHR),

@@ -4,6 +4,8 @@
 
 mod deletion;
 mod device;
+mod layout;
+mod limits;
 mod registry;
 #[cfg(test)]
 mod registry_tests;
@@ -15,6 +17,13 @@ pub use device::{
     ComputeQueueTopology, EnabledDeviceExtensions, LogicalDevice, MAX_CONTEXT_COMPUTE_QUEUES,
     PhysicalDeviceInfo, SubmissionContext, TimelineWaitTarget,
 };
+pub use layout::{LayoutJournal, layout_stage_access};
+#[expect(
+    unused_imports,
+    reason = "limit sub-structs named by later dispatch/record checks"
+)]
+pub use limits::{AccelLimits, DescriptorUpdateAfterBindLimits, MeshLimits};
+pub use limits::{DeviceLimits, ImageFormatLimits, scratch_address_offset};
 #[expect(unused_imports)]
 pub use registry::PendingSlotReclamation;
 pub(super) use registry::snapshot_context_completed_values;

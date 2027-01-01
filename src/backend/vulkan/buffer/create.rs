@@ -141,6 +141,11 @@ fn create_bound_buffer(
     let buffer =
         unsafe { ld.device.create_buffer(&buffer_info) }.context("Failed to create buffer")?;
     let mem_requirements = unsafe { ld.device.get_buffer_memory_requirements(buffer) };
+    // Requirements can exceed the requested size (alignment padding).
+    if let Err(error) = ld.limits.validate_memory_allocation(mem_requirements.size) {
+        unsafe { ld.device.destroy_buffer(buffer) };
+        return Err(error);
+    }
 
     let desired_flags = if is_storage && !cpu_accessible {
         sys::MemoryProperty::DEVICE_LOCAL
@@ -231,6 +236,11 @@ pub(in crate::backend::vulkan) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
+    logical_device.limits.validate_buffer(
+        allocation_size,
+        logical_size,
+        matches!(access, BufferKind::Broadcast),
+    )?;
     let (vk_usage, is_storage) = usage_for_kind(access, logical_size, flags);
     let cpu_readable = flags.contains(BufferFlags::CPU_READABLE);
     let cpu_writable = flags.contains(BufferFlags::CPU_WRITABLE);

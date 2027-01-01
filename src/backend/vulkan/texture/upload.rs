@@ -1,4 +1,4 @@
-use super::super::types::{self, SharedTextureTable, TextureState};
+use super::super::types::{self, LayoutJournal, SharedTextureTable, layout_stage_access};
 use super::super::utils::{find_memory_type, with_buffer_sharing};
 use super::super::{DeviceHandle, TextureHandle};
 use crate::backend::TextureRegion;
@@ -82,6 +82,7 @@ fn record_image_barrier(
     ld: &types::LogicalDevice,
     cmd: sys::CommandBuffer,
     image: sys::Image,
+    range: sys::VkImageSubresourceRange,
     (old_layout, new_layout): (sys::VkImageLayout, sys::VkImageLayout),
     (src_stage, src_access): (sys::PipelineStageFlags2, sys::AccessFlags2),
     (dst_stage, dst_access): (sys::PipelineStageFlags2, sys::AccessFlags2),
@@ -94,7 +95,7 @@ fn record_image_barrier(
         oldLayout: old_layout,
         newLayout: new_layout,
         image: image.raw(),
-        subresourceRange: TextureState::full_range()
+        subresourceRange: range
     });
     let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
         imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
@@ -105,33 +106,17 @@ fn record_image_barrier(
     };
 }
 
-fn pre_transfer_sync(
-    old_layout: sys::VkImageLayout,
-) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
-    match old_layout {
-        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
-            sys::PipelineStageFlags2::FRAGMENT_SHADER | sys::PipelineStageFlags2::COMPUTE_SHADER,
-            sys::AccessFlags2::SHADER_READ,
-        ),
-        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (
-            sys::PipelineStageFlags2::TRANSFER,
-            sys::AccessFlags2::TRANSFER_WRITE,
-        ),
-        _ => (
-            sys::PipelineStageFlags2::TOP_OF_PIPE,
-            sys::AccessFlags2::empty(),
-        ),
-    }
-}
-
 /// Tightly packed staging at offset 0.
-pub(super) fn buffer_image_copy(region: &TextureRegion) -> sys::VkBufferImageCopy {
+pub(super) fn buffer_image_copy(
+    region: &TextureRegion,
+    aspect: sys::ImageAspect,
+) -> sys::VkBufferImageCopy {
     sys::vk_plain!(sys::VkBufferImageCopy {
         bufferOffset: 0,
         bufferRowLength: 0,
         bufferImageHeight: 0,
         imageSubresource: sys::VkImageSubresourceLayers {
-            aspectMask: sys::ImageAspect::COLOR.bits(),
+            aspectMask: aspect.bits(),
             mipLevel: region.mip_level,
             baseArrayLayer: 0,
             layerCount: 1
@@ -154,26 +139,29 @@ fn record_region_upload(
     cmd: sys::CommandBuffer,
     staging: sys::Buffer,
     image: sys::Image,
+    (range, aspect): (sys::VkImageSubresourceRange, sys::ImageAspect),
     (old_layout, settled_layout): (sys::VkImageLayout, sys::VkImageLayout),
     region: &TextureRegion,
 ) {
-    let shader_stages =
-        sys::PipelineStageFlags2::FRAGMENT_SHADER | sys::PipelineStageFlags2::COMPUTE_SHADER;
+    // Synchronous path on the graphics queue; the queue is idle before the
+    // submit, but the post-copy side still names every settled-layout use
+    // so later work in other submissions is ordered after the write.
     record_image_barrier(
         ld,
         cmd,
         image,
+        range,
         (
             old_layout,
             sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         ),
-        pre_transfer_sync(old_layout),
+        layout_stage_access(old_layout, true),
         (
             sys::PipelineStageFlags2::TRANSFER,
             sys::AccessFlags2::TRANSFER_WRITE,
         ),
     );
-    let copy = buffer_image_copy(region);
+    let copy = buffer_image_copy(region, aspect);
     unsafe {
         ld.device.cmd_copy_buffer_to_image(
             cmd,
@@ -187,6 +175,7 @@ fn record_region_upload(
         ld,
         cmd,
         image,
+        range,
         (
             sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             settled_layout,
@@ -195,12 +184,12 @@ fn record_region_upload(
             sys::PipelineStageFlags2::TRANSFER,
             sys::AccessFlags2::TRANSFER_WRITE,
         ),
-        (shader_stages, sys::AccessFlags2::SHADER_READ),
+        layout_stage_access(settled_layout, true),
     );
 }
 
 /// Validates region bounds and data size; returns
-/// `(device, image, old_layout, settled_layout)`.
+/// `(device, image, old_layout, settled_layout, range, aspect)`.
 fn write_region_target(
     textures: &SharedTextureTable,
     texture_handle: TextureHandle,
@@ -211,6 +200,8 @@ fn write_region_target(
     sys::Image,
     sys::VkImageLayout,
     sys::VkImageLayout,
+    sys::VkImageSubresourceRange,
+    sys::ImageAspect,
 )> {
     let guard = textures.read_unpoisoned();
     let texture = guard
@@ -239,6 +230,8 @@ fn write_region_target(
         texture.image,
         texture.image_layout(),
         texture.settled_shader_read_layout(),
+        texture.range(),
+        texture.aspect_mask,
     );
     drop(guard);
     Ok(target)
@@ -252,7 +245,7 @@ pub(in crate::backend::vulkan) fn write_region(
     region: TextureRegion,
     data: &[u8],
 ) -> Result<()> {
-    let (device_handle, image, old_layout, settled_layout) =
+    let (device_handle, image, old_layout, settled_layout, range, aspect) =
         write_region_target(textures, texture_handle, &region, data.len())?;
 
     let ld = devices
@@ -286,6 +279,7 @@ pub(in crate::backend::vulkan) fn write_region(
             cmd_buffer,
             staging_buffer,
             image,
+            (range, aspect),
             (old_layout, settled_layout),
             &region,
         );
@@ -341,6 +335,7 @@ pub(in crate::backend::vulkan) fn write_region(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments)]
 pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
     cmd: sys::CommandBuffer,
     logical_device: &types::SharedLogicalDevice,
@@ -348,8 +343,10 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
     staging_buffer: sys::Buffer,
     src: TextureHandle,
     layout: crate::backend::TextureCopyFootprint,
+    on_graphics_queue: bool,
+    journal: &mut LayoutJournal,
 ) -> Result<()> {
-    let (image, old_layout) = {
+    let (image, old_layout, settled_layout, range, aspect) = {
         let guard = textures.read_unpoisoned();
         let texture = guard
             .entries
@@ -358,30 +355,27 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
         texture
             .mip_extent(layout.mip_level)
             .context("CopyTextureToReadback: mip_level out of range")?;
-        let found = (texture.image, texture.image_layout());
+        let found = (
+            texture.image,
+            texture.image_layout(),
+            texture.settled_shader_read_layout(),
+            texture.range(),
+            texture.aspect_mask,
+        );
         drop(guard);
         found
     };
+    // Restoring to `UNDEFINED` would discard the contents just read and
+    // violates the barrier `newLayout` rules; a never-initialized texture
+    // rests in its settled shader-read layout instead.
+    let restore_layout = if old_layout == sys::VkImageLayout::IMAGE_LAYOUT_UNDEFINED {
+        settled_layout
+    } else {
+        old_layout
+    };
+    let (src_stage, src_access) = layout_stage_access(old_layout, on_graphics_queue);
+    let (dst_stage, dst_access) = layout_stage_access(restore_layout, on_graphics_queue);
     unsafe {
-        let (src_stage, src_access) = match old_layout {
-            sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
-                sys::PipelineStageFlags2::FRAGMENT_SHADER
-                    | sys::PipelineStageFlags2::COMPUTE_SHADER,
-                sys::AccessFlags2::SHADER_READ,
-            ),
-            sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (
-                sys::PipelineStageFlags2::TRANSFER,
-                sys::AccessFlags2::TRANSFER_WRITE,
-            ),
-            sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
-                sys::PipelineStageFlags2::COMPUTE_SHADER,
-                sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
-            ),
-            _ => (
-                sys::PipelineStageFlags2::TOP_OF_PIPE,
-                sys::AccessFlags2::empty(),
-            ),
-        };
         let barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
             srcStageMask: src_stage.bits(),
             srcAccessMask: src_access.bits(),
@@ -390,7 +384,7 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
             oldLayout: old_layout,
             newLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             image: image.raw(),
-            subresourceRange: TextureState::full_range()
+            subresourceRange: range
         });
         let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&barrier)),
@@ -403,7 +397,7 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
             bufferRowLength: 0,
             bufferImageHeight: 0,
             imageSubresource: sys::VkImageSubresourceLayers {
-                aspectMask: sys::ImageAspect::COLOR.bits(),
+                aspectMask: aspect.bits(),
                 mipLevel: layout.mip_level,
                 baseArrayLayer: 0,
                 layerCount: 1
@@ -426,13 +420,12 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
         let restore_barrier = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
             srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
             srcAccessMask: sys::AccessFlags2::TRANSFER_READ.bits(),
-            dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
-            dstAccessMask: (sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ)
-                .bits(),
+            dstStageMask: dst_stage.bits(),
+            dstAccessMask: dst_access.bits(),
             oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            newLayout: old_layout,
+            newLayout: restore_layout,
             image: image.raw(),
-            subresourceRange: TextureState::full_range()
+            subresourceRange: range
         });
         let restore_dep = sys::vk_struct!(sys::VkDependencyInfo {
             imageMemoryBarrierCount: sys::slice_len(std::slice::from_ref(&restore_barrier)),
@@ -444,7 +437,8 @@ pub(in crate::backend::vulkan) fn record_copy_texture_to_readback(
     }
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&src) {
-        tex.set_image_layout(old_layout);
+        journal.record(tex, old_layout, restore_layout);
+        tex.set_image_layout(restore_layout);
     }
     Ok(())
 }

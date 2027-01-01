@@ -215,6 +215,8 @@ impl PresentGpuWork for MetalSkipPresentGpuWork {
             signal_timeline: None,
             render_pass_submitted: false,
             present_ok: false,
+            suboptimal: false,
+            outdated: false,
         })
     }
 }
@@ -305,6 +307,8 @@ impl PresentGpuWork for MetalPresentGpuWork {
             signal_timeline: Some(signal_value),
             render_pass_submitted: false,
             present_ok: true,
+            suboptimal: false,
+            outdated: false,
         })
     }
 }

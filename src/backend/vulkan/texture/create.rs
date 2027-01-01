@@ -71,8 +71,15 @@ fn bind_image_memory(
     ld: &types::LogicalDevice,
     image: sys::Image,
     placement: Placement,
+    max_resource_size: u64,
 ) -> Result<(sys::DeviceMemory, Option<Slot>)> {
     let mem_reqs = unsafe { ld.device.get_image_memory_requirements(image) };
+    anyhow::ensure!(
+        mem_reqs.size <= max_resource_size,
+        "image memory size {} exceeds format maxResourceSize {max_resource_size}",
+        mem_reqs.size
+    );
+    ld.limits.validate_memory_allocation(mem_reqs.size)?;
     let memory_type = find_memory_type(
         instance,
         ld.physical_device,
@@ -121,6 +128,7 @@ fn create_image_with_memory(
     ld: &types::LogicalDevice,
     (extent, format, usage): (TextureExtent, TextureFormat, sys::ImageUsage),
     placement: Placement,
+    max_resource_size: u64,
 ) -> Result<(sys::Image, sys::DeviceMemory, Option<Slot>)> {
     let qf = ld.concurrent_queue_families();
     let image_info = with_image_sharing(
@@ -143,7 +151,7 @@ fn create_image_with_memory(
     );
     let image =
         unsafe { ld.device.create_image(&image_info) }.context("Failed to create texture image")?;
-    match bind_image_memory(instance, ld, image, placement) {
+    match bind_image_memory(instance, ld, image, placement, max_resource_size) {
         Ok((memory, slot)) => Ok((image, memory, slot)),
         Err(error) => {
             unsafe { ld.device.destroy_image(image) };
@@ -304,6 +312,43 @@ fn destroy_unpublished_texture(
     ld.image_heaps.release_memory(&ld.device, memory, heap_slot);
 }
 
+/// Format-specific image ceilings for this extent/usage, checked
+/// against the device limits before any image is created.
+fn validated_format_limits(
+    instance: &sys::Instance,
+    logical_device: &types::LogicalDevice,
+    extent: TextureExtent,
+    format: TextureFormat,
+    usage: sys::ImageUsage,
+) -> Result<types::ImageFormatLimits> {
+    let format_limits = types::ImageFormatLimits::from(
+        unsafe {
+            instance.get_physical_device_image_format_properties(
+                logical_device.physical_device,
+                format_to_vk(format),
+                sys::VkImageType::IMAGE_TYPE_2D,
+                sys::VkImageTiling::IMAGE_TILING_OPTIMAL,
+                usage,
+                sys::ImageCreate::empty(),
+            )
+        }
+        .with_context(|| {
+            format!(
+                "texture format {format:?} with usage {usage:?} is not supported \
+                 as a 2D optimal-tiling image on this device"
+            )
+        })?,
+    );
+    logical_device.limits.validate_image(
+        extent.width,
+        extent.height,
+        extent.mip_levels,
+        sys::SampleCount::TYPE_1.bits(),
+        &format_limits,
+    )?;
+    Ok(format_limits)
+}
+
 #[expect(clippy::too_many_arguments)]
 pub(in crate::backend::vulkan) fn create(
     instance: &sys::Instance,
@@ -319,11 +364,14 @@ pub(in crate::backend::vulkan) fn create(
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
+    let usage = image_usage(access, flags);
+    let format_limits = validated_format_limits(instance, logical_device, extent, format, usage)?;
     let (image, memory, heap_slot) = create_image_with_memory(
         instance,
         logical_device,
-        (extent, format, image_usage(access, flags)),
+        (extent, format, usage),
         placement,
+        format_limits.max_resource_size,
     )?;
 
     let is_storage_image = matches!(
@@ -404,6 +452,7 @@ pub(in crate::backend::vulkan) fn create(
             heap_slot,
             external_owner: None,
             debug_name: Mutex::new(None),
+            flags,
         },
     );
 

@@ -85,6 +85,14 @@ pub struct PipelineState {
     pub binding_element_strides: Vec<Option<u32>>,
     pub shader_debug_name: String,
     pub is_mesh: bool,
+    /// Task (amplification) stage present; mesh dispatch counts are
+    /// task workgroups then, mesh workgroups otherwise, and the two
+    /// have separate device ceilings.
+    pub has_task: bool,
+    /// Interleaved vertex stride of binding 0; `0` when the pipeline
+    /// declares no vertex attributes (mesh pipelines included), so
+    /// draw-range validation needs no vertex buffer then.
+    pub vertex_stride: u32,
     /// Depth-format variants of a pipeline created without depth state.
     /// Dynamic rendering requires the pipeline depth/stencil formats to
     /// match the pass attachments, so a no-depth pipeline used over a
@@ -242,6 +250,12 @@ pub struct TextureState {
     /// External owner; when set, this state does not destroy image/memory.
     pub external_owner: Option<std::sync::Arc<super::state::ExternalImageOwner>>,
     pub debug_name: Mutex<Option<String>>,
+    /// Creation flags; `COPY_SRC` is what put `TRANSFER_SRC` in the
+    /// image usage, so copy-source validation reads it from here.
+    /// External planes and swapchain images carry `empty()` (their
+    /// usage is not plumbed through / has no `TRANSFER_SRC`), which
+    /// rejects them as copy sources.
+    pub flags: crate::types::TextureFlags,
 }
 
 impl TextureState {
@@ -325,4 +339,8 @@ pub struct AccelState {
     pub scratch: sys::Buffer,
     pub scratch_memory: sys::DeviceMemory,
     pub max_primitives: u32,
+    /// BLAS creation ceilings the build must stay within; `0` for a
+    /// TLAS (its count ceiling is `max_primitives` = max instances).
+    pub max_vertices: u32,
+    pub vertex_stride: u32,
 }

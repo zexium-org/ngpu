@@ -100,6 +100,9 @@ pub(in crate::backend::vulkan) fn create_mesh(
     let logical_device = devices
         .get(&device_handle)
         .context("Invalid device handle")?;
+    logical_device
+        .limits
+        .validate_color_targets(raster_desc.targets)?;
     let layout = logical_device
         .bindless_pipeline_layout
         .context("Bindless pipeline layout required")?;
@@ -147,6 +150,8 @@ pub(in crate::backend::vulkan) fn create_mesh(
             binding_element_strides: Vec::new(),
             shader_debug_name,
             is_mesh: true,
+            has_task: task_module.is_some(),
+            vertex_stride: 0,
             depth_variants,
         },
     );

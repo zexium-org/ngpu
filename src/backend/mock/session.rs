@@ -150,6 +150,8 @@ impl crate::backend::PresentGpuWork for MockPresentGpuWork {
             signal_timeline: None,
             render_pass_submitted: false,
             present_ok: true,
+            suboptimal: false,
+            outdated: false,
         })
     }
 }

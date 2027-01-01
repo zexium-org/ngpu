@@ -1,4 +1,4 @@
-use super::super::types::{self, SharedTextureTable, TextureState};
+use super::super::types::{self, LayoutJournal, SharedTextureTable, layout_stage_access};
 use super::super::{DeviceHandle, TextureHandle};
 use super::upload::buffer_image_copy;
 use crate::backend::TextureRegion;
@@ -84,34 +84,13 @@ pub(in crate::backend::vulkan) fn allocate_compute_texture_staging(
     })
 }
 
-fn upload_source_sync(
-    old_layout: sys::VkImageLayout,
-) -> (sys::PipelineStageFlags2, sys::AccessFlags2) {
-    match old_layout {
-        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
-            sys::PipelineStageFlags2::COMPUTE_SHADER,
-            sys::AccessFlags2::SHADER_READ,
-        ),
-        sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (
-            sys::PipelineStageFlags2::TRANSFER,
-            sys::AccessFlags2::TRANSFER_WRITE,
-        ),
-        sys::VkImageLayout::IMAGE_LAYOUT_GENERAL => (
-            sys::PipelineStageFlags2::COMPUTE_SHADER,
-            sys::AccessFlags2::SHADER_WRITE | sys::AccessFlags2::SHADER_READ,
-        ),
-        _ => (
-            sys::PipelineStageFlags2::TOP_OF_PIPE,
-            sys::AccessFlags2::empty(),
-        ),
-    }
-}
-
 pub(in crate::backend::vulkan) fn record_compute_texture_upload(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     textures: &SharedTextureTable,
     cmd: sys::CommandBuffer,
     scratch: &ComputeTextureScratch,
+    on_graphics_queue: bool,
+    journal: &mut LayoutJournal,
 ) -> Result<()> {
     record_copy_buffer_to_texture(
         devices,
@@ -122,6 +101,8 @@ pub(in crate::backend::vulkan) fn record_compute_texture_upload(
         0,
         scratch.texture_handle,
         scratch.region,
+        on_graphics_queue,
+        journal,
     )
 }
 
@@ -140,9 +121,11 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
     buffer_row_length: u32,
     texture_handle: TextureHandle,
     region: TextureRegion,
+    on_graphics_queue: bool,
+    journal: &mut LayoutJournal,
 ) -> Result<()> {
     let region = &region;
-    let ((width, height), device_handle, image, old_layout, settled_layout) = {
+    let ((width, height), device_handle, image, old_layout, settled_layout, range, aspect) = {
         let guard = textures.read_unpoisoned();
         let texture = guard
             .entries
@@ -156,6 +139,8 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
             texture.image,
             texture.image_layout(),
             texture.settled_shader_read_layout(),
+            texture.range(),
+            texture.aspect_mask,
         );
         drop(guard);
         found
@@ -169,7 +154,8 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let (src_stage, src_access) = upload_source_sync(old_layout);
+    let (src_stage, src_access) = layout_stage_access(old_layout, on_graphics_queue);
+    let (dst_stage, dst_access) = layout_stage_access(settled_layout, on_graphics_queue);
 
     let barrier_to_dst = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
         srcStageMask: src_stage.bits(),
@@ -179,7 +165,7 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
         oldLayout: old_layout,
         newLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         image: image.raw(),
-        subresourceRange: TextureState::full_range()
+        subresourceRange: range
     });
 
     let dep_info = sys::vk_struct!(sys::VkDependencyInfo {
@@ -190,7 +176,7 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
         logical_device.device.cmd_pipeline_barrier2(cmd, &dep_info);
     }
 
-    let mut copy = buffer_image_copy(region);
+    let mut copy = buffer_image_copy(region, aspect);
     copy.bufferOffset = src_offset;
     copy.bufferRowLength = buffer_row_length;
 
@@ -207,12 +193,12 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
     let barrier_to_shader = sys::vk_struct!(sys::VkImageMemoryBarrier2 {
         srcStageMask: sys::PipelineStageFlags2::TRANSFER.bits(),
         srcAccessMask: sys::AccessFlags2::TRANSFER_WRITE.bits(),
-        dstStageMask: sys::PipelineStageFlags2::COMPUTE_SHADER.bits(),
-        dstAccessMask: sys::AccessFlags2::SHADER_READ.bits(),
+        dstStageMask: dst_stage.bits(),
+        dstAccessMask: dst_access.bits(),
         oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         newLayout: settled_layout,
         image: image.raw(),
-        subresourceRange: TextureState::full_range()
+        subresourceRange: range
     });
 
     let dep_info2 = sys::vk_struct!(sys::VkDependencyInfo {
@@ -224,6 +210,7 @@ pub(in crate::backend::vulkan) fn record_copy_buffer_to_texture(
     }
 
     if let Some(tex) = textures.read_unpoisoned().entries.get(&texture_handle) {
+        journal.record(tex, old_layout, settled_layout);
         tex.set_image_layout(settled_layout);
     }
 

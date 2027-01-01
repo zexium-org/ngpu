@@ -76,6 +76,11 @@ pub struct SurfaceState {
     pub requested_present_mode: PresentMode,
     /// Cleared by `surface_take_suboptimal`.
     pub suboptimal: bool,
+    /// Swapchain is stale (out-of-date/suboptimal present or acquire) or
+    /// absent (zero-extent creation); the next resize recreates it even
+    /// when extent/format/alpha/present-mode are unchanged. Cleared when
+    /// a recreated (or emptied) swapchain is published.
+    pub needs_recreate: bool,
     pub present_mode: sys::VkPresentModeKHR,
     pub depth_format: Option<DepthFormat>,
     pub depth_image: Option<sys::Image>,

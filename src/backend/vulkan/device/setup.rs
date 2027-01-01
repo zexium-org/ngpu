@@ -87,8 +87,7 @@ pub(super) struct FinishParams<'a> {
     pub(super) rt_mesh: RtMeshFeatures,
     #[cfg_attr(not(unix), expect(dead_code))]
     pub(super) external_texture: bool,
-    pub(super) max_storage_buffer_range: u64,
-    pub(super) max_sampler_anisotropy: f32,
+    pub(super) limits: types::DeviceLimits,
     pub(super) vk_timestamp_compute_and_graphics: bool,
     pub(super) vk_timestamp_period_ns: f32,
 }
@@ -110,8 +109,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         enable_rtp,
         enable_mesh,
         rt_mesh,
-        max_storage_buffer_range,
-        max_sampler_anisotropy,
+        limits,
         vk_timestamp_compute_and_graphics,
         vk_timestamp_period_ns,
         ..
@@ -120,6 +118,11 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
     // `?` below (sparse probe, pools, layouts, cache, extension loaders,
     // submission worker, owner context) tears down what was created.
     let mut guard = DeviceSetupGuard::new(device.clone());
+    // The bindless set needs MAX_BINDLESS_RESOURCES update-after-bind
+    // descriptors per binding; a device whose ceilings are lower fails
+    // here naming the binding instead of inside layout/pool creation.
+    // Counts are never clamped: slot indices are baked into shaders.
+    limits.validate_bindless_descriptors(types::MAX_BINDLESS_RESOURCES, enable_accel)?;
     let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
 
     let mut compute_queues = Vec::with_capacity(compute_pool_size as usize);
@@ -400,7 +403,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
                 exts
             },
             rt_mesh,
-            max_sampler_anisotropy,
+            limits,
             #[cfg(unix)]
             external_texture: params.external_texture,
             accel_khr,
@@ -412,7 +415,9 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
             bindless_descriptor_pool,
             bindless_descriptor_set_layout,
             bindless_descriptor_set,
-            storage_binding_range: std::sync::atomic::AtomicU64::new(max_storage_buffer_range),
+            storage_binding_range: std::sync::atomic::AtomicU64::new(
+                limits.max_storage_buffer_range,
+            ),
             bindless_pipeline_layout,
             descriptors: Arc::new(Mutex::new(types::DescriptorRegistry::new(Arc::clone(
                 &resource_registry,

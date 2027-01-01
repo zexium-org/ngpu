@@ -22,7 +22,14 @@ struct DiscardPresent {
 /// synchronized one-shot form, so the command buffer is complete before it
 /// is recycled; abandon happens on resize/drop/failure paths that already
 /// drain the GPU.
-fn discard_present(discard: &DiscardPresent) -> Result<()> {
+/// What the discard-present reported about the swapchain's health.
+#[derive(Default)]
+struct DiscardOutcome {
+    suboptimal: bool,
+    outdated: bool,
+}
+
+fn discard_present(discard: &DiscardPresent) -> Result<DiscardOutcome> {
     let ld = &discard.logical_device;
     let cb = ld.acquire_device_cmd_buffer()?;
     let submitted = (|| -> Result<()> {
@@ -100,8 +107,20 @@ fn discard_present(discard: &DiscardPresent) -> Result<()> {
     let _queue_guard = ld.queue_lock.lock_unpoisoned();
     // Out-of-date/suboptimal still retire the image, which is all abandon
     // needs; other errors are reported but bookkeeping is already settled.
+    // The outcome travels back so the surface recreates its swapchain.
     match unsafe { ld.device.queue_present(ld.queue, &present_info) } {
-        Ok(_) | Err(sys::Error::ERROR_OUT_OF_DATE_KHR) => Ok(()),
+        Ok(suboptimal) => Ok(DiscardOutcome {
+            suboptimal,
+            outdated: false,
+        }),
+        Err(sys::Error::ERROR_OUT_OF_DATE_KHR) => Ok(DiscardOutcome {
+            suboptimal: false,
+            outdated: true,
+        }),
+        Err(sys::Error::SUBOPTIMAL_KHR) => Ok(DiscardOutcome {
+            suboptimal: true,
+            outdated: false,
+        }),
         Err(error) => {
             ld.note_sys_result(&Err::<(), _>(error));
             Err(error).context("discard-present queue_present")
@@ -156,5 +175,17 @@ pub(in crate::backend::vulkan) fn abandon_frame(
             .signal_queue
             .push(crate::signal::Signal::SwapchainReturned { image_index });
     }
-    discard.map_or(Ok(()), |discard| discard_present(&discard))
+    let outcome = discard.map_or_else(
+        || Ok(DiscardOutcome::default()),
+        |discard| discard_present(&discard),
+    )?;
+    if (outcome.suboptimal || outcome.outdated)
+        && let Some(surface_state) = state.resources.surfaces.get_mut(&surface_handle)
+    {
+        surface_state.needs_recreate = true;
+        if outcome.suboptimal {
+            surface_state.suboptimal = true;
+        }
+    }
+    Ok(())
 }

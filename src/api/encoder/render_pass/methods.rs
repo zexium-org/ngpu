@@ -236,6 +236,15 @@ impl RenderPass<'_> {
     }
 
     pub fn set_vertex_buffer(&mut self, slot: u32, buffer: &Buffer, offset: u64) {
+        // Pipelines declare one interleaved vertex binding (slot 0) on
+        // every backend; reject before the declared-use table below
+        // resizes to `slot + 1` entries.
+        if slot != 0 {
+            self.encoder.fail_validation(&format!(
+                "set_vertex_buffer: only vertex buffer slot 0 is supported, got {slot}"
+            ));
+            return;
+        }
         if !self.encoder.check_buffer(buffer) {
             return;
         }

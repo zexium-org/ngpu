@@ -9,6 +9,9 @@ pub(super) struct ResolvedColor {
     pub(super) image: sys::Image,
     pub(super) view: sys::ImageView,
     pub(super) old_layout: sys::VkImageLayout,
+    /// Layout the pass leaves the color in (storage colors settle in
+    /// `GENERAL`, sampled-only in `SHADER_READ_ONLY_OPTIMAL`).
+    pub(super) settled_layout: sys::VkImageLayout,
     pub(super) ops: ColorPassOps,
     pub(super) msaa: Option<ResolvedMsaa>,
 }
@@ -114,6 +117,7 @@ pub(super) fn resolve_colors(
                 image: texture.image,
                 view: texture.views.sampled,
                 old_layout,
+                settled_layout: texture.settled_shader_read_layout(),
                 ops: *ops,
                 msaa,
             })

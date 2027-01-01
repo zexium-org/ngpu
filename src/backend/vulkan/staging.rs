@@ -14,6 +14,36 @@ use std::collections::HashMap;
 
 pub(super) const DEFAULT_STAGING_CHUNK_SIZE: u64 = super::super::shared::DEFAULT_STAGING_CHUNK_SIZE;
 
+/// Free (retained) bytes kept per staging pool, mirroring the image-heap
+/// retained-empty budget in `slot_heaps`: past this, excess free entries
+/// are destroyed instead of held for reuse. One oversized entry is
+/// always retained (the effective cap is at least the largest entry),
+/// so a single large upload still pools.
+pub(super) const MAX_RETAINED_STAGING_BYTES: u64 = 64 << 20;
+
+/// Indices of free entries to destroy so retained bytes fit `cap`
+/// (raised to the largest entry). Smallest entries go first, keeping
+/// the large buffers that are expensive to reallocate.
+fn excess_retained_indices(capacities: &[u64], cap: u64) -> Vec<usize> {
+    let effective_cap = cap.max(capacities.iter().copied().max().unwrap_or(0));
+    let mut total: u64 = capacities.iter().copied().fold(0, u64::saturating_add);
+    let mut excess = Vec::new();
+    let mut remaining: Vec<usize> = (0..capacities.len()).collect();
+    while total > effective_cap {
+        let Some((position, &index)) = remaining
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &index)| capacities.get(index).copied().unwrap_or(u64::MAX))
+        else {
+            break;
+        };
+        remaining.swap_remove(position);
+        total = total.saturating_sub(capacities.get(index).copied().unwrap_or(0));
+        excess.push(index);
+    }
+    excess
+}
+
 pub(super) struct VkBeltChunk {
     buffer: sys::Buffer,
     memory: sys::DeviceMemory,
@@ -71,6 +101,7 @@ impl StagingBelt {
         compute_fence_pool: &ComputeFencePool,
         devices: &HashMap<DeviceHandle, super::types::SharedLogicalDevice>,
         completed_timeline: u64,
+        logical_device: &LogicalDevice,
     ) -> Result<()> {
         let mut i = 0;
         while i < self.core.in_flight.len() {
@@ -102,7 +133,31 @@ impl StagingBelt {
                 i += 1;
             }
         }
+        self.enforce_retained_cap(logical_device);
         Ok(())
+    }
+
+    /// Destroy free chunks past [`MAX_RETAINED_STAGING_BYTES`]. Free
+    /// chunks have signaled, so destruction needs no GPU wait.
+    fn enforce_retained_cap(&mut self, logical_device: &LogicalDevice) {
+        for chunk in self.drain_excess_free(MAX_RETAINED_STAGING_BYTES) {
+            unsafe { chunk.destroy(logical_device) };
+        }
+    }
+
+    fn drain_excess_free(&mut self, cap: u64) -> Vec<VkBeltChunk> {
+        let capacities: Vec<u64> = self
+            .core
+            .free
+            .iter()
+            .map(BeltChunkTrait::capacity)
+            .collect();
+        let mut excess = excess_retained_indices(&capacities, cap);
+        excess.sort_unstable_by(|a, b| b.cmp(a));
+        excess
+            .into_iter()
+            .map(|index| self.core.free.swap_remove(index))
+            .collect()
     }
 
     pub fn write_session(
@@ -130,7 +185,15 @@ impl StagingBelt {
 
     /// Return an unsubmitted session's chunks to the free list; only valid
     /// when no recorded GPU work reads them (submission aborted pre-enqueue).
-    pub fn release_session(&mut self, session: BeltSession) {
+    pub fn release_session(&mut self, session: BeltSession, logical_device: &LogicalDevice) {
+        self.core.release_session(session);
+        self.enforce_retained_cap(logical_device);
+    }
+
+    /// [`Self::release_session`] without a device to destroy excess
+    /// chunks on (device already gone); the retained cap is enforced at
+    /// the next reclaim or teardown instead.
+    pub fn release_session_without_device(&mut self, session: BeltSession) {
         self.core.release_session(session);
     }
 
@@ -142,6 +205,7 @@ impl StagingBelt {
         unsafe {
             self.core.trim_free(|ch| ch.destroy(device));
         }
+        self.enforce_retained_cap(device);
     }
 
     pub unsafe fn destroy_all(&mut self, device: &LogicalDevice) {
@@ -286,7 +350,15 @@ impl TextureStagingPool {
         }
     }
 
-    pub fn reclaim(&mut self, completed_timeline: u64) {
+    pub fn reclaim(&mut self, completed_timeline: u64, logical_device: &LogicalDevice) {
+        self.reclaim_to_free(completed_timeline);
+        // Reclaimed entries' copies retired, so excess destruction is safe.
+        for entry in self.drain_excess_free(MAX_RETAINED_STAGING_BYTES) {
+            unsafe { entry.destroy(logical_device) };
+        }
+    }
+
+    fn reclaim_to_free(&mut self, completed_timeline: u64) {
         let _tz = crate::tracy_zone!("vk.texture_staging.reclaim");
         let mut i = 0;
         while let Some(&(timeline, _)) = self.in_flight.get(i) {
@@ -297,6 +369,16 @@ impl TextureStagingPool {
                 i += 1;
             }
         }
+    }
+
+    fn drain_excess_free(&mut self, cap: u64) -> Vec<TextureStagingEntry> {
+        let capacities: Vec<u64> = self.free.iter().map(|entry| entry.capacity).collect();
+        let mut excess = excess_retained_indices(&capacities, cap);
+        excess.sort_unstable_by(|a, b| b.cmp(a));
+        excess
+            .into_iter()
+            .map(|index| self.free.swap_remove(index))
+            .collect()
     }
 
     /// # Safety
@@ -382,87 +464,4 @@ fn allocate_texture_staging_entry(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Null-handle dummy for pool tests; must never be destroyed.
-    fn dummy_entry(capacity: u64) -> TextureStagingEntry {
-        TextureStagingEntry {
-            buffer: sys::Buffer::NULL,
-            memory: sys::DeviceMemory::NULL,
-            capacity,
-            mapped: 0,
-        }
-    }
-
-    #[test]
-    fn pool_reclaim_moves_entries_to_free_list() {
-        let mut pool = TextureStagingPool::new();
-        pool.release(10, vec![dummy_entry(256), dummy_entry(512)]);
-        pool.release(20, vec![dummy_entry(1024)]);
-
-        assert_eq!(pool.free.len(), 0);
-        assert_eq!(pool.in_flight.len(), 2);
-
-        pool.reclaim(10);
-        assert_eq!(
-            pool.free.len(),
-            2,
-            "two entries from timeline 10 should be free"
-        );
-        assert_eq!(pool.in_flight.len(), 1, "timeline 20 batch still in-flight");
-
-        pool.reclaim(20);
-        assert_eq!(pool.free.len(), 3, "all three entries should now be free");
-        assert_eq!(pool.in_flight.len(), 0);
-    }
-
-    #[test]
-    fn pool_acquire_reuses_free_entries() {
-        let mut pool = TextureStagingPool::new();
-        pool.free.push(dummy_entry(512));
-        pool.free.push(dummy_entry(256));
-
-        let entry_256 = pool.acquire_from_free_only(256);
-        assert!(entry_256.is_some());
-        assert_eq!(entry_256.unwrap().capacity, 256);
-        assert_eq!(pool.free.len(), 1);
-
-        let entry_512 = pool.acquire_from_free_only(512);
-        assert!(entry_512.is_some());
-        assert_eq!(entry_512.unwrap().capacity, 512);
-        assert_eq!(pool.free.len(), 0);
-
-        let miss = pool.acquire_from_free_only(1);
-        assert!(miss.is_none());
-    }
-
-    #[test]
-    fn pool_acquire_requires_sufficient_capacity() {
-        let mut pool = TextureStagingPool::new();
-        pool.free.push(dummy_entry(128));
-
-        let miss = pool.acquire_from_free_only(256);
-        assert!(
-            miss.is_none(),
-            "entry with capacity 128 should not satisfy 256"
-        );
-        assert_eq!(
-            pool.free.len(),
-            1,
-            "entry should remain in free list on miss"
-        );
-    }
-
-    #[test]
-    fn pool_reclaim_partial_timeline() {
-        let mut pool = TextureStagingPool::new();
-        pool.release(5, vec![dummy_entry(64)]);
-        pool.release(15, vec![dummy_entry(64)]);
-        pool.release(25, vec![dummy_entry(64)]);
-
-        pool.reclaim(14);
-        assert_eq!(pool.free.len(), 1, "only timeline 5 should be reclaimed");
-        assert_eq!(pool.in_flight.len(), 2);
-    }
-}
+mod tests;

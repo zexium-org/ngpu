@@ -1,5 +1,5 @@
 use super::super::types::{
-    LogicalDevice, SharedRenderTargetTable, SharedTextureTable, TextureState,
+    LayoutJournal, LogicalDevice, SharedRenderTargetTable, SharedTextureTable, TextureState,
 };
 use super::super::utils::depth_aspect_mask;
 use super::super::{DeviceHandle, PipelineHandle, RenderTargetHandle};
@@ -218,12 +218,7 @@ fn set_full_viewport_and_scissor(
     }
 }
 
-fn record_colors_to_sampled(
-    ld: &LogicalDevice,
-    cmd: sys::CommandBuffer,
-    colors: &[ResolvedColor],
-    layout: sys::VkImageLayout,
-) {
+fn record_colors_to_sampled(ld: &LogicalDevice, cmd: sys::CommandBuffer, colors: &[ResolvedColor]) {
     let barriers: Vec<sys::VkImageMemoryBarrier2> = colors
         .iter()
         .map(|color| {
@@ -238,7 +233,7 @@ fn record_colors_to_sampled(
                 dstAccessMask: (sys::AccessFlags2::SHADER_READ | sys::AccessFlags2::TRANSFER_READ)
                     .bits(),
                 oldLayout: sys::VkImageLayout::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                newLayout: layout,
+                newLayout: color.settled_layout,
                 image: color.image.raw(),
                 subresourceRange: TextureState::full_range()
             })
@@ -265,6 +260,7 @@ pub(in crate::backend::vulkan) fn record_render_pass_to_buffer<F>(
     color_ops: &[ColorPassOps],
     commands: &[RenderCommand],
     cmd: sys::CommandBuffer,
+    journal: &mut LayoutJournal,
     record_commands_fn: F,
 ) -> Result<()>
 where
@@ -357,12 +353,7 @@ where
 
     unsafe { logical_device.device.cmd_end_rendering(cmd) };
 
-    record_colors_to_sampled(
-        logical_device,
-        cmd,
-        &colors,
-        sys::VkImageLayout::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    );
+    record_colors_to_sampled(logical_device, cmd, &colors);
     let textures = textures.read_unpoisoned();
     for ops in color_ops {
         let texture = usize::try_from(ops.index)
@@ -370,6 +361,11 @@ where
             .and_then(|index| color_textures.get(index))
             .and_then(|handle| textures.entries.get(handle))
             .context("Render target color texture missing")?;
+        journal.record(
+            texture,
+            texture.image_layout(),
+            texture.settled_shader_read_layout(),
+        );
         texture.set_image_layout(texture.settled_shader_read_layout());
     }
     drop(textures);
