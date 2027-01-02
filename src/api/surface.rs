@@ -6,5 +6,5 @@ mod inner;
 #[cfg(test)]
 mod tests;
 
-pub use frame::SurfaceFrame;
+pub use frame::{SurfaceFrame, SurfaceTexture};
 pub use handle::Surface;

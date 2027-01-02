@@ -1,5 +1,6 @@
 //! Ray-tracing pipelines (`TraceRays` / `DispatchRays`) with an internal SBT.
 
+use crate::api::brand::RayTracingPipelinesCap;
 use crate::backend::{GpuRayTracingPipelineDesc, RayTracingPipelineHandle, SharedBackend};
 use crate::error::Result;
 use crate::runtime::Runtime;
@@ -23,47 +24,41 @@ pub struct RayTracingPipeline {
 /// must be the same type in all three stages; its size is derived
 /// from shader reflection, not capped by ngpu — the device limit
 /// applies and exceeding it fails pipeline creation.
-pub struct RayTracingPipelineDesc<'a> {
+pub struct RayTracingPipelineDesc<'a, 'd> {
     /// `[ngpu_raygen]` / `rgen_main` module.
-    pub raygen: &'a ShaderModule<RayGenStage>,
+    pub raygen: &'a ShaderModule<'d, RayGenStage>,
     /// `[ngpu_miss]` / `rmiss_main` module.
-    pub miss: &'a ShaderModule<MissStage>,
+    pub miss: &'a ShaderModule<'d, MissStage>,
     /// `[ngpu_closesthit]` / `rchit_main` module.
-    pub closest_hit: &'a ShaderModule<ClosestHitStage>,
+    pub closest_hit: &'a ShaderModule<'d, ClosestHitStage>,
 }
 
 impl RayTracingPipeline {
-    /// Create an RT pipeline when [`crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES`] is set.
+    /// Create an RT pipeline; `cap` proves
+    /// [`crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES`].
     ///
     /// # Errors
     /// Operation fails.
-    pub fn new(device: &Runtime, desc: &RayTracingPipelineDesc<'_>) -> Result<Self> {
-        Self::new_with_label(device, desc, None)
+    pub fn new<'d>(
+        device: &Runtime,
+        cap: RayTracingPipelinesCap<'d>,
+        desc: &RayTracingPipelineDesc<'_, 'd>,
+    ) -> Result<Self> {
+        Self::new_with_label(device, cap, desc, None)
     }
 
     /// [`Self::new`] with an optional GPU-debugger label.
     ///
     /// # Errors
     /// Operation fails.
-    pub fn new_with_label(
+    pub fn new_with_label<'d>(
         device: &Runtime,
-        desc: &RayTracingPipelineDesc<'_>,
+        // Capability proven by the token; no feature check here.
+        cap: RayTracingPipelinesCap<'d>,
+        desc: &RayTracingPipelineDesc<'_, 'd>,
         label: Option<&str>,
     ) -> Result<Self> {
-        if !(device
-            .capabilities()
-            .features
-            .contains(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES))
-        {
-            return Err(crate::error::NgpuError::Validation(
-                "this adapter does not support ray tracing pipelines \
-             (RuntimeFeatures::RAY_TRACING_PIPELINES is clear). \
-             hint: use inline RayQuery in a [ngpu_compute] kernel when RAY_QUERY is set \
-             (all Metal RT, many iGPUs). Full TraceRays needs Vulkan VK_KHR_ray_tracing_pipeline \
-             or DXR. Query device.capabilities().features."
-                    .to_string(),
-            ));
-        }
+        cap.check(device)?;
         tracing::debug!(?label, "Creating ray tracing pipeline");
         let backend = &device.inner.backend;
         let handle = backend

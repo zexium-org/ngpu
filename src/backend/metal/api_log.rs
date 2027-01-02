@@ -3,6 +3,7 @@
 //! backpressure records drop rather than block. `NGPU_API_LOG_SYNC=1` writes
 //! inline for tests.
 
+use crate::handles::{BufferHandle, TextureHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -151,7 +152,7 @@ pub(super) fn log_dispatch(label: Option<&str>, wg_x: u32, wg_y: u32, wg_z: u32)
     ));
 }
 
-pub(super) fn log_dispatch_indirect(label: Option<&str>, buf: u64, offset: u64) {
+pub(super) fn log_dispatch_indirect(label: Option<&str>, buf: BufferHandle, offset: u64) {
     let lbl = label.unwrap_or("?");
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"dispatch_indirect","label":"{}","buf":{},"offset":{}}}"#,
@@ -184,7 +185,7 @@ pub(super) fn log_resource_barrier(buf_count: usize, tex_count: usize) {
     ));
 }
 
-pub(super) fn log_copy_texture(src: u64, dst: u64, w: u64, h: u64) {
+pub(super) fn log_copy_texture(src: TextureHandle, dst: TextureHandle, w: u64, h: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"copy_texture","src":{},"dst":{},"w":{},"h":{}}}"#,
         t_us(),
@@ -196,7 +197,7 @@ pub(super) fn log_copy_texture(src: u64, dst: u64, w: u64, h: u64) {
     ));
 }
 
-pub(super) fn log_copy_buffer(src: u64, dst: u64, size: u64) {
+pub(super) fn log_copy_buffer(src: BufferHandle, dst: BufferHandle, size: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"copy_buffer","src":{},"dst":{},"size":{}}}"#,
         t_us(),
@@ -207,7 +208,7 @@ pub(super) fn log_copy_buffer(src: u64, dst: u64, size: u64) {
     ));
 }
 
-pub(super) fn log_fill_buffer(buf: u64, size: u64) {
+pub(super) fn log_fill_buffer(buf: BufferHandle, size: u64) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"fill_buffer","buf":{},"size":{}}}"#,
         t_us(),
@@ -244,7 +245,7 @@ pub(super) fn log_present_drawable(tv: u64) {
     ));
 }
 
-pub(super) fn log_write_texture(tex: u64, w: u32, h: u32, bytes: usize) {
+pub(super) fn log_write_texture(tex: TextureHandle, w: u32, h: u32, bytes: usize) {
     emit(format!(
         r#"{{"t_us":{:.3},"tid":"{}","op":"write_texture","tex":{},"w":{},"h":{},"bytes":{}}}"#,
         t_us(),

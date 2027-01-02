@@ -1,5 +1,6 @@
 //! Submission and host writes.
 
+use super::brand::Brand;
 use super::encoder::CommandBuffer;
 use crate::context::Context;
 pub use crate::context::{InFlightBudget, RetainedBudget, RetainedPressure};
@@ -14,14 +15,14 @@ mod tests;
 
 /// [`Queue::poll`] behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Maintain {
+pub enum Maintain<'d> {
     /// Reclaim completed work only; never blocks.
     Poll,
     /// Wait for the given submission.
-    WaitForSubmission(SubmissionIndex),
+    WaitForSubmission(SubmissionIndex<'d>),
     /// Wait for the given submission, at most `timeout`.
     WaitForSubmissionTimeout {
-        index: SubmissionIndex,
+        index: SubmissionIndex<'d>,
         /// Maximum wait; expiry is [`crate::error::NgpuError::SubmitTimeout`].
         timeout: Duration,
     },
@@ -31,12 +32,13 @@ pub enum Maintain {
 
 /// Submission queue; clones share one context.
 #[derive(Clone)]
-pub struct Queue {
+pub struct Queue<'d> {
     context: Context,
+    _brand: Brand<'d>,
 }
 
 /// Failure of [`Queue::try_submit`].
-pub enum TrySubmitError {
+pub enum TrySubmitError<'d> {
     /// The in-flight budget ([`InFlightBudget`]) is exhausted; nothing
     /// was submitted and the buffers are handed back for retry.
     /// Waiting for `retry_after` (e.g. via
@@ -44,15 +46,15 @@ pub enum TrySubmitError {
     /// concurrent submission that has reserved budget but not yet
     /// issued can still block the retry.
     WouldBlock {
-        retry_after: SubmissionIndex,
-        buffers: Vec<CommandBuffer>,
+        retry_after: SubmissionIndex<'d>,
+        buffers: Vec<CommandBuffer<'d>>,
     },
     /// Submission failed for a reason other than the budget; the
     /// buffers were consumed.
     Failed(NgpuError),
 }
 
-impl std::fmt::Debug for TrySubmitError {
+impl std::fmt::Debug for TrySubmitError<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WouldBlock {
@@ -68,7 +70,7 @@ impl std::fmt::Debug for TrySubmitError {
     }
 }
 
-impl std::fmt::Display for TrySubmitError {
+impl std::fmt::Display for TrySubmitError<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WouldBlock { .. } => {
@@ -82,11 +84,27 @@ impl std::fmt::Display for TrySubmitError {
     }
 }
 
-impl std::error::Error for TrySubmitError {
+impl std::error::Error for TrySubmitError<'_> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::WouldBlock { .. } => None,
             Self::Failed(error) => Some(error),
         }
+    }
+}
+
+impl SubmissionIndex<'static> {
+    /// Re-enter branded code: one runtime identity check against
+    /// `queue`, then the index carries that queue's brand.
+    ///
+    /// # Errors
+    /// The index was issued by a different queue.
+    pub fn try_brand<'d>(self, queue: &Queue<'d>) -> super::Result<SubmissionIndex<'d>> {
+        if !self.belongs_to(queue.context().id()) {
+            return Err(NgpuError::Validation(
+                "submission index belongs to a different queue".to_owned(),
+            ));
+        }
+        Ok(self.rebrand())
     }
 }

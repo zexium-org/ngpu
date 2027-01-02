@@ -30,8 +30,8 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 
 /// Owns the instance so the drop order is explicit in each test.
 struct Rig {
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     instance: Instance,
 }
 
@@ -51,7 +51,7 @@ fn acquire() -> Option<Rig> {
     })
 }
 
-fn storage_buffer(device: &Device, words: u32) -> Result<Buffer> {
+fn storage_buffer(device: &Device<'static>, words: u32) -> Result<Buffer<'static>> {
     let values: Vec<u32> = (0..words).collect();
     device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("teardown"),
@@ -64,7 +64,7 @@ fn storage_buffer(device: &Device, words: u32) -> Result<Buffer> {
     })
 }
 
-fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
+fn doubling_pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static>> {
     let shader = device.create_compute_shader(&ShaderDesc {
         label: Some("double"),
         source: DOUBLE_SHADER,
@@ -76,13 +76,17 @@ fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
     })
 }
 
-fn read_write_binding(buffer: &Buffer) -> Result<BindlessId> {
+fn read_write_binding(buffer: &Buffer<'static>) -> Result<BindlessId<'static>> {
     buffer
         .bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
 }
 
-fn dispatch(rig: &Rig, pipeline: &ComputePipeline, buffer: &Buffer) -> Result<()> {
+fn dispatch(
+    rig: &Rig,
+    pipeline: &ComputePipeline<'static>,
+    buffer: &Buffer<'static>,
+) -> Result<()> {
     let mut encoder = rig.device.create_command_encoder(Some("teardown"));
     {
         let mut pass = encoder.begin_compute_pass(Some("double"));

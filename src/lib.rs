@@ -57,7 +57,8 @@ pub mod __private {
     /// # Errors
     /// Mock device or context creation fails.
     #[cfg(feature = "mock")]
-    pub fn mock_device() -> crate::api::Result<(crate::api::Device, crate::api::Queue)> {
+    pub fn mock_device()
+    -> crate::api::Result<(crate::api::Device<'static>, crate::api::Queue<'static>)> {
         let runtime = crate::runtime::Runtime::from_backend(Box::new(
             crate::backend::mock::MockBackend::new(),
         ))

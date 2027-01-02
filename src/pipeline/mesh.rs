@@ -1,4 +1,5 @@
 use super::link::{apply_stage_remap, refine_mesh_from_reflection};
+use crate::api::brand::MeshShadersCap;
 use crate::backend::{PipelineHandle, SharedBackend};
 use crate::error::Result;
 use crate::runtime::Runtime;
@@ -22,13 +23,13 @@ pub struct MeshPipeline {
 
 /// Shader modules and raster state for [`MeshPipeline::new`].
 #[cfg(test)]
-pub struct MeshPipelineDesc<'a> {
+pub struct MeshPipelineDesc<'a, 'd> {
     /// `[ngpu_mesh]` / `mesh_main` module.
-    pub mesh: &'a ShaderModule<MeshStage>,
+    pub mesh: &'a ShaderModule<'d, MeshStage>,
     /// `[ngpu_fragment]` / `fs_main` module.
-    pub fragment: &'a ShaderModule<FragmentStage>,
+    pub fragment: &'a ShaderModule<'d, FragmentStage>,
     /// Optional `[ngpu_amplification]` / `amp_main` module.
-    pub amplification: Option<&'a ShaderModule<AmplificationStage>>,
+    pub amplification: Option<&'a ShaderModule<'d, AmplificationStage>>,
     /// Pixel format of the render target — must match the leased target.
     pub target_format: crate::types::RenderFormat,
     /// Depth/stencil state (optional, None = no depth testing).
@@ -36,13 +37,18 @@ pub struct MeshPipelineDesc<'a> {
 }
 
 impl MeshPipeline {
-    /// Create a mesh pipeline when [`crate::runtime::RuntimeFeatures::MESH_SHADERS`] is set.
+    /// Create a mesh pipeline; `cap` proves
+    /// [`crate::runtime::RuntimeFeatures::MESH_SHADERS`].
     ///
     /// # Errors
     /// Operation fails.
     #[cfg(test)]
-    pub fn new(device: &Runtime, desc: &MeshPipelineDesc<'_>) -> Result<Self> {
-        Self::builder(device)
+    pub fn new<'d>(
+        device: &Runtime,
+        cap: MeshShadersCap<'d>,
+        desc: &MeshPipelineDesc<'_, 'd>,
+    ) -> Result<Self> {
+        Self::builder(device, cap)
             .mesh(desc.mesh)
             .fragment(desc.fragment)
             .amplification(desc.amplification)
@@ -53,9 +59,13 @@ impl MeshPipeline {
 
     /// Start a mesh pipeline builder that reflects and links stage I/O.
     #[must_use]
-    pub fn builder(device: &Runtime) -> MeshPipelineBuilder<'_> {
+    pub fn builder<'a, 'd>(
+        device: &'a Runtime,
+        cap: MeshShadersCap<'d>,
+    ) -> MeshPipelineBuilder<'a, 'd> {
         MeshPipelineBuilder {
             device,
+            cap,
             mesh: None,
             fragment: None,
             amplification: None,
@@ -84,25 +94,26 @@ impl MeshPipeline {
     }
 }
 
-pub struct MeshPipelineBuilder<'a> {
+pub struct MeshPipelineBuilder<'a, 'd> {
     device: &'a Runtime,
-    mesh: Option<&'a ShaderModule<MeshStage>>,
-    fragment: Option<&'a ShaderModule<FragmentStage>>,
-    amplification: Option<&'a ShaderModule<AmplificationStage>>,
+    cap: MeshShadersCap<'d>,
+    mesh: Option<&'a ShaderModule<'d, MeshStage>>,
+    fragment: Option<&'a ShaderModule<'d, FragmentStage>>,
+    amplification: Option<&'a ShaderModule<'d, AmplificationStage>>,
     target_format: crate::types::RenderFormat,
     depth_stencil: Option<DepthStencilState>,
     label: Option<&'a str>,
 }
 
-impl<'a> MeshPipelineBuilder<'a> {
+impl<'a, 'd> MeshPipelineBuilder<'a, 'd> {
     #[must_use]
-    pub const fn mesh(mut self, shader: &'a ShaderModule<MeshStage>) -> Self {
+    pub const fn mesh(mut self, shader: &'a ShaderModule<'d, MeshStage>) -> Self {
         self.mesh = Some(shader);
         self
     }
 
     #[must_use]
-    pub const fn fragment(mut self, shader: &'a ShaderModule<FragmentStage>) -> Self {
+    pub const fn fragment(mut self, shader: &'a ShaderModule<'d, FragmentStage>) -> Self {
         self.fragment = Some(shader);
         self
     }
@@ -110,7 +121,7 @@ impl<'a> MeshPipelineBuilder<'a> {
     #[must_use]
     pub const fn amplification(
         mut self,
-        shader: Option<&'a ShaderModule<AmplificationStage>>,
+        shader: Option<&'a ShaderModule<'d, AmplificationStage>>,
     ) -> Self {
         self.amplification = shader;
         self
@@ -134,19 +145,10 @@ impl<'a> MeshPipelineBuilder<'a> {
         self
     }
 
-    /// Rejects adapters lacking the mesh (and, when requested, amplification) shader features.
+    /// Rejects adapters lacking the amplification shader feature
+    /// when an amplification stage is requested. Mesh-shader
+    /// support itself is proven by the builder's capability token.
     fn check_features(&self) -> Result<()> {
-        if !(self
-            .device
-            .capabilities()
-            .features
-            .contains(crate::runtime::RuntimeFeatures::MESH_SHADERS))
-        {
-            return Err(crate::error::NgpuError::Validation("this adapter does not support mesh shaders (RuntimeFeatures::MESH_SHADERS is clear). \
-             hint: skip MeshPipeline::new, or pick an adapter with mesh shaders \
-             (Vulkan VK_EXT_mesh_shader, DX12 mesh tier 1, Metal Apple7 / Mac2). \
-             Query device.capabilities().features.".to_string()));
-        }
         if self.amplification.is_some()
             && !(self
                 .device
@@ -178,6 +180,7 @@ impl<'a> MeshPipelineBuilder<'a> {
                 "MeshPipeline::builder requires .fragment(&shader)".to_owned(),
             )
         })?;
+        self.cap.check(self.device)?;
         self.check_features()?;
         tracing::debug!(?self.label, "Creating mesh pipeline");
 

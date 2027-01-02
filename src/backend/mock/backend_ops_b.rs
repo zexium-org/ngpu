@@ -21,8 +21,7 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.tables_mut().next_pipeline_handle;
-        self.tables_mut().next_pipeline_handle += 1;
+        let handle = PipelineHandle::alloc(&mut self.tables_mut().next_pipeline_handle);
 
         self.tables_mut().pipelines.insert(
             handle,
@@ -77,8 +76,7 @@ impl MockBackend {
             )?);
         }
 
-        let handle = self.tables_mut().next_render_target_handle;
-        self.tables_mut().next_render_target_handle += 1;
+        let handle = RenderTargetHandle::alloc(&mut self.tables_mut().next_render_target_handle);
         self.tables_mut().render_targets.insert(
             handle,
             MockRenderTarget {
@@ -167,8 +165,7 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.tables_mut().next_surface_handle;
-        self.tables_mut().next_surface_handle += 1;
+        let handle = SurfaceHandle::alloc(&mut self.tables_mut().next_surface_handle);
 
         // No window to measure and no invented size: unspecified
         // starts at (0, 0), occluded until a non-zero resize.
@@ -183,7 +180,7 @@ impl MockBackend {
                 height,
                 format: self.default_surface_format,
                 frames_in_flight: config.resolved_frames_in_flight(),
-                next_image: 0,
+                next_image: SwapchainImageHandle::from_raw(1),
                 current_image: None,
                 current_texture_handle: None,
                 pending_frame_compute: Vec::new(),
@@ -226,9 +223,10 @@ impl MockBackend {
                     .surfaces
                     .get_mut(&surface)
                     .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
-                let frame_slot = u32::try_from(surf.next_image)?;
-                surf.next_image =
-                    ((frame_slot + 1) % surf.frames_in_flight) as SwapchainImageHandle;
+                let frame_slot = u32::try_from(surf.next_image.raw() - 1)?;
+                surf.next_image = SwapchainImageHandle::from_raw(
+                    u64::from((frame_slot + 1) % surf.frames_in_flight) + 1,
+                );
                 surf.pending_frame_compute.clear();
                 (
                     frame_slot,
@@ -238,8 +236,7 @@ impl MockBackend {
                     surf.device_handle,
                 )
             };
-            let tex_handle = tables.next_texture_handle;
-            tables.next_texture_handle += 1;
+            let tex_handle = TextureHandle::alloc(&mut tables.next_texture_handle);
             let bindless_index = tables.next_bindless_index;
             tables.next_bindless_index += 1;
             if let Some(surf) = tables.surfaces.get_mut(&surface) {
@@ -272,7 +269,7 @@ impl MockBackend {
         Ok((
             FrameToken {
                 surface,
-                image: frame_slot as SwapchainImageHandle,
+                image: SwapchainImageHandle::from_raw(u64::from(frame_slot) + 1),
                 context: ctx,
                 frame_slot,
                 present_slot: frame_slot,
@@ -384,8 +381,7 @@ impl MockBackend {
         }
         extent.validate()?;
 
-        let handle = self.tables_mut().next_texture_handle;
-        self.tables_mut().next_texture_handle += 1;
+        let handle = TextureHandle::alloc(&mut self.tables_mut().next_texture_handle);
 
         let next_slot = || {
             let slot = self.tables_mut().next_bindless_index;

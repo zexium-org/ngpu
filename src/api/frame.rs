@@ -3,7 +3,7 @@
 
 use super::{BindlessId, Buffer, BufferDesc, Device, Queue, Result};
 use crate::error::NgpuError;
-use crate::frame_arena::{ArenaAlign, ArenaCursor, ArenaError, ArenaRange, FrameRing, RingError};
+use crate::frame_arena::{ArenaAlign, ArenaError, ArenaRange, FrameRing, RingError};
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
 use crate::types::{BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess};
 use crate::use_stamp::{StampGuard, UseStamp};
@@ -41,17 +41,17 @@ pub struct FrameArenaDesc<'a> {
 }
 
 /// Per-frame linear allocator; pair with exactly one [`Queue`].
-pub struct FrameArena {
-    ring: FrameRing<Buffer>,
+pub struct FrameArena<'d> {
+    ring: FrameRing<Buffer<'d>>,
     capacity: u32,
 }
 
-impl FrameArena {
+impl<'d> FrameArena<'d> {
     /// Create an arena.
     ///
     /// # Errors
     /// `capacity` is not a multiple of 4, or buffer creation fails.
-    pub fn new(device: &Device, desc: &FrameArenaDesc<'_>) -> Result<Self> {
+    pub fn new(device: &Device<'d>, desc: &FrameArenaDesc<'_>) -> Result<Self> {
         if !desc.capacity.get().is_multiple_of(4) {
             return Err(NgpuError::Validation(
                 "frame arena capacity must be a multiple of 4".to_owned(),
@@ -94,9 +94,20 @@ impl FrameArena {
     /// Open the next frame, waiting for GPU completion of the reused frame if needed.
     /// Dropping the scope closes the frame.
     ///
+    /// The scope holds the mutable borrow of the arena: opening a
+    /// second frame while one is alive does not compile.
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::{FrameArena, Queue};
+    /// fn twice(arena: &mut FrameArena<'_>, queue: &Queue<'_>) {
+    ///     let _scope = arena.begin(queue);
+    ///     let _again = arena.begin(queue);
+    /// }
+    /// ```
+    ///
     /// # Errors
-    /// Another frame is open, a recording referencing the reused frame is neither submitted nor dropped, or waiting fails.
-    pub fn begin<'a>(&'a self, queue: &'a Queue) -> Result<FrameScope<'a>> {
+    /// A recording referencing the reused frame is neither submitted nor dropped, or waiting fails.
+    pub fn begin<'a>(&'a mut self, queue: &'a Queue<'d>) -> Result<FrameScope<'a, 'd>> {
         let context = queue.context();
         let frame = match self.ring.begin(context.gpu_progress()) {
             Err(RingError::Busy(token)) => {
@@ -106,9 +117,6 @@ impl FrameArena {
             outcome => outcome,
         }
         .map_err(|error| match error {
-            RingError::AlreadyOpen => {
-                NgpuError::Validation("a frame is already open on this arena".to_owned())
-            }
             RingError::Pending => NgpuError::Validation(
                 "a command buffer using the next frame slot is neither submitted nor dropped"
                     .to_owned(),
@@ -120,34 +128,44 @@ impl FrameArena {
         Ok(FrameScope {
             arena: self,
             queue,
-            buffer: frame.resource,
-            cursor: frame.cursor,
+            index: frame.index,
             stamp: frame.stamp,
             guard: Some(frame.guard),
         })
     }
 }
 
-/// An open frame; closes on drop.
+/// An open frame; closes on drop. Holds the mutable borrow of the
+/// arena, so no second frame can open while this one is alive.
 #[must_use = "bind the scope to a variable and keep it alive for the frame"]
-pub struct FrameScope<'a> {
-    arena: &'a FrameArena,
-    queue: &'a Queue,
-    buffer: &'a Buffer,
-    cursor: &'a ArenaCursor,
+pub struct FrameScope<'a, 'd> {
+    arena: &'a mut FrameArena<'d>,
+    queue: &'a Queue<'d>,
+    index: usize,
     stamp: Arc<UseStamp>,
     /// While alive, blocks slot reuse.
     guard: Option<StampGuard>,
 }
 
-impl FrameScope<'_> {
+impl<'d> FrameScope<'_, 'd> {
+    /// Largest end offset requested by a failed allocation; sizing
+    /// hint (the arena itself is mutably borrowed by this scope).
+    #[must_use]
+    pub fn high_water(&self) -> u64 {
+        self.arena.high_water()
+    }
+
     /// Allocate `len` bytes; contents are undefined.
     ///
     /// # Errors
     /// `len` is 0 or exceeds frame capacity.
-    pub fn alloc(&self, len: u32, usage: ArenaUsage) -> Result<FrameSlice<'_>> {
-        let range = self
-            .cursor
+    pub fn alloc(&self, len: u32, usage: ArenaUsage) -> Result<FrameSlice<'_, 'd>> {
+        let (buffer, cursor) = self
+            .arena
+            .ring
+            .slot(self.index)
+            .ok_or_else(|| NgpuError::Validation("frame slot index out of range".to_owned()))?;
+        let range = cursor
             .alloc(len, usage.min_align())
             .map_err(|error| match error {
                 ArenaError::ZeroLength => {
@@ -167,7 +185,7 @@ impl FrameScope<'_> {
                 }
             })?;
         Ok(FrameSlice {
-            buffer: self.buffer,
+            buffer,
             queue: self.queue,
             stamp: &self.stamp,
             range,
@@ -175,25 +193,24 @@ impl FrameScope<'_> {
     }
 }
 
-impl Drop for FrameScope<'_> {
+impl Drop for FrameScope<'_, '_> {
     fn drop(&mut self) {
-        // Drop our guard before closing so this frame alone does not report
-        // Pending afterwards; recording guards still do. AlreadyOpen prevents
-        // reuse from starting in between.
+        // Releasing the guard lets the slot recycle once recordings
+        // referencing it are submitted or dropped; the mutable arena
+        // borrow ends with this scope, so no reuse can start before.
         drop(self.guard.take());
-        self.arena.ring.close();
     }
 }
 
 /// Allocation within a frame; unusable after the frame ends.
-pub struct FrameSlice<'f> {
-    buffer: &'f Buffer,
-    queue: &'f Queue,
+pub struct FrameSlice<'f, 'd> {
+    buffer: &'f Buffer<'d>,
+    queue: &'f Queue<'d>,
     stamp: &'f Arc<UseStamp>,
     range: ArenaRange,
 }
 
-impl FrameSlice<'_> {
+impl<'d> FrameSlice<'_, 'd> {
     /// Start byte offset in the arena buffer.
     #[must_use]
     pub const fn offset(&self) -> u32 {
@@ -230,16 +247,16 @@ impl FrameSlice<'_> {
     /// # Errors
     /// The buffer is not bindless-registered.
     pub fn push_words(&self) -> Result<[u32; 2]> {
-        let id: BindlessId = self
-            .buffer
-            .bindless_id(ResourceAccess::Read)
-            .ok_or_else(|| {
-                NgpuError::Validation("frame arena buffer has no bindless id".to_owned())
-            })?;
+        let id: BindlessId<'d> =
+            self.buffer
+                .bindless_id(ResourceAccess::Read)
+                .ok_or_else(|| {
+                    NgpuError::Validation("frame arena buffer has no bindless id".to_owned())
+                })?;
         Ok([id.get(), self.range.offset])
     }
 
-    pub(super) const fn buffer(&self) -> &Buffer {
+    pub(super) const fn buffer(&self) -> &Buffer<'d> {
         self.buffer
     }
 
@@ -252,7 +269,7 @@ impl FrameSlice<'_> {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Device, Queue) {
+    fn fixture() -> (Device<'static>, Queue<'static>) {
         Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
     }
 
@@ -274,11 +291,12 @@ mod tests {
     }
 
     #[test]
-    fn second_open_frame_is_rejected() {
+    fn frame_reopens_after_scope_drop() {
+        // A second concurrent frame does not compile (`begin` takes
+        // `&mut self`, covered by the doctest); after drop it reopens.
         let (device, queue) = fixture();
-        let arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
+        let mut arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
         let scope = arena.begin(&queue).unwrap();
-        assert!(arena.begin(&queue).is_err());
         drop(scope);
         assert!(arena.begin(&queue).is_ok());
     }
@@ -286,20 +304,20 @@ mod tests {
     #[test]
     fn allocation_follows_usage_alignment_and_capacity() {
         let (device, queue) = fixture();
-        let arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
+        let mut arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
         let scope = arena.begin(&queue).unwrap();
         assert_eq!(scope.alloc(1, ArenaUsage::Storage).unwrap().offset(), 0);
         assert_eq!(scope.alloc(1, ArenaUsage::Index).unwrap().offset(), 4);
         assert_eq!(scope.alloc(1, ArenaUsage::Vertex).unwrap().offset(), 16);
         assert!(scope.alloc(64, ArenaUsage::Storage).is_err());
         assert!(scope.alloc(0, ArenaUsage::Storage).is_err());
-        assert_eq!(arena.high_water(), 96);
+        assert_eq!(scope.high_water(), 96);
     }
 
     #[test]
     fn write_longer_than_slice_is_rejected() {
         let (device, queue) = fixture();
-        let arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
+        let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
         let scope = arena.begin(&queue).unwrap();
         let slice = scope.alloc(8, ArenaUsage::Storage).unwrap();
         assert!(slice.write(&[0; 9]).is_err());
@@ -309,7 +327,7 @@ mod tests {
     #[test]
     fn unsubmitted_recording_blocks_slot_reuse_until_dropped() {
         let (device, queue) = fixture();
-        let arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
+        let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
         let mut encoder = device.create_command_encoder(Some("frame_use"));
         {
             let scope = arena.begin(&queue).unwrap();
@@ -324,7 +342,7 @@ mod tests {
     #[test]
     fn submitted_recording_releases_slot() {
         let (device, queue) = fixture();
-        let arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
+        let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
         let mut encoder = device.create_command_encoder(Some("frame_submit"));
         {
             let scope = arena.begin(&queue).unwrap();

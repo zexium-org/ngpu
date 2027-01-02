@@ -1,14 +1,15 @@
+use super::super::brand::Brand;
 use super::super::queue::Queue;
 use super::super::resource::{Texture, TextureLease, backend_of};
 use super::super::{Device, Result};
-use super::frame::SurfaceFrame;
+use super::frame::{SurfaceFrame, SurfaceTexture};
 use super::inner::{SurfaceInner, SurfaceState};
 use crate::error::{NgpuError, SurfaceError};
 use crate::sync::MutexExt;
-use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig, TextureFlags, TextureKind};
+use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 /// GPU surface presenting directly to a window, tied to `queue`'s timeline.
 ///
@@ -22,9 +23,9 @@ use std::sync::{Arc, Mutex, Weak};
 /// ```no_run
 /// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 /// use ngpu::api::{Device, Queue, Surface, SurfaceConfig};
-/// fn keep<'w, W: HasWindowHandle + HasDisplayHandle>(
-///     device: &Device, queue: &Queue, window: &'w W, config: &SurfaceConfig,
-/// ) -> Surface<'w> {
+/// fn keep<'w, 'd, W: HasWindowHandle + HasDisplayHandle>(
+///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceConfig,
+/// ) -> Surface<'w, 'd> {
 ///     Surface::new(device, queue, window, config).expect("surface")
 /// }
 /// ```
@@ -32,18 +33,19 @@ use std::sync::{Arc, Mutex, Weak};
 /// ```compile_fail
 /// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 /// use ngpu::api::{Device, Queue, Surface, SurfaceConfig};
-/// fn escape<'w, W: HasWindowHandle + HasDisplayHandle>(
-///     device: &Device, queue: &Queue, window: &'w W, config: &SurfaceConfig,
-/// ) -> Surface<'static> {
+/// fn escape<'w, 'd, W: HasWindowHandle + HasDisplayHandle>(
+///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceConfig,
+/// ) -> Surface<'static, 'd> {
 ///     Surface::new(device, queue, window, config).expect("surface")
 /// }
 /// ```
-pub struct Surface<'w> {
+pub struct Surface<'w, 'd> {
     inner: Arc<SurfaceInner>,
     _window: PhantomData<&'w ()>,
+    _brand: Brand<'d>,
 }
 
-impl<'w> Surface<'w> {
+impl<'w, 'd> Surface<'w, 'd> {
     /// Create a surface for `window`; submit and wait on the same `queue`.
     ///
     /// Where the platform does not fix an extent (Vulkan
@@ -55,8 +57,8 @@ impl<'w> Surface<'w> {
     /// # Errors
     /// Backend cannot create the surface.
     pub fn new<W>(
-        device: &Device,
-        queue: &Queue,
+        device: &Device<'d>,
+        queue: &Queue<'d>,
         window: &'w W,
         config: &SurfaceConfig,
     ) -> Result<Self>
@@ -88,35 +90,44 @@ impl<'w> Surface<'w> {
                 }),
             }),
             _window: PhantomData,
+            _brand: Brand::new(),
         })
     }
 
     /// Acquire the next swapchain image and open a frame.
     ///
+    /// The frame borrows the surface mutably: a second `begin_frame`,
+    /// `resize`, `set_present_mode`, or dropping the surface while a
+    /// frame is alive does not compile.
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::{Surface, SurfaceFrame};
+    /// fn twice(surface: &mut Surface<'_, 'static, '_>) {
+    ///     let _frame = surface.begin_frame();
+    ///     let _again = surface.begin_frame();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::Surface;
+    /// fn resize_during_frame(surface: &mut Surface<'_, 'static, '_>) {
+    ///     let _frame = surface.begin_frame();
+    ///     let _ = surface.resize(640, 480);
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Recoverable failures are [`NgpuError::Surface`]: retry after `resize`
     /// on [`SurfaceError::Outdated`], recreate on [`SurfaceError::Lost`], skip
     /// the frame on [`SurfaceError::Timeout`] / [`SurfaceError::Occluded`].
-    pub fn begin_frame(&self) -> Result<SurfaceFrame<'w>> {
+    pub fn begin_frame(&mut self) -> Result<SurfaceFrame<'w, '_, 'd>> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
-        if state.destroyed {
-            return Err(NgpuError::Validation(
-                "surface has been destroyed".to_owned(),
-            ));
-        }
         if state.occluded {
             return Err(SurfaceError::Occluded.into());
         }
-        if state
-            .active_lease
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .is_some_and(|lease| lease.is_valid())
-        {
-            return Err(NgpuError::Validation(
-                "surface already has an active frame".to_owned(),
-            ));
-        }
+        // No frame can be alive here (it would hold the mutable
+        // borrow); this retires a forgotten frame, if any.
+        self.inner.invalidate_active(&mut state);
         let backend = backend_of(&self.inner.runtime);
         let (token, texture_handle) = backend
             .begin_frame(self.inner.handle, self.inner.context.backend_handle())
@@ -128,22 +139,19 @@ impl<'w> Surface<'w> {
         state.active_lease = Some(Arc::downgrade(&lease));
         state.active_texture = Some(texture_handle);
         drop(state);
-        let texture = Texture::borrowed(
+        let texture = Texture::borrowed_direct(
             &self.inner.runtime,
             texture_handle,
             (width, height, format),
-            (TextureKind::Direct, TextureFlags::empty()),
             Some(Arc::clone(&self.inner) as super::super::encoder::Keepalive),
-            Some(Arc::clone(&lease)),
         );
         Ok(SurfaceFrame {
             inner: Arc::clone(&self.inner),
-            lease,
             token,
-            texture,
+            texture: SurfaceTexture::new(texture, lease),
             suboptimal,
             presented: false,
-            _window: PhantomData,
+            _surface: PhantomData,
         })
     }
 
@@ -152,13 +160,8 @@ impl<'w> Surface<'w> {
     ///
     /// # Errors
     /// Recreation fails.
-    pub fn resize(&self, width: u32, height: u32) -> Result<()> {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
-        if state.destroyed {
-            return Err(NgpuError::Validation(
-                "surface has been destroyed".to_owned(),
-            ));
-        }
         self.inner.invalidate_active(&mut state);
         if width == 0 || height == 0 {
             state.occluded = true;
@@ -215,13 +218,8 @@ impl<'w> Surface<'w> {
     ///
     /// # Errors
     /// Backend does not support `mode`.
-    pub fn set_present_mode(&self, mode: PresentMode) -> Result<()> {
+    pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<()> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
-        if state.destroyed {
-            return Err(NgpuError::Validation(
-                "surface has been destroyed".to_owned(),
-            ));
-        }
         self.inner.invalidate_active(&mut state);
         let backend = backend_of(&self.inner.runtime);
         let result = backend
@@ -232,10 +230,9 @@ impl<'w> Surface<'w> {
     }
 }
 
-impl Drop for Surface<'_> {
+impl Drop for Surface<'_, '_> {
     fn drop(&mut self) {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
-        state.destroyed = true;
         self.inner.invalidate_active(&mut state);
         drop(state);
     }

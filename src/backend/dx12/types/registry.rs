@@ -95,25 +95,31 @@ impl ResourceRegistry {
 
     pub fn register_buffer_cbv(&self, handle: BufferHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_cbv_srv_uav()?;
-        self.shard(handle).buffer_offsets.insert(handle, offset);
+        self.shard(handle.raw())
+            .buffer_offsets
+            .insert(handle, offset);
         Ok(offset)
     }
 
     pub fn register_buffer_srv(&self, handle: BufferHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_cbv_srv_uav()?;
-        self.shard(handle).buffer_srv_offsets.insert(handle, offset);
+        self.shard(handle.raw())
+            .buffer_srv_offsets
+            .insert(handle, offset);
         Ok(offset)
     }
 
     pub fn register_buffer_uav(&self, handle: BufferHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_cbv_srv_uav()?;
-        self.shard(handle).buffer_offsets.insert(handle, offset);
+        self.shard(handle.raw())
+            .buffer_offsets
+            .insert(handle, offset);
         Ok(offset)
     }
 
     pub fn register_texture_sampled(&self, handle: TextureHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_cbv_srv_uav()?;
-        self.shard(handle)
+        self.shard(handle.raw())
             .texture_slots
             .entry(handle)
             .or_default()
@@ -124,7 +130,7 @@ impl ResourceRegistry {
     /// Call once per mip level, in order.
     pub fn register_texture_storage(&self, handle: TextureHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_cbv_srv_uav()?;
-        self.shard(handle)
+        self.shard(handle.raw())
             .texture_slots
             .entry(handle)
             .or_default()
@@ -134,7 +140,7 @@ impl ResourceRegistry {
     }
 
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<u32> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .texture_slots
             .get(&handle)
             .map_or_default(TextureSlotSet::all)
@@ -142,18 +148,22 @@ impl ResourceRegistry {
 
     pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_sampler()?;
-        self.shard(handle).sampler_offsets.insert(handle, offset);
+        self.shard(handle.raw())
+            .sampler_offsets
+            .insert(handle, offset);
         Ok(offset)
     }
 
     pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
         let offset = self.alloc_cbv_srv_uav()?;
-        self.shard(handle).accel_offsets.insert(handle, offset);
+        self.shard(handle.raw())
+            .accel_offsets
+            .insert(handle, offset);
         Ok(offset)
     }
 
     pub fn extract_accel_slots(&self, handle: AccelerationStructureHandle) -> Vec<u32> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .accel_offsets
             .remove(&handle)
             .into_iter()
@@ -161,11 +171,11 @@ impl ResourceRegistry {
     }
 
     pub fn accel_offset(&self, handle: AccelerationStructureHandle) -> Option<u32> {
-        self.shard(handle).accel_offsets.get(&handle).copied()
+        self.shard(handle.raw()).accel_offsets.get(&handle).copied()
     }
 
     pub fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<u32> {
-        let shard = self.shard(handle);
+        let shard = self.shard(handle.raw());
         shard
             .buffer_offsets
             .get(&handle)
@@ -180,7 +190,10 @@ impl ResourceRegistry {
     }
 
     pub fn get_buffer_srv_offset(&self, handle: BufferHandle) -> Option<u32> {
-        self.shard(handle).buffer_srv_offsets.get(&handle).copied()
+        self.shard(handle.raw())
+            .buffer_srv_offsets
+            .get(&handle)
+            .copied()
     }
 
     /// For permanent device-lifetime slots.
@@ -190,7 +203,7 @@ impl ResourceRegistry {
 
     /// Caller must queue reclamation; slots are not recycled here.
     pub fn extract_buffer_slots(&self, handle: BufferHandle) -> Vec<u32> {
-        let mut shard = self.shard(handle);
+        let mut shard = self.shard(handle.raw());
         shard
             .buffer_offsets
             .remove(&handle)
@@ -201,7 +214,7 @@ impl ResourceRegistry {
 
     /// Caller must queue reclamation; slots are not recycled here.
     pub fn extract_texture_slots(&self, handle: TextureHandle) -> Vec<u32> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .texture_slots
             .remove(&handle)
             .map_or_default(|set| set.all())
@@ -213,7 +226,7 @@ impl ResourceRegistry {
 
     /// Caller must queue reclamation; slot is not recycled here.
     pub fn extract_sampler_slots(&self, handle: SamplerHandle) -> Vec<DeferredSlot> {
-        let removed = self.shard(handle).sampler_offsets.remove(&handle);
+        let removed = self.shard(handle.raw()).sampler_offsets.remove(&handle);
         removed.map(DeferredSlot::Sampler).into_iter().collect()
     }
 
@@ -229,7 +242,7 @@ impl ResourceRegistry {
     }
 
     pub fn unregister_sampler(&self, handle: SamplerHandle) {
-        let removed = self.shard(handle).sampler_offsets.remove(&handle);
+        let removed = self.shard(handle.raw()).sampler_offsets.remove(&handle);
         if let Some(offset) = removed {
             self.sampler.free(offset);
         }

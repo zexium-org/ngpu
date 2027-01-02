@@ -1,5 +1,5 @@
 use super::super::types;
-use super::super::{DeviceHandle, VulkanState};
+use super::super::{ContextHandle, DeviceHandle, VulkanState};
 use super::query::RtMeshFeatures;
 use crate::backend::vulkan::sys;
 use crate::checked::{CheckedAt, sat_u32};
@@ -345,8 +345,7 @@ pub(super) fn finish(state: &mut VulkanState, params: FinishParams<'_>) -> Resul
         .context("Failed to create VkPipelineCache")?;
     guard.pipeline_cache = Some(pipeline_cache);
 
-    let handle = state.devices.next_handle;
-    state.devices.next_handle += 1;
+    let handle = DeviceHandle::alloc(&mut state.devices.next_handle);
 
     let accel_khr = enable_accel
         .then(|| sys::ext::AccelerationStructure::new(&device))
@@ -554,8 +553,7 @@ fn create_device_owner_context(
         }
     };
 
-    let owner_id = state.contexts.next_id;
-    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    let owner_id = ContextHandle::alloc(&mut state.contexts.next_id);
 
     state.contexts.map.write_unpoisoned().insert(
         owner_id,

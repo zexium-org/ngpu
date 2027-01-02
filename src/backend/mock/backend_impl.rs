@@ -1,18 +1,22 @@
+#[cfg(test)]
+use super::Result;
 use super::barrier_state::MockBarrierState;
 #[cfg(test)]
 use super::types_a::MockContextState;
-#[cfg(test)]
-use super::{BufferHandle, ContextHandle, DeviceHandle, Result, TextureHandle};
+use super::{
+    AccelerationStructureHandle, BufferHandle, ComputePipelineHandle, ContextHandle, DeviceHandle,
+    SamplerHandle, ShaderHandle, TextureHandle,
+};
 
 use super::types_a::{MockBackend, MockLog, MockShared, MockTables};
 
-#[cfg(feature = "graphics")]
-use super::SurfaceHandle;
 use super::{
     AdapterInfo, Arc, AtomicBool, BackendType, BarrierResource, DepthFormat, DeviceType,
     GpuCommand, HashMap, Mutex, MutexExt, MutexGuard, Ordering, RenderCommand, RwLockReadGuard,
     RwLockWriteGuard, SharedState, TextureFormat, ThreadBarrier,
 };
+#[cfg(feature = "graphics")]
+use super::{PipelineHandle, RenderTargetHandle, SurfaceHandle};
 
 impl MockBackend {
     pub fn new() -> Self {
@@ -27,37 +31,37 @@ impl MockBackend {
                         device_type: DeviceType::DiscreteGpu,
                     }],
                     devices: HashMap::new(),
-                    next_device_handle: 1,
+                    next_device_handle: DeviceHandle::from_raw(1),
                     buffers: HashMap::new(),
-                    next_buffer_handle: 1,
+                    next_buffer_handle: BufferHandle::from_raw(1),
                     shaders: HashMap::new(),
-                    next_shader_handle: 1,
+                    next_shader_handle: ShaderHandle::from_raw(1),
                     #[cfg(feature = "graphics")]
                     pipelines: HashMap::new(),
                     #[cfg(feature = "graphics")]
-                    next_pipeline_handle: 1,
+                    next_pipeline_handle: PipelineHandle::from_raw(1),
                     compute_pipelines: HashMap::new(),
-                    next_compute_pipeline_handle: 1,
+                    next_compute_pipeline_handle: ComputePipelineHandle::from_raw(1),
                     #[cfg(feature = "graphics")]
                     render_targets: HashMap::new(),
                     #[cfg(feature = "graphics")]
-                    next_render_target_handle: 1,
+                    next_render_target_handle: RenderTargetHandle::from_raw(1),
                     #[cfg(feature = "graphics")]
                     surfaces: HashMap::new(),
                     #[cfg(feature = "graphics")]
-                    next_surface_handle: 1,
+                    next_surface_handle: SurfaceHandle::from_raw(1),
                     textures: HashMap::new(),
-                    next_texture_handle: 1,
+                    next_texture_handle: TextureHandle::from_raw(1),
                     samplers: HashMap::new(),
-                    next_sampler_handle: 1,
+                    next_sampler_handle: SamplerHandle::from_raw(1),
                     accels: HashMap::new(),
-                    next_accel_handle: 1,
+                    next_accel_handle: AccelerationStructureHandle::from_raw(1),
                     next_bindless_index: 1,
                     device_retired_floor: HashMap::new(),
                     #[cfg(feature = "graphics")]
                     surface_pending_acquire: HashMap::new(),
                     contexts: HashMap::new(),
-                    next_context_id: 1,
+                    next_context_id: ContextHandle::from_raw(1),
                 }),
                 log: Mutex::new(MockLog::default()),
                 barrier: Mutex::new(MockBarrierState::default()),

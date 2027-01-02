@@ -370,8 +370,8 @@ mod binding_stride_validation_tests {
         use crate::backend::validate_render_pass_bind_resources;
         use crate::backend::{BufferHandle, PipelineHandle, RenderCommand};
 
-        let pipeline: PipelineHandle = 1;
-        let buf: BufferHandle = 1;
+        let pipeline = PipelineHandle::from_raw(1);
+        let buf = BufferHandle::from_raw(1);
         let commands = vec![
             RenderCommand::SetPipeline(pipeline),
             RenderCommand::BindResources { buffers: vec![buf] },
@@ -380,14 +380,14 @@ mod binding_stride_validation_tests {
         let err = validate_render_pass_bind_resources(
             &commands,
             |h| {
-                if h == 1 {
+                if h.raw() == 1 {
                     Some((vec![Some(4)], "test_shader".to_string()))
                 } else {
                     None
                 }
             },
             |h| {
-                if h == 1 { Some(16) } else { None }
+                if h.raw() == 1 { Some(16) } else { None }
             },
         )
         .expect_err("mismatched render bind must fail");

@@ -1,10 +1,15 @@
 //! Pipelines and render targets, `Arc`-wrapped so recordings keep them alive.
 
 use super::Result;
+use super::brand::{Brand, MeshShadersCap, RayTracingPipelinesCap};
 use super::encoder::Keepalive;
 use super::resource::check_same_runtime;
 #[cfg(feature = "graphics")]
 use crate::error::NgpuError;
+use crate::handles::{
+    ComputePipelineHandle, PipelineHandle, RayTracingPipelineHandle, RenderTargetHandle,
+    TextureHandle,
+};
 use crate::runtime::Runtime;
 #[cfg(feature = "graphics")]
 use crate::runtime::SlotPolicy;
@@ -18,10 +23,10 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct ComputePipelineDesc<'a> {
+pub struct ComputePipelineDesc<'a, 'd> {
     pub label: Option<&'a str>,
     /// Shader with `cs_main`.
-    pub shader: &'a ShaderModule<ComputeStage>,
+    pub shader: &'a ShaderModule<'d, ComputeStage>,
 }
 
 /// Expected kind and descriptor access per slot; `None` skips
@@ -30,7 +35,7 @@ pub(super) type ExpectedCategories = Arc<[Option<(ResourceCategory, ResourceAcce
 
 /// Extract expected kinds/accesses from `[ngpu_*]` arguments, in slot
 /// order, matching backend push-constant kind extraction.
-fn expected_categories<S>(shader: &ShaderModule<S>) -> ExpectedCategories {
+fn expected_categories<S>(shader: &ShaderModule<'_, S>) -> ExpectedCategories {
     let categories = crate::slang::virtual_main::extract_push_constant_categories(shader.source());
     let accesses = crate::slang::virtual_main::extract_push_constant_accesses(shader.source());
     categories
@@ -45,17 +50,16 @@ fn expected_categories<S>(shader: &ShaderModule<S>) -> ExpectedCategories {
 /// binding signature proven at creation; the default erased form
 /// validates slots at record time instead.
 #[derive(Clone)]
-pub struct ComputePipeline<
-    Sig: super::signature::PipelineSignature = super::signature::AnySignature,
-> {
+pub struct ComputePipeline<'d, Sig = super::signature::AnySignature> {
     runtime: Runtime,
     inner: Arc<crate::compute::ComputePipeline>,
     expected: ExpectedCategories,
     _marker: PhantomData<Sig>,
+    _brand: Brand<'d>,
 }
 
-impl ComputePipeline {
-    pub(super) fn create(runtime: &Runtime, desc: &ComputePipelineDesc<'_>) -> Result<Self> {
+impl<'d> ComputePipeline<'d> {
+    pub(super) fn create(runtime: &Runtime, desc: &ComputePipelineDesc<'_, 'd>) -> Result<Self> {
         let inner =
             crate::compute::ComputePipeline::new_with_label(runtime, desc.shader, desc.label)?;
         Ok(Self {
@@ -63,15 +67,16 @@ impl ComputePipeline {
             inner: Arc::new(inner),
             expected: expected_categories(desc.shader),
             _marker: PhantomData,
+            _brand: Brand::new(),
         })
     }
 
     /// Create with signature proof: every declared slot must be
     /// known and match `Sig` (write/read-write normalized), once.
-    pub(super) fn create_typed<Sig: super::signature::PipelineSignature>(
+    pub(super) fn create_typed<Sig: super::signature::PipelineSignature<'d>>(
         runtime: &Runtime,
-        desc: &ComputePipelineDesc<'_>,
-    ) -> Result<ComputePipeline<Sig>> {
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d, Sig>> {
         let erased = Self::create(runtime, desc)?;
         let declared = &erased.expected;
         let matches = declared.len() == Sig::SLOTS.len()
@@ -92,16 +97,35 @@ impl ComputePipeline {
                 Sig::SLOTS
             )));
         }
-        Ok(ComputePipeline {
+        Ok(ComputePipeline::<'d, Sig> {
             runtime: erased.runtime,
             inner: erased.inner,
             expected: erased.expected,
             _marker: PhantomData,
+            _brand: Brand::new(),
         })
     }
 }
 
-impl<Sig: super::signature::PipelineSignature> ComputePipeline<Sig> {
+impl<Sig> ComputePipeline<'_, Sig> {
+    /// Erase the device brand (keeping signature proof): the
+    /// `'static` form, checked at runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> ComputePipeline<'static, Sig>
+    where
+        Sig: super::signature::PipelineSignature<'static>,
+    {
+        ComputePipeline::<'static, Sig> {
+            runtime: self.runtime,
+            inner: self.inner,
+            expected: self.expected,
+            _marker: PhantomData,
+            _brand: Brand::new(),
+        }
+    }
+}
+
+impl<'d, Sig: super::signature::PipelineSignature<'d>> ComputePipeline<'d, Sig> {
     pub(super) fn expected_categories(&self) -> ExpectedCategories {
         Arc::clone(&self.expected)
     }
@@ -110,7 +134,7 @@ impl<Sig: super::signature::PipelineSignature> ComputePipeline<Sig> {
         check_same_runtime(runtime, &self.runtime, "compute pipeline")
     }
 
-    pub(super) fn raw(&self) -> u64 {
+    pub(super) fn raw(&self) -> ComputePipelineHandle {
         self.inner.handle
     }
 
@@ -121,24 +145,39 @@ impl<Sig: super::signature::PipelineSignature> ComputePipeline<Sig> {
 
 /// Ray-tracing pipeline; clones share one pipeline.
 #[derive(Clone)]
-pub struct RayTracingPipeline {
+pub struct RayTracingPipeline<'d> {
     runtime: Runtime,
     inner: Arc<crate::rt_pipeline::RayTracingPipeline>,
     /// Binding slots are fixed by the raygen signature.
     expected: ExpectedCategories,
+    _brand: Brand<'d>,
 }
 
-impl RayTracingPipeline {
+impl<'d> RayTracingPipeline<'d> {
     pub(super) fn create(
         runtime: &Runtime,
-        desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_>,
+        cap: RayTracingPipelinesCap<'d>,
+        desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_, 'd>,
     ) -> Result<Self> {
-        let inner = crate::rt_pipeline::RayTracingPipeline::new(runtime, desc)?;
+        let inner = crate::rt_pipeline::RayTracingPipeline::new(runtime, cap, desc)?;
         Ok(Self {
             runtime: runtime.clone(),
             inner: Arc::new(inner),
             expected: expected_categories(desc.raygen),
+            _brand: Brand::new(),
         })
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> RayTracingPipeline<'static> {
+        RayTracingPipeline {
+            runtime: self.runtime,
+            inner: self.inner,
+            expected: self.expected,
+            _brand: Brand::new(),
+        }
     }
 
     pub(super) fn expected_categories(&self) -> ExpectedCategories {
@@ -149,7 +188,7 @@ impl RayTracingPipeline {
         check_same_runtime(runtime, &self.runtime, "ray tracing pipeline")
     }
 
-    pub(super) fn raw(&self) -> u64 {
+    pub(super) fn raw(&self) -> RayTracingPipelineHandle {
         self.inner.handle
     }
 
@@ -160,9 +199,9 @@ impl RayTracingPipeline {
 
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct RenderPipelineDesc<'a> {
-    pub vertex: &'a ShaderModule<VertexStage>,
-    pub fragment: &'a ShaderModule<FragmentStage>,
+pub struct RenderPipelineDesc<'a, 'd> {
+    pub vertex: &'a ShaderModule<'d, VertexStage>,
+    pub fragment: &'a ShaderModule<'d, FragmentStage>,
     /// Empty means no vertex buffer.
     pub vertex_layout: crate::types::VertexBufferLayout,
     pub topology: crate::types::PrimitiveTopology,
@@ -177,14 +216,15 @@ pub struct RenderPipelineDesc<'a> {
 /// Render pipeline; clones share one pipeline.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct RenderPipeline {
+pub struct RenderPipeline<'d> {
     runtime: Runtime,
     inner: Arc<crate::pipeline::RenderPipeline>,
+    _brand: Brand<'d>,
 }
 
 #[cfg(feature = "graphics")]
-impl RenderPipeline {
-    pub(super) fn create(runtime: &Runtime, desc: &RenderPipelineDesc<'_>) -> Result<Self> {
+impl<'d> RenderPipeline<'d> {
+    pub(super) fn create(runtime: &Runtime, desc: &RenderPipelineDesc<'_, 'd>) -> Result<Self> {
         let inner = crate::pipeline::RenderPipeline::builder(runtime)
             .vertex(desc.vertex)
             .fragment(desc.fragment)
@@ -197,7 +237,19 @@ impl RenderPipeline {
         Ok(Self {
             runtime: runtime.clone(),
             inner: Arc::new(inner),
+            _brand: Brand::new(),
         })
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> RenderPipeline<'static> {
+        RenderPipeline {
+            runtime: self.runtime,
+            inner: self.inner,
+            _brand: Brand::new(),
+        }
     }
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
@@ -227,7 +279,7 @@ impl RenderPipeline {
         self.inner.depth_format()
     }
 
-    pub(super) fn raw(&self) -> u64 {
+    pub(super) fn raw(&self) -> PipelineHandle {
         self.inner.handle
     }
 
@@ -238,14 +290,14 @@ impl RenderPipeline {
 
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct MeshPipelineDesc<'a> {
+pub struct MeshPipelineDesc<'a, 'd> {
     pub label: Option<&'a str>,
     /// `[ngpu_mesh]` / `mesh_main` module.
-    pub mesh: &'a ShaderModule<MeshStage>,
+    pub mesh: &'a ShaderModule<'d, MeshStage>,
     /// `[ngpu_fragment]` / `fs_main` module.
-    pub fragment: &'a ShaderModule<FragmentStage>,
+    pub fragment: &'a ShaderModule<'d, FragmentStage>,
     /// Optional `[ngpu_amplification]` / `amp_main` module.
-    pub amplification: Option<&'a ShaderModule<AmplificationStage>>,
+    pub amplification: Option<&'a ShaderModule<'d, AmplificationStage>>,
     /// Must match destination slot 0.
     pub target_format: crate::types::RenderFormat,
     /// `None` disables depth testing.
@@ -255,15 +307,20 @@ pub struct MeshPipelineDesc<'a> {
 /// Mesh-shader pipeline; clones share one pipeline.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct MeshPipeline {
+pub struct MeshPipeline<'d> {
     runtime: Runtime,
     inner: Arc<crate::pipeline::MeshPipeline>,
+    _brand: Brand<'d>,
 }
 
 #[cfg(feature = "graphics")]
-impl MeshPipeline {
-    pub(super) fn create(runtime: &Runtime, desc: &MeshPipelineDesc<'_>) -> Result<Self> {
-        let inner = crate::pipeline::MeshPipeline::builder(runtime)
+impl<'d> MeshPipeline<'d> {
+    pub(super) fn create(
+        runtime: &Runtime,
+        cap: MeshShadersCap<'d>,
+        desc: &MeshPipelineDesc<'_, 'd>,
+    ) -> Result<Self> {
+        let inner = crate::pipeline::MeshPipeline::builder(runtime, cap)
             .mesh(desc.mesh)
             .fragment(desc.fragment)
             .amplification(desc.amplification)
@@ -274,7 +331,19 @@ impl MeshPipeline {
         Ok(Self {
             runtime: runtime.clone(),
             inner: Arc::new(inner),
+            _brand: Brand::new(),
         })
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> MeshPipeline<'static> {
+        MeshPipeline {
+            runtime: self.runtime,
+            inner: self.inner,
+            _brand: Brand::new(),
+        }
     }
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
@@ -300,7 +369,7 @@ impl MeshPipeline {
         self.inner.depth_format()
     }
 
-    pub(super) fn raw(&self) -> u64 {
+    pub(super) fn raw(&self) -> PipelineHandle {
         self.inner.handle
     }
 
@@ -327,12 +396,13 @@ pub struct RenderTargetDesc {
 /// Offscreen render target; clones share one target.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct RenderTarget {
+pub struct RenderTarget<'d> {
     inner: Arc<crate::render_target::RenderTarget>,
+    _brand: Brand<'d>,
 }
 
 #[cfg(feature = "graphics")]
-impl RenderTarget {
+impl<'d> RenderTarget<'d> {
     pub(super) fn create(runtime: &Runtime, desc: &RenderTargetDesc) -> Result<Self> {
         Self::create_with_policy(runtime, desc, SlotPolicy::Wait)
     }
@@ -370,14 +440,25 @@ impl RenderTarget {
         )?;
         Ok(Self {
             inner: Arc::new(inner),
+            _brand: Brand::new(),
         })
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> RenderTarget<'static> {
+        RenderTarget {
+            inner: self.inner,
+            _brand: Brand::new(),
+        }
     }
 
     pub(super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
         check_same_runtime(runtime, self.inner.runtime(), "render target")
     }
 
-    pub(super) fn raw(&self) -> u64 {
+    pub(super) fn raw(&self) -> RenderTargetHandle {
         self.inner.backend_handle()
     }
 
@@ -430,7 +511,7 @@ impl RenderTarget {
     }
 
     /// Backend handle of color attachment `index`, for barrier derivation.
-    pub(super) fn color_texture_raw(&self, index: u32) -> Option<u64> {
+    pub(super) fn color_texture_raw(&self, index: u32) -> Option<TextureHandle> {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.inner.color_texture(index))
@@ -443,7 +524,7 @@ impl RenderTarget {
     ///
     /// # Errors
     /// `index` is out of range or the backend does not expose the resource.
-    pub fn texture(&self, index: usize) -> Result<super::Texture> {
+    pub fn texture(&self, index: usize) -> Result<super::Texture<'d>> {
         let format = *self.inner.formats().get(index).ok_or_else(|| {
             NgpuError::Validation(format!("color attachment {index} out of range"))
         })?;
@@ -459,7 +540,6 @@ impl RenderTarget {
                 TextureFlags::RENDER_TARGET | TextureFlags::COPY_SRC,
             ),
             Some(self.keepalive()),
-            None,
         ))
     }
 }
@@ -521,7 +601,7 @@ pub struct RenderTargetDescN<const N: usize> {
 #[cfg(feature = "graphics")]
 impl<const N: usize> RenderTargetDescN<N> {
     #[must_use]
-    pub fn erase(&self) -> RenderTargetDesc {
+    pub fn erase_count(&self) -> RenderTargetDesc {
         RenderTargetDesc {
             extent: self.extent,
             color_formats: self.spec.formats.to_vec(),
@@ -534,9 +614,9 @@ impl<const N: usize> RenderTargetDescN<N> {
 /// [`RenderPipelineDesc`] with compile-time color count `N`.
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct RenderPipelineDescN<'a, const N: usize> {
-    pub vertex: &'a ShaderModule<VertexStage>,
-    pub fragment: &'a ShaderModule<FragmentStage>,
+pub struct RenderPipelineDescN<'a, 'd, const N: usize> {
+    pub vertex: &'a ShaderModule<'d, VertexStage>,
+    pub fragment: &'a ShaderModule<'d, FragmentStage>,
     pub vertex_layout: crate::types::VertexBufferLayout,
     pub topology: crate::types::PrimitiveTopology,
     pub targets: [crate::types::ColorTargetState; N],
@@ -545,7 +625,7 @@ pub struct RenderPipelineDescN<'a, const N: usize> {
 }
 
 #[cfg(feature = "graphics")]
-impl<const N: usize> RenderPipelineDescN<'_, N> {
+impl<'d, const N: usize> RenderPipelineDescN<'_, 'd, N> {
     #[must_use]
     pub fn spec(&self) -> AttachmentSpec<N> {
         AttachmentSpec::new(
@@ -556,7 +636,7 @@ impl<const N: usize> RenderPipelineDescN<'_, N> {
     }
 
     #[must_use]
-    pub fn erase(&self) -> RenderPipelineDesc<'_> {
+    pub fn erase_count(&self) -> RenderPipelineDesc<'_, 'd> {
         RenderPipelineDesc {
             vertex: self.vertex,
             fragment: self.fragment,
@@ -569,14 +649,15 @@ impl<const N: usize> RenderPipelineDescN<'_, N> {
     }
 }
 
-/// Render target proven to have exactly `N` color attachments with
-/// a known [`AttachmentSpec`]. Erase to [`RenderTarget`] for
-/// heterogeneous storage (surface targets stay on the erased,
-/// runtime-checked path).
+/// Render target proven to have exactly `N` color attachments.
+///
+/// The attachments carry a known [`AttachmentSpec`]. Erase to
+/// [`RenderTarget<'static>`] for heterogeneous storage (surface
+/// targets stay on the erased, runtime-checked path).
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct RenderTargetN<const N: usize> {
-    target: RenderTarget,
+pub struct RenderTargetN<'d, const N: usize> {
+    target: RenderTarget<'d>,
     spec: AttachmentSpec<N>,
 }
 
@@ -584,8 +665,8 @@ pub struct RenderTargetN<const N: usize> {
 /// known [`AttachmentSpec`].
 #[cfg(feature = "graphics")]
 #[derive(Clone)]
-pub struct RenderPipelineN<const N: usize> {
-    pipeline: RenderPipeline,
+pub struct RenderPipelineN<'d, const N: usize> {
+    pipeline: RenderPipeline<'d>,
     spec: AttachmentSpec<N>,
 }
 
@@ -599,16 +680,17 @@ pub struct RenderPipelineN<const N: usize> {
 /// depth scan.
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Copy)]
-pub struct PassProof<const N: usize> {
-    pub(super) target_raw: u64,
-    pub(super) pipeline_raw: u64,
+pub struct PassProof<'d, const N: usize> {
+    pub(super) target_raw: RenderTargetHandle,
+    pub(super) pipeline_raw: PipelineHandle,
+    pub(super) _brand: Brand<'d>,
 }
 
 #[cfg(feature = "graphics")]
-impl<const N: usize> RenderTargetN<N> {
+impl<'d, const N: usize> RenderTargetN<'d, N> {
     pub(super) fn create(runtime: &Runtime, desc: &RenderTargetDescN<N>) -> Result<Self> {
         Ok(Self {
-            target: RenderTarget::create(runtime, &desc.erase())?,
+            target: RenderTarget::create(runtime, &desc.erase_count())?,
             spec: desc.spec,
         })
     }
@@ -616,7 +698,7 @@ impl<const N: usize> RenderTargetN<N> {
     /// Adopt an erased target; `None` unless it has exactly `N`
     /// color attachments, all in the render-format subset.
     #[must_use]
-    pub fn try_from_erased(target: RenderTarget) -> Option<Self> {
+    pub fn try_from_erased(target: RenderTarget<'d>) -> Option<Self> {
         let formats: [crate::types::RenderFormat; N] = target
             .formats()
             .iter()
@@ -635,42 +717,51 @@ impl<const N: usize> RenderTargetN<N> {
         &self.spec
     }
 
+    /// Erase the attachment-count proof, keeping the brand.
     #[must_use]
-    pub fn erase(self) -> RenderTarget {
+    pub fn erase_count(self) -> RenderTarget<'d> {
         self.target
     }
 
+    /// Erase the device brand (and count proof): the `'static`
+    /// form, checked at runtime wherever it is used.
     #[must_use]
-    pub const fn as_erased(&self) -> &RenderTarget {
+    pub fn erase(self) -> RenderTarget<'static> {
+        self.target.erase()
+    }
+
+    #[must_use]
+    pub const fn as_erased(&self) -> &RenderTarget<'d> {
         &self.target
     }
 
     /// Check attachment compatibility against `pipeline` once and
     /// mint the identity-bound proof for the proven pass path.
     #[must_use]
-    pub fn prove_pipeline(&self, pipeline: &RenderPipelineN<N>) -> Option<PassProof<N>> {
+    pub fn prove_pipeline(&self, pipeline: &RenderPipelineN<'d, N>) -> Option<PassProof<'d, N>> {
         self.spec
             .accepts_pipeline(&pipeline.spec)
             .then_some(PassProof {
                 target_raw: self.target.raw(),
                 pipeline_raw: pipeline.pipeline.raw(),
+                _brand: Brand::new(),
             })
     }
 }
 
 #[cfg(feature = "graphics")]
-impl<const N: usize> RenderPipelineN<N> {
-    pub(super) fn create(runtime: &Runtime, desc: &RenderPipelineDescN<'_, N>) -> Result<Self> {
+impl<'d, const N: usize> RenderPipelineN<'d, N> {
+    pub(super) fn create(runtime: &Runtime, desc: &RenderPipelineDescN<'_, 'd, N>) -> Result<Self> {
         Ok(Self {
             spec: desc.spec(),
-            pipeline: RenderPipeline::create(runtime, &desc.erase())?,
+            pipeline: RenderPipeline::create(runtime, &desc.erase_count())?,
         })
     }
 
     /// Adopt an erased pipeline; `None` unless it has exactly `N`
     /// color targets.
     #[must_use]
-    pub fn try_from_erased(pipeline: RenderPipeline) -> Option<Self> {
+    pub fn try_from_erased(pipeline: RenderPipeline<'d>) -> Option<Self> {
         let formats: [crate::types::RenderFormat; N] = pipeline
             .targets()
             .iter()
@@ -689,13 +780,21 @@ impl<const N: usize> RenderPipelineN<N> {
         &self.spec
     }
 
+    /// Erase the attachment-count proof, keeping the brand.
     #[must_use]
-    pub fn erase(self) -> RenderPipeline {
+    pub fn erase_count(self) -> RenderPipeline<'d> {
         self.pipeline
     }
 
+    /// Erase the device brand (and count proof): the `'static`
+    /// form, checked at runtime wherever it is used.
     #[must_use]
-    pub const fn as_erased(&self) -> &RenderPipeline {
+    pub fn erase(self) -> RenderPipeline<'static> {
+        self.pipeline.erase()
+    }
+
+    #[must_use]
+    pub const fn as_erased(&self) -> &RenderPipeline<'d> {
         &self.pipeline
     }
 }

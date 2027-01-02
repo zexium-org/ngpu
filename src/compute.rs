@@ -37,7 +37,7 @@ impl ComputePipeline {
     /// Operation fails.
     pub fn new_with_label(
         device: &Runtime,
-        compute_shader: &ShaderModule<impl crate::shader::ShaderStage>,
+        compute_shader: &ShaderModule<'_, impl crate::shader::ShaderStage>,
         label: Option<&str>,
     ) -> Result<Self> {
         tracing::debug!(?label, "Creating compute pipeline");
@@ -95,7 +95,7 @@ impl ComputePipeline {
 /// falls back to compiling under the lock at PSO creation.
 fn compile_compute_stage_unlocked(
     device: &Runtime,
-    shader: &ShaderModule<impl crate::shader::ShaderStage>,
+    shader: &ShaderModule<'_, impl crate::shader::ShaderStage>,
 ) -> Result<Option<(Vec<u8>, crate::slang::ShaderReflection)>> {
     let target = {
         let backend = &device.inner.backend;

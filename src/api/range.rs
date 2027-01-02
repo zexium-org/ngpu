@@ -46,7 +46,7 @@ impl MipLevel {
     pub const BASE: Self = Self(0);
 
     #[must_use]
-    pub fn within<K: TextureKindMarker>(texture: &Texture<K>, level: u32) -> Option<Self> {
+    pub fn within<K: TextureKindMarker>(texture: &Texture<'_, K>, level: u32) -> Option<Self> {
         (level < texture.mip_levels()).then_some(Self(level))
     }
 
@@ -60,18 +60,18 @@ impl MipLevel {
 /// offset and length are multiples of `A` (see [`Self::try_aligned`]);
 /// the default `A = 1` is the plain range proof.
 #[derive(Clone, Copy)]
-pub struct BufferSlice<'a, K: BufferKindMarker = AnyBufferKind, const A: u64 = 1> {
-    buffer: &'a Buffer<K>,
+pub struct BufferSlice<'a, 'd, K: BufferKindMarker = AnyBufferKind, const A: u64 = 1> {
+    buffer: &'a Buffer<'d, K>,
     offset: u64,
     len: u64,
 }
 
-impl<'a, K: BufferKindMarker> BufferSlice<'a, K> {
+impl<'a, 'd, K: BufferKindMarker> BufferSlice<'a, 'd, K> {
     /// Validate `offset..offset + len` against `buffer` once.
     ///
     /// # Errors
     /// The range exceeds the buffer.
-    pub fn new(buffer: &'a Buffer<K>, offset: u64, len: u64) -> Result<Self> {
+    pub fn new(buffer: &'a Buffer<'d, K>, offset: u64, len: u64) -> Result<Self> {
         buffer.check_range(offset, len)?;
         Ok(Self {
             buffer,
@@ -82,7 +82,7 @@ impl<'a, K: BufferKindMarker> BufferSlice<'a, K> {
 
     /// The whole buffer.
     #[must_use]
-    pub fn whole(buffer: &'a Buffer<K>) -> Self {
+    pub fn whole(buffer: &'a Buffer<'d, K>) -> Self {
         Self {
             buffer,
             offset: 0,
@@ -91,9 +91,9 @@ impl<'a, K: BufferKindMarker> BufferSlice<'a, K> {
     }
 }
 
-impl<'a, K: BufferKindMarker, const A: u64> BufferSlice<'a, K, A> {
+impl<'a, 'd, K: BufferKindMarker, const A: u64> BufferSlice<'a, 'd, K, A> {
     #[must_use]
-    pub const fn buffer(&self) -> &'a Buffer<K> {
+    pub const fn buffer(&self) -> &'a Buffer<'d, K> {
         self.buffer
     }
 
@@ -124,7 +124,7 @@ impl<'a, K: BufferKindMarker, const A: u64> BufferSlice<'a, K, A> {
     ///
     /// # Errors
     /// The sub-range exceeds this slice.
-    pub fn subslice(&self, offset: u64, len: u64) -> Result<BufferSlice<'a, K>> {
+    pub fn subslice(&self, offset: u64, len: u64) -> Result<BufferSlice<'a, 'd, K>> {
         match offset.checked_add(len) {
             Some(end) if end <= self.len => Ok(BufferSlice {
                 buffer: self.buffer,
@@ -140,7 +140,7 @@ impl<'a, K: BufferKindMarker, const A: u64> BufferSlice<'a, K, A> {
 
     /// Strengthen the proof: offset and length multiples of `B`.
     #[must_use]
-    pub fn try_aligned<const B: u64>(self) -> Option<BufferSlice<'a, K, B>> {
+    pub fn try_aligned<const B: u64>(self) -> Option<BufferSlice<'a, 'd, K, B>> {
         const { assert!(B.is_power_of_two(), "alignment must be a power of two") }
         (self.offset.is_multiple_of(B) && self.len.is_multiple_of(B)).then_some(BufferSlice {
             buffer: self.buffer,
@@ -153,18 +153,18 @@ impl<'a, K: BufferKindMarker, const A: u64> BufferSlice<'a, K, A> {
 /// Borrowed texture rectangle proven inside one mip level, with its
 /// tightly packed byte size cached at construction.
 #[derive(Clone, Copy)]
-pub struct TextureRegion<'a, K: TextureKindMarker = AnyTextureKind> {
-    texture: &'a Texture<K>,
+pub struct TextureRegion<'a, 'd, K: TextureKindMarker = AnyTextureKind> {
+    texture: &'a Texture<'d, K>,
     layout: TextureDataLayout,
     bytes: u64,
 }
 
-impl<'a, K: TextureKindMarker> TextureRegion<'a, K> {
+impl<'a, 'd, K: TextureKindMarker> TextureRegion<'a, 'd, K> {
     /// Validate `layout` against `texture` once.
     ///
     /// # Errors
     /// The mip level or rectangle is out of range, or empty.
-    pub fn new(texture: &'a Texture<K>, layout: TextureDataLayout) -> Result<Self> {
+    pub fn new(texture: &'a Texture<'d, K>, layout: TextureDataLayout) -> Result<Self> {
         texture.check_region(&layout)?;
         Ok(Self {
             texture,
@@ -177,7 +177,7 @@ impl<'a, K: TextureKindMarker> TextureRegion<'a, K> {
     ///
     /// # Errors
     /// The texture extent is empty (not constructible through `Device`).
-    pub fn whole(texture: &'a Texture<K>) -> Result<Self> {
+    pub fn whole(texture: &'a Texture<'d, K>) -> Result<Self> {
         Self::new(
             texture,
             TextureDataLayout {
@@ -191,7 +191,7 @@ impl<'a, K: TextureKindMarker> TextureRegion<'a, K> {
     }
 
     #[must_use]
-    pub const fn texture(&self) -> &'a Texture<K> {
+    pub const fn texture(&self) -> &'a Texture<'d, K> {
         self.texture
     }
 

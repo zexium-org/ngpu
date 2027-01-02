@@ -171,7 +171,7 @@ fn reflect_acceleration_structure_parameter_block() {
         .collect();
     assert!(
         kinds.contains(&ResourceKind::AccelerationStructure),
-        "expected AccelerationStructure in reflection, got {kinds:?} blocks={:?}",
+        "expected AccelerationStructure<'static> in reflection, got {kinds:?} blocks={:?}",
         out.reflection.parameter_blocks
     );
 }

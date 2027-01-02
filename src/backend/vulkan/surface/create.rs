@@ -304,8 +304,7 @@ pub(in crate::backend::vulkan) fn create(
     let scratch_texture_slots = scratch_texture_slots(frames_in_flight)?;
 
     // Nothing fallible remains; move ownership into the published state.
-    let handle = *next_surface_handle;
-    *next_surface_handle += 1;
+    let handle = SurfaceHandle::alloc(next_surface_handle);
     let depth = partial.depth;
     let surface_state = SurfaceState {
         device_handle,

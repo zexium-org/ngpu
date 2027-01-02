@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 pub(super) fn apply_stage_remap(
     backend: &dyn GpuBackend,
-    shader: &ShaderModule<impl crate::shader::ShaderStage>,
+    shader: &ShaderModule<'_, impl crate::shader::ShaderStage>,
     slang_stage: SlangStage,
     vm_stage: Stage,
     remap: &SlotRemap,
@@ -34,8 +34,8 @@ pub(super) fn apply_stage_remap(
 
 pub(super) fn refine_raster_from_reflection(
     backend: &dyn GpuBackend,
-    vertex_shader: &ShaderModule<impl crate::shader::ShaderStage>,
-    fragment_shader: &ShaderModule<impl crate::shader::ShaderStage>,
+    vertex_shader: &ShaderModule<'_, impl crate::shader::ShaderStage>,
+    fragment_shader: &ShaderModule<'_, impl crate::shader::ShaderStage>,
     vertex_layout: &VertexBufferLayout,
     link: &mut LinkedRasterPipeline,
 ) -> Result<()> {
@@ -70,9 +70,9 @@ pub(super) fn refine_raster_from_reflection(
 
 pub(super) fn refine_mesh_from_reflection(
     backend: &dyn GpuBackend,
-    mesh: &ShaderModule<impl crate::shader::ShaderStage>,
-    fragment: &ShaderModule<impl crate::shader::ShaderStage>,
-    amp: Option<&ShaderModule<impl crate::shader::ShaderStage>>,
+    mesh: &ShaderModule<'_, impl crate::shader::ShaderStage>,
+    fragment: &ShaderModule<'_, impl crate::shader::ShaderStage>,
+    amp: Option<&ShaderModule<'_, impl crate::shader::ShaderStage>>,
     link: &mut LinkedMeshPipeline,
 ) -> Result<()> {
     let Some(mesh_io) = backend.shader_stage_interface(mesh.handle(), SlangStage::Mesh) else {

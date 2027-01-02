@@ -68,7 +68,7 @@ pub enum SlangBindingType {
     ExistentialValue = 13,
     PushConstant = 14,
     MutableFlag = 0x100,
-    MutableTexture = 0x102,     // Texture | MutableFlag
+    MutableTexture = 0x102,     // Texture<'static> | MutableFlag
     MutableTypedBuffer = 0x105, // TypedBuffer | MutableFlag
     MutableRawBuffer = 0x106,   // RawBuffer | MutableFlag
 }

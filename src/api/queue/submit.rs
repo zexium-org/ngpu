@@ -12,15 +12,26 @@ use super::{InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, S
 use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
 use crate::context::{Context, ContextGpuTiming};
 use crate::error::NgpuError;
+use crate::handles::BufferHandle;
 use crate::signal::Signal;
 use crate::use_stamp::StampGuard;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-impl Queue {
+impl<'d> Queue<'d> {
     pub(in super::super) const fn new(context: Context) -> Self {
-        Self { context }
+        Self {
+            context,
+            _brand: super::super::brand::Brand::new(),
+        }
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> Queue<'static> {
+        Queue::new(self.context)
     }
 
     pub(crate) const fn context(&self) -> &Context {
@@ -65,9 +76,9 @@ impl Queue {
     /// A buffer belongs to another device, or backend submission fails.
     pub fn submit(
         &self,
-        buffers: impl IntoIterator<Item = CommandBuffer>,
-    ) -> Result<SubmissionIndex> {
-        let mut buffers: Vec<CommandBuffer> = buffers.into_iter().collect();
+        buffers: impl IntoIterator<Item = CommandBuffer<'d>>,
+    ) -> Result<SubmissionIndex<'d>> {
+        let mut buffers: Vec<CommandBuffer<'d>> = buffers.into_iter().collect();
         loop {
             self.context.enforce_retained_budget()?;
             match self.try_submit(buffers) {
@@ -104,8 +115,11 @@ impl Queue {
     /// another device or backend submission fails.
     pub fn try_submit(
         &self,
-        buffers: Vec<CommandBuffer>,
-    ) -> std::result::Result<SubmissionIndex, TrySubmitError> {
+        buffers: Vec<CommandBuffer<'d>>,
+    ) -> std::result::Result<SubmissionIndex<'d>, TrySubmitError<'d>> {
+        // Identity check retained for the erased ('static) path:
+        // erased buffers/queues of different devices share the
+        // brand. On branded paths it always passes.
         for buffer in &buffers {
             if !Arc::ptr_eq(&buffer.runtime.inner, &self.context.runtime().inner) {
                 return Err(TrySubmitError::Failed(NgpuError::Validation(
@@ -132,7 +146,7 @@ impl Queue {
             Ok(reservation) => reservation,
             Err(retry_after) => {
                 return Err(TrySubmitError::WouldBlock {
-                    retry_after,
+                    retry_after: retry_after.rebrand(),
                     buffers,
                 });
             }
@@ -155,7 +169,7 @@ impl Queue {
 
     /// Submit reserved buffers; the caller holds the in-flight
     /// reservation (if any) and confirms/releases it.
-    fn submit_buffers(&self, buffers: Vec<CommandBuffer>) -> Result<SubmissionIndex> {
+    fn submit_buffers(&self, buffers: Vec<CommandBuffer<'d>>) -> Result<SubmissionIndex<'d>> {
         let mut commands = Vec::new();
         let mut leases = Vec::new();
         let mut seen_leases: HashSet<usize> = HashSet::new();
@@ -254,7 +268,7 @@ impl Queue {
     ///
     /// # Errors
     /// Out of range or backend write fails.
-    pub fn write_buffer_sync(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+    pub fn write_buffer_sync(&self, buffer: &Buffer<'d>, offset: u64, data: &[u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
         let len =
             u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
@@ -283,12 +297,11 @@ impl Queue {
     /// `width * height * bytes_per_pixel`, or backend write fails.
     pub fn write_texture_sync(
         &self,
-        texture: &Texture,
+        texture: &Texture<'d>,
         data: &[u8],
         region: &TextureDataLayout,
     ) -> Result<()> {
         texture.check_runtime(self.context.runtime())?;
-        let _lease_guard = texture.lock_lease()?;
         texture.check_region(region)?;
         let expected = texture.region_bytes(region);
         let actual =
@@ -315,7 +328,7 @@ impl Queue {
     ///
     /// # Errors
     /// Out of range, or backend allocation/submit/wait/read fails.
-    pub fn read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()> {
+    pub fn read_buffer(&self, buffer: &Buffer<'d>, offset: u64, out: &mut [u8]) -> Result<()> {
         buffer.check_runtime(self.context.runtime())?;
         let size =
             u64::try_from(out.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
@@ -344,7 +357,7 @@ impl Queue {
     /// Length mismatch, foreign buffer, or backend write fails.
     pub fn write_slice_sync<K: BufferKindMarker>(
         &self,
-        slice: &BufferSlice<'_, K>,
+        slice: &BufferSlice<'_, 'd, K>,
         data: &[u8],
     ) -> Result<()> {
         let buffer = slice.buffer();
@@ -371,12 +384,11 @@ impl Queue {
     /// Length mismatch, foreign or expired texture, or backend fails.
     pub fn write_texture_region_sync<K: TextureKindMarker>(
         &self,
-        region: &ProvenTextureRegion<'_, K>,
+        region: &ProvenTextureRegion<'_, 'd, K>,
         data: &[u8],
     ) -> Result<()> {
         let texture = region.texture();
         texture.check_runtime(self.context.runtime())?;
-        let _lease_guard = texture.lock_lease()?;
         if u64::try_from(data.len()).ok() != Some(region.bytes()) {
             return Err(NgpuError::Validation(
                 "write_texture_region_sync data must fill the region exactly".to_string(),
@@ -399,7 +411,7 @@ impl Queue {
     /// Length mismatch, foreign buffer, or backend read fails.
     pub fn read_slice<K: BufferKindMarker>(
         &self,
-        slice: &BufferSlice<'_, K>,
+        slice: &BufferSlice<'_, 'd, K>,
         out: &mut [u8],
     ) -> Result<()> {
         let buffer = slice.buffer();
@@ -427,9 +439,9 @@ impl Queue {
 
     fn copy_and_read<K: BufferKindMarker>(
         &self,
-        buffer: &Buffer<K>,
+        buffer: &Buffer<'d, K>,
         offset: u64,
-        staging: u64,
+        staging: BufferHandle,
         out: &mut [u8],
     ) -> Result<()> {
         let size =
@@ -473,7 +485,7 @@ impl Queue {
 
     /// Whether submissions up to `index` completed on the GPU.
     #[must_use]
-    pub fn is_complete(&self, index: SubmissionIndex) -> bool {
+    pub fn is_complete(&self, index: SubmissionIndex<'d>) -> bool {
         index.belongs_to(self.context.id()) && self.context.gpu_progress() >= index.value()
     }
 
@@ -483,7 +495,7 @@ impl Queue {
     /// # Errors
     /// `index` is from another queue, timeout ([`NgpuError::SubmitTimeout`]),
     /// or device loss while waiting.
-    pub fn wait_timeout(&self, index: SubmissionIndex, timeout: Duration) -> Result<()> {
+    pub fn wait_timeout(&self, index: SubmissionIndex<'d>, timeout: Duration) -> Result<()> {
         self.poll(Maintain::WaitForSubmissionTimeout { index, timeout })
     }
 
@@ -501,7 +513,7 @@ impl Queue {
     ///
     /// # Errors
     /// Device loss while waiting.
-    pub fn poll(&self, maintain: Maintain) -> Result<()> {
+    pub fn poll(&self, maintain: Maintain<'d>) -> Result<()> {
         match maintain {
             Maintain::Poll => {}
             Maintain::WaitForSubmission(index) => {
@@ -531,7 +543,7 @@ impl Queue {
 /// dispatch-batch arguments, and frame-table staging. Render-pass
 /// commands carry no host payload. This is the byte quantity an
 /// [`InFlightBudget`] caps.
-fn payload_bytes(buffers: &[CommandBuffer]) -> u64 {
+fn payload_bytes(buffers: &[CommandBuffer<'_>]) -> u64 {
     buffers
         .iter()
         .flat_map(|buffer| &buffer.commands)

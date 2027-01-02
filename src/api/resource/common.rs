@@ -1,4 +1,5 @@
-use super::super::Result;
+use super::super::brand::Brand;
+use super::super::{Device, Result};
 use super::kind::{AccessMarker, AnyAccess, AnyCategory, CategoryMarker};
 use crate::backend::{BarrierResource, GpuBackend, SharedBackend};
 use crate::error::NgpuError;
@@ -13,6 +14,11 @@ pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
     &runtime.inner.backend
 }
 
+/// Runtime device-identity check. Retained for the erased
+/// (`'static`) path, where values of different devices share the
+/// brand; on branded paths the brand already proves identity and
+/// this always passes. Callers serve both paths through one
+/// signature, so the check lives here once.
 pub(in super::super) fn check_same_runtime(
     expected: &Runtime,
     actual: &Runtime,
@@ -33,7 +39,7 @@ pub(in super::super) fn check_same_runtime(
 /// [`CommandEncoder::finish`](super::super::CommandEncoder::finish)); submit
 /// revalidates expiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BindlessId<C: CategoryMarker = AnyCategory, A: AccessMarker = AnyAccess> {
+pub struct BindlessId<'d, C: CategoryMarker = AnyCategory, A: AccessMarker = AnyAccess> {
     /// Backend bindless slot; independent space per category.
     index: u32,
     category: ResourceCategory,
@@ -48,9 +54,10 @@ pub struct BindlessId<C: CategoryMarker = AnyCategory, A: AccessMarker = AnyAcce
     /// never match old ids.
     generation: u64,
     _marker: PhantomData<(C, A)>,
+    _brand: Brand<'d>,
 }
 
-impl<C: CategoryMarker, A: AccessMarker> BindlessId<C, A> {
+impl<'d, C: CategoryMarker, A: AccessMarker> BindlessId<'d, C, A> {
     /// Issue an id from a resource; `None` if its lease already expired.
     pub(super) fn issue(
         runtime: &Runtime,
@@ -93,6 +100,7 @@ impl<C: CategoryMarker, A: AccessMarker> BindlessId<C, A> {
             lease: lease_token,
             generation,
             _marker: PhantomData,
+            _brand: Brand::new(),
         })
     }
 
@@ -118,7 +126,9 @@ impl<C: CategoryMarker, A: AccessMarker> BindlessId<C, A> {
 
     /// Re-type an id whose category/access were just established
     /// by the issuing resource kind.
-    pub(super) fn retype<C2: CategoryMarker, A2: AccessMarker>(self) -> BindlessId<C2, A2> {
+    pub(in super::super) fn retype<C2: CategoryMarker, A2: AccessMarker>(
+        self,
+    ) -> BindlessId<'d, C2, A2> {
         debug_assert!(C2::CATEGORY.is_none_or(|c| c == self.category));
         debug_assert!(A2::ACCESS.is_none_or(|a| a == self.access));
         BindlessId {
@@ -129,13 +139,23 @@ impl<C: CategoryMarker, A: AccessMarker> BindlessId<C, A> {
             lease: self.lease,
             generation: self.generation,
             _marker: PhantomData,
+            _brand: Brand::new(),
         }
     }
 
-    /// Erase category/access proof for heterogeneous binding lists.
-    /// The erased `set_bindings` path validates at record time.
+    /// Erase category/access proof for heterogeneous binding lists,
+    /// keeping the device brand. The erased `set_bindings` path
+    /// validates kind at record time.
     #[must_use]
-    pub const fn erase(self) -> BindlessId {
+    pub fn erase_kind(self) -> BindlessId<'d> {
+        self.retype()
+    }
+
+    /// Erase the device brand (and category/access proof): the
+    /// `'static` form, checked at runtime wherever it is used.
+    /// Re-enter branded code with [`Self::try_brand`].
+    #[must_use]
+    pub const fn erase(self) -> BindlessId<'static> {
         BindlessId {
             index: self.index,
             category: self.category,
@@ -144,9 +164,37 @@ impl<C: CategoryMarker, A: AccessMarker> BindlessId<C, A> {
             lease: self.lease,
             generation: self.generation,
             _marker: PhantomData,
+            _brand: Brand::new(),
         }
     }
+}
 
+impl<C: CategoryMarker, A: AccessMarker> BindlessId<'static, C, A> {
+    /// Re-enter branded code: one runtime identity check against
+    /// `device`, then the id carries that device's brand.
+    ///
+    /// # Errors
+    /// The id was issued by a different device.
+    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<BindlessId<'d, C, A>> {
+        if self.device != device.runtime().bindless_device_id() {
+            return Err(NgpuError::Validation(
+                "bindless id was created on a different device".to_owned(),
+            ));
+        }
+        Ok(BindlessId {
+            index: self.index,
+            category: self.category,
+            access: self.access,
+            device: self.device,
+            lease: self.lease,
+            generation: self.generation,
+            _marker: PhantomData,
+            _brand: Brand::new(),
+        })
+    }
+}
+
+impl<C: CategoryMarker, A: AccessMarker> BindlessId<'_, C, A> {
     /// Validate device, slot category, and lease generation.
     ///
     /// `expected` `None` skips only category validation. Returns the lease so the
@@ -271,10 +319,10 @@ impl TextureLease {
 /// While the backend lock is held elsewhere, destruction defers to the
 /// next backend operation, closure exit, or shutdown, so any thread/drop
 /// order is deadlock-free. GPU retirement is the backend's own deferral.
-pub(super) struct Owned {
+pub(super) struct Owned<H: Copy> {
     pub(super) runtime: Runtime,
-    pub(super) handle: u64,
-    destroy: fn(&dyn GpuBackend, u64),
+    pub(super) handle: H,
+    destroy: fn(&dyn GpuBackend, H),
     /// `Some` for owning buffers/textures: forgotten from trackers at
     /// destroy-request time so a reused handle inherits no stale usage.
     ///
@@ -283,15 +331,15 @@ pub(super) struct Owned {
     barrier: Option<BarrierResource>,
 }
 
-impl Owned {
+impl<H: Copy> Owned<H> {
     pub(super) fn check_runtime(&self, runtime: &Runtime, what: &str) -> Result<()> {
         check_same_runtime(runtime, &self.runtime, what)
     }
 
     pub(super) fn new(
         runtime: &Runtime,
-        handle: u64,
-        destroy: fn(&dyn GpuBackend, u64),
+        handle: H,
+        destroy: fn(&dyn GpuBackend, H),
         barrier: Option<BarrierResource>,
     ) -> Self {
         Self {
@@ -303,7 +351,7 @@ impl Owned {
     }
 }
 
-impl Drop for Owned {
+impl<H: Copy> Drop for Owned<H> {
     fn drop(&mut self) {
         if let Some(resource) = self.barrier {
             self.runtime.forget_barrier_resource(resource);

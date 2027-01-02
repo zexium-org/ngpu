@@ -107,25 +107,25 @@ struct App {
 
 struct RenderState {
     window: Option<Arc<Window>>,
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    pipeline: ComputePipeline,
-    scratch: Texture,
-    uniform_buffer: Buffer,
-    _blas: AccelerationStructure,
-    _tlas: AccelerationStructure,
-    tlas_id: BindlessId,
-    last_submission: Option<SubmissionIndex>,
+    pipeline: ComputePipeline<'static>,
+    scratch: Texture<'static>,
+    uniform_buffer: Buffer<'static>,
+    _blas: AccelerationStructure<'static>,
+    _tlas: AccelerationStructure<'static>,
+    tlas_id: BindlessId<'static>,
+    last_submission: Option<SubmissionIndex<'static>>,
     start_time: Instant,
     frame_count: u32,
 }
 
-fn binding(id: Option<BindlessId>, what: &str) -> Result<BindlessId> {
+fn binding(id: Option<BindlessId<'static>>, what: &str) -> Result<BindlessId<'static>> {
     id.ok_or_else(|| NgpuError::Validation(format!("{what} has no binding")))
 }
 
-fn create_scratch(device: &Device, output: &Output) -> Result<Texture> {
+fn create_scratch(device: &Device<'static>, output: &Output) -> Result<Texture<'static>> {
     let (width, height) = output.size();
     device.create_texture(&TextureDesc {
         label: Some("ray_query_output"),
@@ -150,15 +150,12 @@ impl App {
         let runtime = Instance::new()?
             .request_adapter(&RequestAdapterOptions::default())?
             .request_runtime(&RuntimeDescriptor::default())?;
-        if !runtime
-            .capabilities()
-            .features
-            .contains(ngpu::api::RuntimeFeatures::RAY_QUERY)
-        {
-            println!("skip: RuntimeFeatures::RAY_QUERY is clear on this adapter");
-            std::process::exit(0);
-        }
         let (device, queue) = Device::new(runtime)?;
+        let Some(accel) = device.require_ray_query() else {
+            println!("skip: ray query is unsupported on this adapter");
+            std::process::exit(0);
+        };
+        let accel: ngpu::api::AccelCap<'static> = accel.into();
         let output = match &window {
             Some(window) => Output::window(&device, &queue, leak_window(window.clone()))?,
             None => Output::capture(&device, &queue)?,
@@ -185,11 +182,12 @@ impl App {
             usage: BufferUsage::ACCEL_INPUT,
         })?;
         let blas = device.create_blas(
+            accel,
             ngpu::api::nonzero_u32::<1>(),
             ngpu::api::nonzero_u32::<3>(),
             12,
         )?;
-        let tlas = device.create_tlas(ngpu::api::nonzero_u32::<1>())?;
+        let tlas = device.create_tlas(accel, ngpu::api::nonzero_u32::<1>())?;
 
         let mut encoder = device.create_command_encoder(Some("build_accel"));
         encoder.build_acceleration_structure(&AccelBuild::Blas {
@@ -224,7 +222,10 @@ impl App {
             usage: BufferUsage::empty(),
         })?;
         let scratch = create_scratch(&device, &output)?;
-        let tlas_id = binding(tlas.bindless_id().map(ngpu::api::BindlessId::erase), "TLAS")?;
+        let tlas_id = binding(
+            tlas.bindless_id().map(ngpu::api::BindlessId::erase_kind),
+            "TLAS",
+        )?;
 
         Ok(self.state.insert(RenderState {
             window,

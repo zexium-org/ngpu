@@ -52,12 +52,12 @@ fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
 }
 
 struct Gpu {
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    pipeline: RenderPipeline,
-    warm: Buffer,
-    cool: Buffer,
+    pipeline: RenderPipeline<'static>,
+    warm: Buffer<'static>,
+    cool: Buffer<'static>,
 }
 
 struct App {
@@ -82,11 +82,11 @@ impl App {
     }
 
     fn quad_buffer(
-        device: &Device,
+        device: &Device<'static>,
         label: &str,
         z: f32,
         color: [f32; 3],
-    ) -> ngpu::api::Result<Buffer> {
+    ) -> ngpu::api::Result<Buffer<'static>> {
         device.create_buffer_init_sync(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),

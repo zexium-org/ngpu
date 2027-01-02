@@ -96,18 +96,21 @@ fn collect_frame_table_slots(scope: &super::Dx12SubmitScope<'_>, slots: &mut Vec
     );
 }
 
-type PipelineCategories =
-    std::collections::HashMap<u64, std::sync::Arc<[Option<ResourceCategory>]>>;
+type PipelineCategories<H> =
+    std::collections::HashMap<H, std::sync::Arc<[Option<ResourceCategory>]>>;
 
 /// Categories of only the pipelines `handles` names, Arc-cloned out of the
 /// pipeline table so its lock is not held while walking commands. Cloning
 /// every pipeline's categories per submit was O(all pipelines); this is
 /// O(pipelines used by the submission).
-fn pipeline_categories<T>(
-    entries: &std::collections::HashMap<u64, T>,
-    handles: &mut Vec<u64>,
+fn pipeline_categories<H, T>(
+    entries: &std::collections::HashMap<H, T>,
+    handles: &mut Vec<H>,
     categories: impl Fn(&T) -> &std::sync::Arc<[Option<ResourceCategory>]>,
-) -> PipelineCategories {
+) -> PipelineCategories<H>
+where
+    H: Copy + Eq + std::hash::Hash + Ord,
+{
     handles.sort_unstable();
     handles.dedup();
     handles

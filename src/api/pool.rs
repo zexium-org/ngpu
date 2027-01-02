@@ -50,7 +50,7 @@ impl TryFrom<&TextureDesc<'_>> for PoolKey {
     }
 }
 
-type SharedCore = Arc<Mutex<TexturePoolCore<Texture>>>;
+type SharedCore<'d> = Arc<Mutex<TexturePoolCore<Texture<'d>>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TexturePoolStats {
@@ -65,16 +65,16 @@ pub struct TexturePoolStats {
 }
 
 /// Texture pool; pair with exactly one [`Queue`] (completion depends on its order).
-pub struct TexturePool {
-    device: Device,
-    queue: Queue,
-    core: SharedCore,
+pub struct TexturePool<'d> {
+    device: Device<'d>,
+    queue: Queue<'d>,
+    core: SharedCore<'d>,
 }
 
-impl TexturePool {
+impl<'d> TexturePool<'d> {
     /// Create a pool capping checked-out plus retained bytes at `budget_bytes`.
     #[must_use]
-    pub fn new(device: &Device, queue: &Queue, budget_bytes: u64) -> Self {
+    pub fn new(device: &Device<'d>, queue: &Queue<'d>, budget_bytes: u64) -> Self {
         Self::with_budget(
             device,
             queue,
@@ -89,7 +89,7 @@ impl TexturePool {
     /// checked-out plus pooled textures stay within `max_bytes`
     /// and `max_count` (`None` leaves that dimension uncapped).
     #[must_use]
-    pub fn with_budget(device: &Device, queue: &Queue, budget: RetainedBudget) -> Self {
+    pub fn with_budget(device: &Device<'d>, queue: &Queue<'d>, budget: RetainedBudget) -> Self {
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -108,7 +108,7 @@ impl TexturePool {
     ///
     /// # Errors
     /// Descriptor invalid, checked-out bytes alone exceed the budget, or creation fails.
-    pub fn acquire(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture> {
+    pub fn acquire(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture<'d>> {
         let key = PoolKey::try_from(desc)?;
         let completed = self.queue.context().gpu_progress();
         let hit = self.core.lock_unpoisoned().take(&key, completed);
@@ -145,7 +145,7 @@ impl TexturePool {
     ///
     /// # Errors
     /// Descriptor invalid, budget exceeded, or creation fails.
-    pub fn acquire_at_least(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture> {
+    pub fn acquire_at_least(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture<'d>> {
         let requested = PoolKey::try_from(desc)?;
         let completed = self.queue.context().gpu_progress();
         let hit = self.core.lock_unpoisoned().take_best(completed, |key| {
@@ -202,10 +202,10 @@ impl TexturePool {
     fn checkout(
         &self,
         key: PoolKey,
-        texture: Texture,
+        texture: Texture<'d>,
         bytes: u64,
         stamp: Arc<UseStamp>,
-    ) -> PooledTexture {
+    ) -> PooledTexture<'d> {
         PooledTexture {
             texture,
             key,
@@ -232,22 +232,22 @@ fn exhausted(error: PoolError) -> NgpuError {
 /// Reuse waits for submissions using it to complete. Do not clone out [`Self::texture`]
 /// references: after reuse the contents serve another purpose.
 #[must_use = "bind the texture to a variable; dropping it returns it to the pool"]
-pub struct PooledTexture {
-    texture: Texture,
+pub struct PooledTexture<'d> {
+    texture: Texture<'d>,
     key: PoolKey,
     bytes: u64,
     stamp: Arc<UseStamp>,
-    core: SharedCore,
+    core: SharedCore<'d>,
 }
 
-impl PooledTexture {
+impl<'d> PooledTexture<'d> {
     #[must_use]
-    pub const fn texture(&self) -> &Texture {
+    pub const fn texture(&self) -> &Texture<'d> {
         &self.texture
     }
 }
 
-impl Drop for PooledTexture {
+impl Drop for PooledTexture<'_> {
     fn drop(&mut self) {
         self.core.lock_unpoisoned().release(
             self.key,
@@ -263,7 +263,7 @@ mod tests {
     use super::*;
     use crate::types::{Extent2D, MipLevels, SampledFormat, TextureFlags, TextureKindDesc};
 
-    fn fixture() -> (Device, Queue) {
+    fn fixture() -> (Device<'static>, Queue<'static>) {
         Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
     }
 
@@ -313,7 +313,7 @@ mod tests {
                 shader: &shader,
             })
             .unwrap();
-        let submit = |texture: &Texture, usage: TextureUse| {
+        let submit = |texture: &Texture<'static>, usage: TextureUse| {
             let mut encoder = device.create_command_encoder(None);
             {
                 let pass = encoder.begin_compute_pass(None);

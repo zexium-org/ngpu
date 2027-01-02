@@ -2,6 +2,7 @@
 //! inference. The first invalid recording is kept and returned by
 //! [`CommandEncoder::finish`].
 
+use super::brand::Brand;
 use super::pipeline::ComputePipeline;
 use super::resource::{Buffer, Texture, TextureLease};
 use crate::backend::{BarrierResource, DeclaredUse, GraphCommand};
@@ -32,16 +33,26 @@ pub use render_pass::{ColorAttachment, RenderPass, RenderPassDesc};
 pub(super) type Keepalive = Arc<dyn Any + Send + Sync>;
 
 /// Explicit resource barrier.
-pub enum ResourceBarrier<'a> {
+pub enum ResourceBarrier<'a, 'd> {
     Buffer {
-        buffer: &'a Buffer,
+        buffer: &'a Buffer<'d>,
         /// Use before the barrier.
         before: BufferUse,
         /// Use after the barrier.
         after: BufferUse,
     },
     Texture {
-        texture: &'a Texture,
+        texture: &'a Texture<'d>,
+        /// Use before the barrier.
+        before: TextureUse,
+        /// Use after the barrier.
+        after: TextureUse,
+    },
+    /// Surface image barrier; the lease is held into the recording
+    /// and revalidated at submit (the frame may present first).
+    #[cfg(feature = "graphics")]
+    SurfaceTexture {
+        texture: &'a super::SurfaceTexture<'a, 'd>,
         /// Use before the barrier.
         before: TextureUse,
         /// Use after the barrier.
@@ -65,28 +76,45 @@ pub enum ResourceBarrier<'a> {
 /// style), as do samplers and acceleration structures, which cannot be
 /// declared. Off, the check costs one flag test per bind/dispatch and
 /// tracks nothing.
-pub enum ResourceUse<'a> {
+pub enum ResourceUse<'a, 'd> {
     Buffer {
-        buffer: &'a Buffer,
+        buffer: &'a Buffer<'d>,
         /// Declared direction and kind; stage comes from the pass.
         usage: BufferUse,
     },
     Texture {
-        texture: &'a Texture,
+        texture: &'a Texture<'d>,
+        /// Declared direction and kind; stage comes from the pass.
+        usage: TextureUse,
+    },
+    /// Surface image use; lease held and revalidated as in
+    /// [`ResourceBarrier::SurfaceTexture`].
+    #[cfg(feature = "graphics")]
+    SurfaceTexture {
+        texture: &'a super::SurfaceTexture<'a, 'd>,
         /// Declared direction and kind; stage comes from the pass.
         usage: TextureUse,
     },
 }
 
-impl<'a> ResourceUse<'a> {
+impl<'a, 'd> ResourceUse<'a, 'd> {
     #[must_use]
-    pub const fn buffer(buffer: &'a Buffer, usage: BufferUse) -> Self {
+    pub const fn buffer(buffer: &'a Buffer<'d>, usage: BufferUse) -> Self {
         Self::Buffer { buffer, usage }
     }
 
     #[must_use]
-    pub const fn texture(texture: &'a Texture, usage: TextureUse) -> Self {
+    pub const fn texture(texture: &'a Texture<'d>, usage: TextureUse) -> Self {
         Self::Texture { texture, usage }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[must_use]
+    pub const fn surface_texture(
+        texture: &'a super::SurfaceTexture<'a, 'd>,
+        usage: TextureUse,
+    ) -> Self {
+        Self::SurfaceTexture { texture, usage }
     }
 }
 
@@ -103,7 +131,7 @@ pub struct TextureCopyRegion {
 
 /// Command encoder; [`Self::finish`] yields a [`CommandBuffer`].
 #[must_use = "recorded work is lost if the encoder is dropped without finish"]
-pub struct CommandEncoder {
+pub struct CommandEncoder<'d> {
     runtime: Runtime,
     commands: Vec<GraphCommand>,
     keepalive: Vec<Keepalive>,
@@ -113,7 +141,7 @@ pub struct CommandEncoder {
     /// recording references many pooled resources.
     stamp_seen: std::collections::HashSet<usize>,
     error: Option<NgpuError>,
-    mip_pipeline: Arc<OnceLock<ComputePipeline>>,
+    mip_pipeline: Arc<OnceLock<ComputePipeline<'d>>>,
     /// Declared uses consumed by the next dispatch/trace.
     declared_uses: Vec<DeclaredUse>,
     /// `Validation::DECLARE` at creation; gates all bound-resource tracking.
@@ -121,6 +149,7 @@ pub struct CommandEncoder {
     /// Resources of the latest non-empty `set_bindings`, for declare-miss
     /// validation. Empty unless `validate_declares`.
     bound_resources: Vec<BarrierResource>,
+    pub(super) _brand: Brand<'d>,
 }
 
 /// First bound resource absent from `declared`, if any. No declarations at
@@ -137,9 +166,9 @@ fn declare_miss(bound: &[BarrierResource], declared: &[DeclaredUse]) -> Option<B
 
 fn declare_miss_message(resource: BarrierResource, operation: &str) -> String {
     let (kind, handle) = match resource {
-        BarrierResource::Buffer(handle) => ("buffer", handle),
-        BarrierResource::Texture(handle) => ("texture", handle),
-        BarrierResource::DepthAttachment(handle) => ("depth attachment", handle),
+        BarrierResource::Buffer(handle) => ("buffer", handle.raw()),
+        BarrierResource::Texture(handle) => ("texture", handle.raw()),
+        BarrierResource::DepthAttachment(handle) => ("depth attachment", handle.raw()),
     };
     format!(
         "bound {kind} {handle} was not declared via declare_uses for this {operation}; \
@@ -189,8 +218,9 @@ impl EncoderCapacity {
 
 /// Recorded commands ready to submit.
 #[must_use = "recorded work never runs unless the buffer is submitted"]
-pub struct CommandBuffer {
+pub struct CommandBuffer<'d> {
     pub(super) runtime: Runtime,
+    pub(super) _brand: Brand<'d>,
     pub(super) commands: Vec<GraphCommand>,
     pub(super) leases: Vec<Arc<TextureLease>>,
     pub(super) stamps: Vec<StampGuard>,

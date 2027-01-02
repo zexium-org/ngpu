@@ -1,5 +1,6 @@
 //! Ray-tracing acceleration structures (BLAS/TLAS) for inline `RayQuery`.
 
+use crate::api::brand::{AccelCap, Brand};
 use crate::backend::{GpuAccelCreate, SharedBackend};
 use crate::error::Result;
 use crate::handles::AccelerationStructureHandle;
@@ -15,7 +16,7 @@ struct AccelerationStructureInner {
     handle: AccelerationStructureHandle,
     bindless: Option<u32>,
     /// BLASes this TLAS still needs on the GPU. Empty for BLAS objects.
-    held_blases: Mutex<Vec<AccelerationStructure>>,
+    held_blases: Mutex<Vec<AccelerationStructure<'static>>>,
     /// Set when [`crate::api::CommandEncoder::build_acceleration_structure`] records a GPU build.
     gpu_built: AtomicBool,
 }
@@ -32,10 +33,11 @@ impl Drop for AccelerationStructureInner {
 /// BLAS or TLAS; clones share one object. Teardown on last drop defers
 /// past in-flight work; a TLAS retains its BLASes.
 #[derive(Clone)]
-pub struct AccelerationStructure {
+pub struct AccelerationStructure<'d> {
     inner: Arc<AccelerationStructureInner>,
     pub(crate) handle: AccelerationStructureHandle,
     pub(crate) kind: AccelKind,
+    _brand: Brand<'d>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +48,8 @@ pub enum AccelKind {
 
 /// One TLAS instance recorded by [`crate::api::CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy)]
-pub struct AccelInstance<'a> {
-    pub blas: &'a AccelerationStructure,
+pub struct AccelInstance<'a, 'd> {
+    pub blas: &'a AccelerationStructure<'d>,
     /// Row-major 3×4 affine transform (same layout as DXR / Vulkan instance desc).
     pub transform: [f32; 12],
     /// 8-bit visibility mask (`0xFF` to hit everything).
@@ -99,24 +101,24 @@ pub struct Unbuilt;
 pub struct Recorded;
 
 /// Triangle BLAS with build-state proof `S` (`Unbuilt` by default).
-/// Erase to [`AccelerationStructure`] for heterogeneous storage.
+/// Erase to [`AccelerationStructure<'static>`] for heterogeneous storage.
 #[derive(Clone)]
-pub struct Blas<S = Unbuilt> {
-    inner: AccelerationStructure,
+pub struct Blas<'d, S = Unbuilt> {
+    inner: AccelerationStructure<'d>,
     _state: std::marker::PhantomData<S>,
 }
 
 /// TLAS with build-state proof `S` (`Unbuilt` by default).
 #[derive(Clone)]
-pub struct Tlas<S = Unbuilt> {
-    inner: AccelerationStructure,
+pub struct Tlas<'d, S = Unbuilt> {
+    inner: AccelerationStructure<'d>,
     _state: std::marker::PhantomData<S>,
 }
 
 macro_rules! accel_wrapper {
     ($name:ident, $kind:expr) => {
-        impl<S> $name<S> {
-            pub(crate) fn from_inner(inner: AccelerationStructure) -> Self {
+        impl<'d, S> $name<'d, S> {
+            pub(crate) fn from_inner(inner: AccelerationStructure<'d>) -> Self {
                 debug_assert_eq!(inner.kind, $kind);
                 Self {
                     inner,
@@ -124,10 +126,17 @@ macro_rules! accel_wrapper {
                 }
             }
 
-            /// Erase kind and build-state proof.
+            /// Erase kind and build-state proof, keeping the brand.
             #[must_use]
-            pub fn erase(self) -> AccelerationStructure {
+            pub fn erase_state(self) -> AccelerationStructure<'d> {
                 self.inner
+            }
+
+            /// Erase the device brand (and kind/state proof): the
+            /// `'static` form, checked at runtime wherever used.
+            #[must_use]
+            pub fn erase(self) -> AccelerationStructure<'static> {
+                self.inner.erase()
             }
 
             #[must_use]
@@ -141,11 +150,11 @@ macro_rules! accel_wrapper {
                 self.inner.handle(access)
             }
 
-            pub(crate) const fn as_erased(&self) -> &AccelerationStructure {
+            pub(crate) const fn as_erased(&self) -> &AccelerationStructure<'d> {
                 &self.inner
             }
 
-            pub(crate) fn into_recorded(self) -> $name<Recorded> {
+            pub(crate) fn into_recorded(self) -> $name<'d, Recorded> {
                 $name::from_inner(self.inner)
             }
         }
@@ -154,20 +163,22 @@ macro_rules! accel_wrapper {
 accel_wrapper!(Blas, AccelKind::Blas);
 accel_wrapper!(Tlas, AccelKind::Tlas);
 
-impl Blas<Unbuilt> {
+impl<'d> Blas<'d, Unbuilt> {
     /// Allocate an empty triangle BLAS; record a build to obtain
-    /// `Blas<Recorded>`, the only form a TLAS instance accepts.
+    /// `Blas<'static, Recorded>`, the only form a TLAS instance accepts.
     ///
     /// # Errors
     /// Operation fails.
     pub fn triangles(
         device: &Runtime,
+        cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
     ) -> Result<Self> {
         Ok(Self::from_inner(AccelerationStructure::blas_triangles(
             device,
+            cap,
             max_triangles,
             max_vertices,
             vertex_stride,
@@ -177,44 +188,49 @@ impl Blas<Unbuilt> {
     /// Adopt an erased BLAS as unbuilt (conservative: a recorded build
     /// must be re-recorded to regain the proof). `None` for a TLAS.
     #[must_use]
-    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+    pub fn try_from_erased(inner: AccelerationStructure<'d>) -> Option<Self> {
         (inner.kind == AccelKind::Blas).then(|| Self::from_inner(inner))
     }
 }
 
-impl Blas<Recorded> {
+impl<'d> Blas<'d, Recorded> {
     /// Adopt an erased BLAS whose build was already recorded through
     /// the erased path. `None` for a TLAS or an unbuilt BLAS.
     #[must_use]
-    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+    pub fn try_from_erased(inner: AccelerationStructure<'d>) -> Option<Self> {
         (inner.kind == AccelKind::Blas && inner.is_gpu_built()).then(|| Self::from_inner(inner))
     }
 }
 
-impl Tlas<Unbuilt> {
+impl<'d> Tlas<'d, Unbuilt> {
     /// Allocate an empty TLAS.
     ///
     /// # Errors
     /// Operation fails.
-    pub fn new(device: &Runtime, max_instances: std::num::NonZeroU32) -> Result<Self> {
+    pub fn new(
+        device: &Runtime,
+        cap: AccelCap<'d>,
+        max_instances: std::num::NonZeroU32,
+    ) -> Result<Self> {
         Ok(Self::from_inner(AccelerationStructure::tlas(
             device,
+            cap,
             max_instances,
         )?))
     }
 
     /// Adopt an erased TLAS as unbuilt. `None` for a BLAS.
     #[must_use]
-    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+    pub fn try_from_erased(inner: AccelerationStructure<'d>) -> Option<Self> {
         (inner.kind == AccelKind::Tlas).then(|| Self::from_inner(inner))
     }
 }
 
-impl Tlas<Recorded> {
+impl<'d> Tlas<'d, Recorded> {
     /// Adopt an erased TLAS whose build was already recorded.
     /// `None` for a BLAS or an unbuilt TLAS.
     #[must_use]
-    pub fn try_from_erased(inner: AccelerationStructure) -> Option<Self> {
+    pub fn try_from_erased(inner: AccelerationStructure<'d>) -> Option<Self> {
         (inner.kind == AccelKind::Tlas && inner.is_gpu_built()).then(|| Self::from_inner(inner))
     }
 }
@@ -222,8 +238,8 @@ impl Tlas<Recorded> {
 /// One TLAS instance over a build-proven BLAS; no record-time
 /// kind or built check remains on this path.
 #[derive(Clone, Copy)]
-pub struct TypedAccelInstance<'a> {
-    pub blas: &'a Blas<Recorded>,
+pub struct TypedAccelInstance<'a, 'd> {
+    pub blas: &'a Blas<'d, Recorded>,
     /// Row-major 3×4 affine transform (same layout as DXR / Vulkan instance desc).
     pub transform: [f32; 12],
     /// 8-bit visibility mask (`0xFF` to hit everything).
@@ -231,9 +247,21 @@ pub struct TypedAccelInstance<'a> {
     pub custom_index: InstanceCustomIndex,
 }
 
-impl AccelerationStructure {
+impl<'d> AccelerationStructure<'d> {
     pub(crate) fn runtime(&self) -> &Runtime {
         &self.inner.device
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> AccelerationStructure<'static> {
+        AccelerationStructure {
+            inner: self.inner,
+            handle: self.handle,
+            kind: self.kind,
+            _brand: Brand::new(),
+        }
     }
 
     /// Allocate an empty triangle BLAS sized for `max_triangles` (indexed or not).
@@ -242,12 +270,14 @@ impl AccelerationStructure {
     /// Operation fails.
     pub fn blas_triangles(
         device: &Runtime,
+        cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
     ) -> Result<Self> {
         Self::blas_triangles_with_policy(
             device,
+            cap,
             max_triangles,
             max_vertices,
             vertex_stride,
@@ -257,21 +287,14 @@ impl AccelerationStructure {
 
     pub(crate) fn blas_triangles_with_policy(
         device: &Runtime,
+        // Capability proven by the token; no feature check here.
+        cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        if !(device.capabilities().features.intersects(
-            crate::runtime::RuntimeFeatures::RAY_QUERY
-                | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
-        )) {
-            return Err(crate::error::NgpuError::Validation("this adapter does not support acceleration structures \
-             (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
-             hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
-             adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
-             Query device.capabilities().features.".to_string()));
-        }
+        cap.check(device)?;
         if !(vertex_stride >= 12 && vertex_stride.is_multiple_of(4)) {
             return Err(crate::error::NgpuError::Validation(
                 "invalid BLAS sizing".to_string(),
@@ -307,6 +330,7 @@ impl AccelerationStructure {
             }),
             handle,
             kind: AccelKind::Blas,
+            _brand: Brand::new(),
         })
     }
 
@@ -314,25 +338,21 @@ impl AccelerationStructure {
     ///
     /// # Errors
     /// Operation fails.
-    pub fn tlas(device: &Runtime, max_instances: std::num::NonZeroU32) -> Result<Self> {
-        Self::tlas_with_policy(device, max_instances, SlotPolicy::Wait)
+    pub fn tlas(
+        device: &Runtime,
+        cap: AccelCap<'d>,
+        max_instances: std::num::NonZeroU32,
+    ) -> Result<Self> {
+        Self::tlas_with_policy(device, cap, max_instances, SlotPolicy::Wait)
     }
 
     pub(crate) fn tlas_with_policy(
         device: &Runtime,
+        cap: AccelCap<'d>,
         max_instances: std::num::NonZeroU32,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        if !(device.capabilities().features.intersects(
-            crate::runtime::RuntimeFeatures::RAY_QUERY
-                | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
-        )) {
-            return Err(crate::error::NgpuError::Validation("this adapter does not support acceleration structures \
-             (RAY_QUERY and RAY_TRACING_PIPELINES are both clear). \
-             hint: skip AccelerationStructure::blas_triangles / tlas on this device, or pick an \
-             adapter with RT (Vulkan VK_KHR_acceleration_structure, DXR, Metal supportsRaytracing). \
-             Query device.capabilities().features.".to_string()));
-        }
+        cap.check(device)?;
         let (handle, bindless) = {
             let backend = &device.inner.backend;
             let handle = device.create_with_slot_policy(
@@ -361,6 +381,7 @@ impl AccelerationStructure {
             }),
             handle,
             kind: AccelKind::Tlas,
+            _brand: Brand::new(),
         })
     }
 
@@ -383,13 +404,13 @@ impl AccelerationStructure {
     }
 
     /// Keep the BLASes referenced by this TLAS alive for as long as `self` lives.
-    pub(crate) fn retain_blases(&self, instances: &[AccelInstance<'_>]) {
+    pub(crate) fn retain_blases(&self, instances: &[AccelInstance<'_, 'd>]) {
         if self.kind != AccelKind::Tlas {
             return;
         }
         let mut held = self.inner.held_blases.lock_unpoisoned();
         held.clear();
-        held.extend(instances.iter().map(|inst| inst.blas.clone()));
+        held.extend(instances.iter().map(|inst| inst.blas.clone().erase()));
     }
 
     pub(crate) fn retain_erased_blases(&self, blases: &[Self]) {
@@ -398,6 +419,6 @@ impl AccelerationStructure {
         }
         let mut held = self.inner.held_blases.lock_unpoisoned();
         held.clear();
-        held.extend(blases.iter().cloned());
+        held.extend(blases.iter().cloned().map(Self::erase));
     }
 }

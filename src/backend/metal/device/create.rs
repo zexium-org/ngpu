@@ -108,8 +108,7 @@ pub(in crate::backend::metal) fn create(
 
     let frame_table = super::super::frame_table::MetalFrameTable::new();
 
-    let handle = state.devices.next_handle;
-    state.devices.next_handle += 1;
+    let handle = DeviceHandle::alloc(&mut state.devices.next_handle);
 
     tracing::info!(
         "Created Metal device {} for adapter {} ({})",

@@ -13,7 +13,7 @@ struct PauseFirstSubmit {
 
 impl PauseFirstSubmit {
     fn install(
-        queue: &Queue,
+        queue: &Queue<'static>,
         target: BarrierResource,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -145,11 +145,12 @@ fn try_submit_payload_bytes_count_against_budget() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     queue.set_in_flight_budget(Some(budget(16, Some(8))));
     let target = buffer(&device)?;
-    let write = |device: &Device, target: &Buffer| -> Result<CommandBuffer> {
-        let mut encoder = device.create_command_encoder(None);
-        encoder.write_buffer(target, 0, &[7u8; 64]);
-        encoder.finish()
-    };
+    let write =
+        |device: &Device<'static>, target: &Buffer<'static>| -> Result<CommandBuffer<'static>> {
+            let mut encoder = device.create_command_encoder(None);
+            encoder.write_buffer(target, 0, &[7u8; 64]);
+            encoder.finish()
+        };
     let first = write(&device, &target)?;
     let second = write(&device, &target)?;
     let (entered, release) =

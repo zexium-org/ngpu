@@ -247,8 +247,7 @@ pub(in crate::backend::metal) fn create(
         anyhow::bail!("BufferFlags::CPU_WRITABLE cannot be combined with CPU_READABLE");
     }
 
-    let handle = state.resources.next_buffer_handle;
-    state.resources.next_buffer_handle += 1;
+    let handle = BufferHandle::alloc(&mut state.resources.next_buffer_handle);
 
     let (buffer, is_device_allocated, placement) =
         allocate_mtl_storage_buffer(state, device_handle, size, access, flags)?;

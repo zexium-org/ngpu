@@ -102,7 +102,7 @@ impl GpuBackendGraphicsMut for MetalBackend {
     ) -> Result<(FrameToken, TextureHandle)> {
         let mut state = self.shared.write();
         let (image, present_slot) = surface::acquire(&mut state, surface, ctx)?;
-        let frame_slot = u32::try_from(image)?;
+        let frame_slot = u32::try_from(image.raw() - 1)?;
         let tex = surface::frame_texture(&state, surface)
             .context("begin_frame: surface frame texture unavailable")?;
         drop(state);

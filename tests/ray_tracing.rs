@@ -69,15 +69,15 @@ fn ray_query_source(ray_mask: u32) -> String {
 }
 
 struct Scene {
-    _blas: AccelerationStructure,
-    tlas: AccelerationStructure,
+    _blas: AccelerationStructure<'static>,
+    tlas: AccelerationStructure<'static>,
 }
 
 impl Scene {
-    fn tlas_binding(&self) -> Result<BindlessId> {
+    fn tlas_binding(&self) -> Result<BindlessId<'static>> {
         self.tlas
             .bindless_id()
-            .map(ngpu::api::BindlessId::erase)
+            .map(ngpu::api::BindlessId::erase_kind)
             .ok_or_else(|| NgpuError::Validation("TLAS has no binding".to_string()))
     }
 }
@@ -108,13 +108,17 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
         usage: BufferUsage::ACCEL_INPUT,
     })?;
     stage("BLAS create");
+    let accel = device
+        .require_accel()
+        .ok_or_else(|| ngpu::api::NgpuError::Validation("accel unsupported".to_owned()))?;
     let blas = device.create_blas(
+        accel,
         ngpu::api::nonzero_u32::<1>(),
         ngpu::api::nonzero_u32::<3>(),
         12,
     )?;
     stage("TLAS create");
-    let tlas = device.create_tlas(ngpu::api::nonzero_u32::<1>())?;
+    let tlas = device.create_tlas(accel, ngpu::api::nonzero_u32::<1>())?;
 
     stage("BLAS build record");
     let mut encoder = device.create_command_encoder(Some("build_blas"));
@@ -152,7 +156,7 @@ fn build_scene(gpu: &Gpu, instance_mask: u8) -> Result<Scene> {
     Ok(Scene { _blas: blas, tlas })
 }
 
-fn hit_buffer(device: &Device) -> Result<Buffer> {
+fn hit_buffer(device: &Device<'static>) -> Result<Buffer<'static>> {
     device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("hits"),
         contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
@@ -164,12 +168,12 @@ fn hit_buffer(device: &Device) -> Result<Buffer> {
     })
 }
 
-fn hit_binding(hits: &Buffer) -> Result<BindlessId> {
+fn hit_binding(hits: &Buffer<'static>) -> Result<BindlessId<'static>> {
     hits.bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("hit buffer has no UAV binding".to_string()))
 }
 
-fn read_hits(gpu: &Gpu, hits: &Buffer) -> Result<Vec<u32>> {
+fn read_hits(gpu: &Gpu, hits: &Buffer<'static>) -> Result<Vec<u32>> {
     let mut words = vec![u32::MAX; RAY_COUNT as usize];
     gpu.queue
         .read_buffer(hits, 0, bytemuck::cast_slice_mut(&mut words))?;
@@ -280,13 +284,18 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
         source: RAY_TRACING_PIPELINE_SOURCE,
         gpu_types: &[],
     })?;
-    let pipeline = gpu
+    let cap = gpu
         .device
-        .create_ray_tracing_pipeline(&RayTracingPipelineDesc {
+        .require_ray_tracing_pipelines()
+        .ok_or_else(|| ngpu::api::NgpuError::Validation("rt pipelines unsupported".to_owned()))?;
+    let pipeline = gpu.device.create_ray_tracing_pipeline(
+        cap,
+        &RayTracingPipelineDesc {
             raygen: &shader.view()?,
             miss: &shader.view()?,
             closest_hit: &shader.view()?,
-        })?;
+        },
+    )?;
     let hits = hit_buffer(&gpu.device)?;
 
     let mut encoder = gpu.device.create_command_encoder(Some("trace_rays"));

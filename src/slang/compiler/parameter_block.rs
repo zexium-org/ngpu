@@ -246,7 +246,7 @@ impl SlangCompiler {
                 _ => ResourceKind::Other,
             },
         };
-        if kind == ResourceKind::Other && type_name.contains("AccelerationStructure") {
+        if kind == ResourceKind::Other && type_name.contains("AccelerationStructure<'static>") {
             ResourceKind::AccelerationStructure
         } else {
             kind

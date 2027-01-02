@@ -127,7 +127,7 @@ fn concurrent_buffer_create_and_cross_thread_drop() -> Result<()> {
     let handles: Vec<_> = (0..THREADS)
         .map(|_| {
             let device = device.clone();
-            std::thread::spawn(move || -> Result<Vec<Buffer>> {
+            std::thread::spawn(move || -> Result<Vec<Buffer<'static>>> {
                 let mut kept = Vec::new();
                 for index in 0..BUFFERS_PER_THREAD {
                     let buffer = device.create_buffer(&desc())?;

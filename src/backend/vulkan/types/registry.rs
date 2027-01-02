@@ -376,7 +376,7 @@ impl ResourceRegistry {
             (&self.uniform_buffer, crate::error::SlotCategory::Broadcast)
         };
         let index = try_alloc_slot(allocator, category)?;
-        self.shard(handle)
+        self.shard(handle.raw())
             .buffers
             .insert(handle, (index, is_storage));
         Ok(index)
@@ -391,7 +391,7 @@ impl ResourceRegistry {
     pub fn register_sampled_texture(&self, handle: TextureHandle) -> anyhow::Result<u32> {
         let index = try_alloc_slot(&self.sampled_texture, crate::error::SlotCategory::Texture)?;
         let previous = self
-            .shard(handle)
+            .shard(handle.raw())
             .textures
             .entry(handle)
             .or_default()
@@ -410,7 +410,7 @@ impl ResourceRegistry {
             &self.storage_image,
             crate::error::SlotCategory::StorageImage,
         )?;
-        self.shard(handle)
+        self.shard(handle.raw())
             .textures
             .entry(handle)
             .or_default()
@@ -421,18 +421,18 @@ impl ResourceRegistry {
 
     pub fn register_sampler(&self, handle: SamplerHandle) -> anyhow::Result<u32> {
         let index = try_alloc_slot(&self.sampler, crate::error::SlotCategory::Sampler)?;
-        self.shard(handle).samplers.insert(handle, index);
+        self.shard(handle.raw()).samplers.insert(handle, index);
         Ok(index)
     }
 
     pub fn register_accel(&self, handle: AccelerationStructureHandle) -> anyhow::Result<u32> {
         let index = try_alloc_slot(&self.accel, crate::error::SlotCategory::Accel)?;
-        self.shard(handle).accels.insert(handle, index);
+        self.shard(handle.raw()).accels.insert(handle, index);
         Ok(index)
     }
 
     pub fn accel_slot_keys(&self, handle: AccelerationStructureHandle) -> Vec<SlotKey> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .accels
             .get(&handle)
             .copied()
@@ -441,7 +441,7 @@ impl ResourceRegistry {
 
     /// Removes the mapping without recycling the slot(s).
     pub fn extract_accel_slots(&self, handle: AccelerationStructureHandle) -> Vec<SlotKey> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .accels
             .remove(&handle)
             .map_or_default(|index| vec![SlotKey::Accel(index)])
@@ -449,21 +449,21 @@ impl ResourceRegistry {
 
     /// Slot keys without removing the registry entry.
     pub fn buffer_slot_keys(&self, handle: BufferHandle) -> Vec<SlotKey> {
-        self.shard(handle)
-            .buffers
-            .get(&handle)
-            .map_or_else(Vec::new, |&(index, is_storage)| {
+        self.shard(handle.raw()).buffers.get(&handle).map_or_else(
+            Vec::new,
+            |&(index, is_storage)| {
                 vec![if is_storage {
                     SlotKey::StorageBuffer(index)
                 } else {
                     SlotKey::UniformBuffer(index)
                 }]
-            })
+            },
+        )
     }
 
     /// Slot keys without removing the registry entry.
     pub fn texture_slot_keys(&self, handle: TextureHandle) -> Vec<SlotKey> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .textures
             .get(&handle)
             .map_or_default(TextureSlots::keys)
@@ -471,7 +471,7 @@ impl ResourceRegistry {
 
     /// Removes the mapping without recycling the slot(s).
     pub fn extract_buffer_slots(&self, handle: BufferHandle) -> Vec<SlotKey> {
-        let removed = self.shard(handle).buffers.remove(&handle);
+        let removed = self.shard(handle.raw()).buffers.remove(&handle);
         removed
             .map(|(index, is_storage)| {
                 if is_storage {
@@ -486,7 +486,7 @@ impl ResourceRegistry {
 
     /// Removes the mapping without recycling the slot(s).
     pub fn extract_texture_slots(&self, handle: TextureHandle) -> Vec<SlotKey> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .textures
             .remove(&handle)
             .map_or_default(|slots| slots.keys())
@@ -505,7 +505,7 @@ impl ResourceRegistry {
 
     /// Removes the mapping without recycling the slot(s).
     pub fn extract_sampler_slots(&self, handle: SamplerHandle) -> Vec<SlotKey> {
-        self.shard(handle)
+        self.shard(handle.raw())
             .samplers
             .remove(&handle)
             .map_or_else(Vec::new, |index| vec![SlotKey::Sampler(index)])
@@ -513,7 +513,7 @@ impl ResourceRegistry {
 
     #[cfg(test)]
     pub fn unregister_sampler(&self, handle: SamplerHandle) {
-        let removed = self.shard(handle).samplers.remove(&handle);
+        let removed = self.shard(handle.raw()).samplers.remove(&handle);
         if let Some(index) = removed {
             self.sampler.free(index);
         }

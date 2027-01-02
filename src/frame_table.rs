@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn lower_gpu_no_staging_for_bind_free_stream() {
         let mut cmds = vec![GpuCommand::CopyTexture {
-            src: 1u64,
-            dst: 2u64,
+            src: crate::handles::TextureHandle::from_raw(1),
+            dst: crate::handles::TextureHandle::from_raw(2),
         }];
         lower_gpu_commands(&mut cmds);
         assert!(

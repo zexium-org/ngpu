@@ -74,7 +74,9 @@ fn submit_graph_does_not_cpu_wait() {
         .unwrap();
 
     let commands = vec![
-        GraphCommand::Compute(GpuCommand::SetPipeline(0)),
+        GraphCommand::Compute(GpuCommand::SetPipeline(
+            crate::handles::ComputePipelineHandle::from_raw(1),
+        )),
         GraphCommand::Compute(GpuCommand::Dispatch {
             label: None,
             workgroups_x: 1,
@@ -88,7 +90,9 @@ fn submit_graph_does_not_cpu_wait() {
             depth_attachment: None,
             commands: vec![],
         },
-        GraphCommand::Compute(GpuCommand::SetPipeline(0)),
+        GraphCommand::Compute(GpuCommand::SetPipeline(
+            crate::handles::ComputePipelineHandle::from_raw(1),
+        )),
         GraphCommand::Compute(GpuCommand::Dispatch {
             label: None,
             workgroups_x: 1,

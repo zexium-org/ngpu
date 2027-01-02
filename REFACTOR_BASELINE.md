@@ -7,17 +7,20 @@ while its target count is unchanged.
 
 ## Counts
 
-| Metric | Baseline | After stage 8 | Counted by |
+| Metric | Baseline | After stage 10 | Counted by |
 | --- | ---: | ---: | --- |
-| `src/` files / lines | 520 / 114,262 | 523 / 121,785 | `find src -name '*.rs'`, line sum |
+| `src/` files / lines | 520 / 114,262 | 528 / 125,410 | `find src -name '*.rs'`, line sum |
 | `fail_validation` sites | 48 | 51 | `grep -rn fail_validation src` |
-| `NgpuError::Validation` constructions | 115 | 130 | `grep -rn 'NgpuError::Validation' src` |
-| named constants in `src/` | 264 | 315 | `grep -rn 'const [A-Z_]*:' src` |
-| compile-fail doctests | 4 | 17 | `cargo test --doc` (paired `no_run` counterparts) |
+| `NgpuError::Validation` constructions | 115 | 128 | `grep -rn 'NgpuError::Validation' src` |
+| named constants in `src/` | 264 | 325 | `grep -rn 'const [A-Z_]*:' src` |
+| compile-fail doctests | 4 | 23 | `cargo test --doc` (paired `no_run` counterparts) |
 
 Already guaranteed by types (keep, covered by compile-fail doctests):
 `Surface<'w>`/`SurfaceFrame<'w>` window borrow, `present(self)`,
-`finish(self)`, exclusive pass borrow of the encoder.
+`finish(self)`, exclusive pass borrow of the encoder, device brand
+`'d` (stage 10: two brands cannot mix or unify, the brand cannot
+escape `Device::with`), and the surface frame's mutable borrow (no
+second frame, resize, or present-mode change while a frame is alive).
 
 ## Stage 8 outcome
 
@@ -146,3 +149,40 @@ measurement was 5,046 us/frame: pool acquisition scanned all
 retained buffers and stamp dedup was linear per recording, both
 superlinear at 500 items/frame; bucketing and hash-set dedup fixed
 that before landing. Mock numbers exclude driver work.
+
+## Stage 10 outcome (handles, `&mut`, branding, capability tokens)
+
+Backend handles are distinct `NonZeroU64` newtypes (`src/handles.rs`):
+kinds cannot be interchanged, zero is unrepresentable, allocation is
+`alloc(&mut next)`; `SwapchainImageHandle` is the index form (image
+index plus one, no allocator). Recording is exclusive: encoder and
+pass methods take `&mut self`, and `Surface::begin_frame` takes
+`&mut self` with the frame holding that borrow. Device identity is a
+generativity brand: `Device::with` issues a fresh invariant `'d`
+once per device and every resource, encoder, queue, pipeline, and
+`SubmissionIndex` carries it, so cross-device mixing does not
+compile and brands cannot be unified by shrinking. The erased form
+is `'static` (`Device::new`, explicit `erase()`); re-entry is one
+runtime identity check (`try_brand`), so identity checks remain on
+erased paths only. Capability tokens (`RayQueryCap`,
+`RayTracingPipelinesCap`, `MeshShadersCap`, `ExternalTextureCap`,
+`AccelCap`, the last composable from either accel token) prove
+feature support at creation; the token's device check runs once so
+an erased token cannot authorize a different erased device, and
+tokens only composed into another token have no `check` of their
+own. `SurfaceTexture<'f, 'd>` exposes the acquired image with no
+`Clone` and no `Texture` escape: it cannot outlive its frame, and
+the remaining escapes (`bindless_id`, a recorded command buffer) are
+lease-checked at record/submit time.
+
+Counts against stage 8 (stage 9 landed in between, see below):
+compile-fail doctests 17 -> 23 (brand mixing, brand unification,
+brand escape, second frame, resize during frame, double present),
+`NgpuError::Validation` constructions 130 -> 128 and
+`fail_validation` sites unchanged at 51: branded paths removed
+identity/feature branches, while erased-path `try_brand` and
+capability checks added theirs back. Named constants 315 -> 325 and
+`src/` 523 / 121,785 -> 528 / 125,410 include stage 9's capacity
+types and the new `src/api/brand.rs`; the typed paths stay additive
+until downstream follow-up deletes the erased forms, which is not
+claimed here.

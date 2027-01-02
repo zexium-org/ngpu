@@ -7,18 +7,19 @@ use super::super::resource::{
 use super::{CommandBuffer, CommandEncoder, ResourceBarrier, TextureCopyRegion, TextureUse};
 use crate::backend::{GpuCommand, TextureRegion};
 use crate::error::NgpuError;
+use crate::handles::BufferHandle;
 #[cfg(feature = "graphics")]
 use crate::types::{DepthFormat, SampleCount};
 use crate::types::{ResourceAccess, TextureKind};
 use std::sync::Arc;
 
-impl CommandEncoder {
+impl<'d> CommandEncoder<'d> {
     /// Copy buffer to buffer.
     pub fn copy_buffer_to_buffer(
         &mut self,
-        src: &Buffer,
+        src: &Buffer<'d>,
         src_offset: u64,
-        dst: &Buffer,
+        dst: &Buffer<'d>,
         dst_offset: u64,
         size: u64,
     ) {
@@ -68,14 +69,14 @@ impl CommandEncoder {
     /// earlier-recorded work reads the written range, with the same
     /// caller-synchronization caveat as
     /// [`Queue::write_buffer_sync`](super::super::queue::Queue::write_buffer_sync).
-    pub fn write_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) {
+    pub fn write_buffer(&mut self, buffer: &Buffer<'d>, offset: u64, data: &[u8]) {
         self.write_buffer_owned(buffer, offset, Arc::from(data));
     }
 
     /// [`Self::write_buffer`] with owned data: avoids the
     /// record-time copy when the caller already has a `Vec<u8>`
     /// (`Arc::from(vec)`).
-    pub fn write_buffer_owned(&mut self, buffer: &Buffer, offset: u64, data: Arc<[u8]>) {
+    pub fn write_buffer_owned(&mut self, buffer: &Buffer<'d>, offset: u64, data: Arc<[u8]>) {
         if !self.check_buffer(buffer) {
             return;
         }
@@ -104,15 +105,20 @@ impl CommandEncoder {
     /// batched into this submission via staging (no per-upload
     /// submit/wait). Data is tightly packed and copied at record
     /// time; ordering is submission order.
-    pub fn write_texture(&mut self, texture: &Texture, data: &[u8], region: &TextureDataLayout) {
+    pub fn write_texture<K: TextureKindMarker>(
+        &mut self,
+        texture: &Texture<'d, K>,
+        data: &[u8],
+        region: &TextureDataLayout,
+    ) {
         self.write_texture_owned(texture, Arc::from(data), region);
     }
 
     /// [`Self::write_texture`] with owned data: avoids the
     /// record-time copy when the caller already has a `Vec<u8>`.
-    pub fn write_texture_owned(
+    pub fn write_texture_owned<K: TextureKindMarker>(
         &mut self,
-        texture: &Texture,
+        texture: &Texture<'d, K>,
         data: Arc<[u8]>,
         region: &TextureDataLayout,
     ) {
@@ -154,7 +160,7 @@ impl CommandEncoder {
     /// a zero size is invalid. Synchronization is implicit: the clear is
     /// tracked as a copy write, so a following dispatch only needs its
     /// usual `declare_uses` and no explicit barrier.
-    pub fn clear_buffer(&mut self, buffer: &Buffer, offset: u64, size: Option<u64>) {
+    pub fn clear_buffer(&mut self, buffer: &Buffer<'d>, offset: u64, size: Option<u64>) {
         if !self.check_buffer(buffer) {
             return;
         }
@@ -179,11 +185,11 @@ impl CommandEncoder {
     }
 
     /// Copy a tightly packed buffer into a texture rectangle.
-    pub fn copy_buffer_to_texture(
+    pub fn copy_buffer_to_texture<K: TextureKindMarker>(
         &mut self,
-        src: &Buffer,
+        src: &Buffer<'d>,
         src_offset: u64,
-        dst: &Texture,
+        dst: &Texture<'d, K>,
         region: &TextureDataLayout,
     ) {
         if !self.check_buffer(src) || !self.check_texture(dst) {
@@ -207,10 +213,10 @@ impl CommandEncoder {
     }
 
     /// Copy texture to texture; same-texture copies are invalid.
-    pub fn copy_texture_to_texture(
+    pub fn copy_texture_to_texture<K: TextureKindMarker, L: TextureKindMarker>(
         &mut self,
-        src: &Texture,
-        dst: &Texture,
+        src: &Texture<'d, K>,
+        dst: &Texture<'d, L>,
         region: &TextureCopyRegion,
     ) {
         if !self.check_texture(src) || !self.check_texture(dst) {
@@ -264,13 +270,80 @@ impl CommandEncoder {
         });
     }
 
+    /// [`Self::write_texture`] into a surface image; the lease is
+    /// held into the recording and revalidated at submit.
+    #[cfg(feature = "graphics")]
+    pub fn write_surface_texture(
+        &mut self,
+        texture: &super::super::SurfaceTexture<'_, 'd>,
+        data: &[u8],
+        region: &TextureDataLayout,
+    ) {
+        if self.check_surface_texture(texture) {
+            self.write_texture(texture.texture(), data, region);
+        }
+    }
+
+    /// [`Self::copy_buffer_to_texture`] into a surface image.
+    #[cfg(feature = "graphics")]
+    pub fn copy_buffer_to_surface_texture(
+        &mut self,
+        src: &Buffer<'d>,
+        src_offset: u64,
+        dst: &super::super::SurfaceTexture<'_, 'd>,
+        region: &TextureDataLayout,
+    ) {
+        if self.check_surface_texture(dst) {
+            self.copy_buffer_to_texture(src, src_offset, dst.texture(), region);
+        }
+    }
+
+    /// [`Self::copy_texture_to_texture`] into a surface image.
+    #[cfg(feature = "graphics")]
+    pub fn copy_texture_to_surface_texture(
+        &mut self,
+        src: &Texture<'d>,
+        dst: &super::super::SurfaceTexture<'_, 'd>,
+        region: &TextureCopyRegion,
+    ) {
+        if self.check_surface_texture(dst) {
+            self.copy_texture_to_texture(src, dst.texture(), region);
+        }
+    }
+
+    /// [`Self::copy_texture_to_texture`] out of a surface image.
+    #[cfg(feature = "graphics")]
+    pub fn copy_surface_texture_to_texture(
+        &mut self,
+        src: &super::super::SurfaceTexture<'_, 'd>,
+        dst: &Texture<'d>,
+        region: &TextureCopyRegion,
+    ) {
+        if self.check_surface_texture(src) {
+            self.copy_texture_to_texture(src.texture(), dst, region);
+        }
+    }
+
+    /// [`Self::copy_render_target_to_texture`] into a surface
+    /// image (the present path for offscreen targets).
+    #[cfg(feature = "graphics")]
+    pub fn copy_render_target_to_surface_texture(
+        &mut self,
+        src: &super::super::pipeline::RenderTarget<'d>,
+        dst: &super::super::SurfaceTexture<'_, 'd>,
+    ) {
+        if self.check_surface_texture(dst) {
+            self.copy_render_target_to_texture(src, dst.texture());
+        }
+    }
+
     /// Generate all mip levels from mip 0 by 2x2 box averaging (Slang compute, all
     /// backends).
     ///
     /// Target must be `Direct`/`DirectInterpolated`; barriers between levels are
     /// automatic, odd edges clamp to the last texel. Readers afterwards must insert
     /// their own barrier.
-    pub fn generate_mipmaps(&mut self, texture: &Texture) {
+    pub fn generate_mipmaps(&mut self, texture: &Texture<'d>) {
         if !self.check_texture(texture) {
             return;
         }
@@ -328,7 +401,7 @@ impl CommandEncoder {
         }
     }
 
-    fn mip_pipeline(&self) -> Result<ComputePipeline> {
+    fn mip_pipeline(&self) -> Result<ComputePipeline<'d>> {
         if let Some(pipeline) = self.mip_pipeline.get() {
             return Ok(pipeline.clone());
         }
@@ -349,10 +422,10 @@ impl CommandEncoder {
 
     /// Copy a completed render target to a texture; size and format must match.
     #[cfg(feature = "graphics")]
-    pub fn copy_render_target_to_texture(
+    pub fn copy_render_target_to_texture<K: TextureKindMarker>(
         &mut self,
-        src: &super::super::pipeline::RenderTarget,
-        dst: &Texture,
+        src: &super::super::pipeline::RenderTarget<'d>,
+        dst: &Texture<'d, K>,
     ) {
         if !self.check(src.check_runtime(&self.runtime)) || !self.check_texture(dst) {
             return;
@@ -387,8 +460,8 @@ impl CommandEncoder {
     #[cfg(feature = "graphics")]
     pub fn copy_render_target_depth_to_buffer(
         &mut self,
-        src: &super::super::pipeline::RenderTarget,
-        dst: &Buffer,
+        src: &super::super::pipeline::RenderTarget<'d>,
+        dst: &Buffer<'d>,
     ) {
         if !self.check(src.check_runtime(&self.runtime)) || !self.check_buffer(dst) {
             return;
@@ -414,8 +487,8 @@ impl CommandEncoder {
     /// Record a texture copy to host-visible staging (for `ReadbackRing`).
     pub(crate) fn copy_texture_to_staging(
         &mut self,
-        src: &Texture,
-        staging: u64,
+        src: &Texture<'d>,
+        staging: BufferHandle,
         layout: crate::texture::TextureCopyFootprint,
     ) {
         if !self.check_texture(src) {
@@ -433,9 +506,9 @@ impl CommandEncoder {
     /// `Queue::read_buffer`); caller validates the range.
     pub(in super::super) fn copy_buffer_to_staging<K: BufferKindMarker>(
         &mut self,
-        src: &Buffer<K>,
+        src: &Buffer<'d, K>,
         src_offset: u64,
-        staging: u64,
+        staging: BufferHandle,
         size: u64,
     ) {
         if !self.check(src.check_runtime(&self.runtime)) {
@@ -456,8 +529,8 @@ impl CommandEncoder {
     /// identity, emptiness, and same-buffer overlap still validate.
     pub fn copy_slice_to_slice<K: BufferKindMarker, L: BufferKindMarker>(
         &mut self,
-        src: &BufferSlice<'_, K>,
-        dst: &BufferSlice<'_, L>,
+        src: &BufferSlice<'_, 'd, K>,
+        dst: &BufferSlice<'_, 'd, L>,
     ) {
         if !self.check(src.buffer().check_runtime(&self.runtime))
             || !self.check(dst.buffer().check_runtime(&self.runtime))
@@ -489,14 +562,14 @@ impl CommandEncoder {
     /// Upload host data into a range-proven slice; `data` must fill
     /// the slice exactly (subslice first for a partial write).
     /// Ordering caveats as [`Self::write_buffer`].
-    pub fn write_slice<K: BufferKindMarker>(&mut self, dst: &BufferSlice<'_, K>, data: &[u8]) {
+    pub fn write_slice<K: BufferKindMarker>(&mut self, dst: &BufferSlice<'_, 'd, K>, data: &[u8]) {
         self.write_slice_owned(dst, Arc::from(data));
     }
 
     /// [`Self::write_slice`] with owned data.
     pub fn write_slice_owned<K: BufferKindMarker>(
         &mut self,
-        dst: &BufferSlice<'_, K>,
+        dst: &BufferSlice<'_, 'd, K>,
         data: Arc<[u8]>,
     ) {
         if !self.check(dst.buffer().check_runtime(&self.runtime)) {
@@ -520,7 +593,7 @@ impl CommandEncoder {
     /// Zero a slice proven 4-byte aligned in offset and length
     /// ([`BufferSlice::try_aligned`]); no alignment or range check
     /// remains. Synchronization as [`Self::clear_buffer`].
-    pub fn clear_slice<K: BufferKindMarker>(&mut self, slice: &BufferSlice<'_, K, 4>) {
+    pub fn clear_slice<K: BufferKindMarker>(&mut self, slice: &BufferSlice<'_, 'd, K, 4>) {
         if !self.check(slice.buffer().check_runtime(&self.runtime)) {
             return;
         }
@@ -540,7 +613,7 @@ impl CommandEncoder {
     /// exactly the region's tightly packed byte size.
     pub fn write_texture_region<K: TextureKindMarker>(
         &mut self,
-        region: &ProvenTextureRegion<'_, K>,
+        region: &ProvenTextureRegion<'_, 'd, K>,
         data: &[u8],
     ) {
         if !self.check(region.texture().check_runtime(&self.runtime)) {
@@ -562,8 +635,8 @@ impl CommandEncoder {
     /// region; slice length must equal the region byte size.
     pub fn copy_slice_to_texture_region<K: BufferKindMarker, L: TextureKindMarker>(
         &mut self,
-        src: &BufferSlice<'_, K>,
-        dst: &ProvenTextureRegion<'_, L>,
+        src: &BufferSlice<'_, 'd, K>,
+        dst: &ProvenTextureRegion<'_, 'd, L>,
     ) {
         if !self.check(src.buffer().check_runtime(&self.runtime))
             || !self.check(dst.texture().check_runtime(&self.runtime))
@@ -589,8 +662,8 @@ impl CommandEncoder {
     /// extents and formats must match and textures must differ.
     pub fn copy_region_to_region<K: TextureKindMarker, L: TextureKindMarker>(
         &mut self,
-        src: &ProvenTextureRegion<'_, K>,
-        dst: &ProvenTextureRegion<'_, L>,
+        src: &ProvenTextureRegion<'_, 'd, K>,
+        dst: &ProvenTextureRegion<'_, 'd, L>,
     ) {
         if !self.check(src.texture().check_runtime(&self.runtime))
             || !self.check(dst.texture().check_runtime(&self.runtime))
@@ -626,12 +699,12 @@ impl CommandEncoder {
     ///
     /// ```no_run
     /// use ngpu::api::CommandEncoder;
-    /// fn once(encoder: CommandEncoder) { let _ = encoder.finish(); }
+    /// fn once(encoder: CommandEncoder<'_>) { let _ = encoder.finish(); }
     /// ```
     ///
     /// ```compile_fail
     /// use ngpu::api::CommandEncoder;
-    /// fn twice(mut encoder: CommandEncoder) {
+    /// fn twice(mut encoder: CommandEncoder<'_>) {
     ///     let _ = encoder.finish();
     ///     let _pass = encoder.begin_compute_pass(None);
     /// }
@@ -639,7 +712,7 @@ impl CommandEncoder {
     ///
     /// # Errors
     /// Returns the first invalid recording detected, if any.
-    pub fn finish(self) -> Result<CommandBuffer> {
+    pub fn finish(self) -> Result<CommandBuffer<'d>> {
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -653,6 +726,46 @@ impl CommandEncoder {
         }
         Ok(CommandBuffer {
             runtime: self.runtime,
+            _brand: super::super::brand::Brand::new(),
+            commands: self.commands,
+            leases: self.leases,
+            stamps: self.stamps,
+            keepalive: self.keepalive,
+        })
+    }
+}
+
+impl CommandBuffer<'_> {
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used. Leases recorded into it still
+    /// expire with their surface frame.
+    pub fn erase(self) -> CommandBuffer<'static> {
+        CommandBuffer {
+            runtime: self.runtime,
+            _brand: super::super::brand::Brand::new(),
+            commands: self.commands,
+            leases: self.leases,
+            stamps: self.stamps,
+            keepalive: self.keepalive,
+        }
+    }
+}
+
+impl CommandBuffer<'static> {
+    /// Re-enter branded code: one runtime identity check against
+    /// `device`, then the buffer carries that device's brand.
+    ///
+    /// # Errors
+    /// The buffer was recorded on a different device.
+    pub fn try_brand<'d>(self, device: &super::super::Device<'d>) -> Result<CommandBuffer<'d>> {
+        super::super::resource::check_same_runtime(
+            device.runtime(),
+            &self.runtime,
+            "command buffer",
+        )?;
+        Ok(CommandBuffer {
+            runtime: self.runtime,
+            _brand: super::super::brand::Brand::new(),
             commands: self.commands,
             leases: self.leases,
             stamps: self.stamps,

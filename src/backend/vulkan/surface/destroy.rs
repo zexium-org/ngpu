@@ -141,13 +141,13 @@ pub(super) fn destroy_impl(
     if let Some(s) = surfaces.get_mut(&surface_handle) {
         s.current_texture_handle = None;
     }
-    let device_handle = surfaces.get(&surface_handle).map_or(0, |s| s.device_handle);
+    let device_handle = surfaces.get(&surface_handle).map(|s| s.device_handle);
     if let Some(handles) = surfaces
         .get_mut(&surface_handle)
         .map(|s| std::mem::take(&mut s.swapchain_texture_handles))
     {
         for th in handles {
-            if let Some(logical_device) = device_ref.get_ld(device_handle) {
+            if let Some(logical_device) = device_handle.and_then(|h| device_ref.get_ld(h)) {
                 unregister_swapchain_texture_with_device(logical_device, textures, th);
             }
         }
@@ -158,7 +158,7 @@ pub(super) fn destroy_impl(
         .into_iter()
         .flatten()
         .map(|slot| {
-            if let Some(logical_device) = device_ref.get_ld(device_handle) {
+            if let Some(logical_device) = device_handle.and_then(|h| device_ref.get_ld(h)) {
                 unregister_swapchain_texture_with_device(
                     logical_device,
                     textures,

@@ -173,8 +173,7 @@ pub(super) fn create_with_depth(
         }
     };
 
-    let handle = state.resources.next_render_target_handle;
-    state.resources.next_render_target_handle += 1;
+    let handle = RenderTargetHandle::alloc(&mut state.resources.next_render_target_handle);
 
     state.resources.render_targets.insert(
         handle,

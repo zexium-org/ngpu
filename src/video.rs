@@ -9,7 +9,9 @@
 //! code. An imported P010 image instead exposes true `R16Unorm` /
 //! `Rg16Unorm` plane views (sample with `ngpu_sample_p010_unorm`).
 
-use crate::api::{BindlessId, Device, Queue, Result, Texture, TextureDataLayout, TextureDesc};
+use crate::api::{
+    BindlessId, Device, ExternalTextureCap, Queue, Result, Texture, TextureDataLayout, TextureDesc,
+};
 use crate::error::NgpuError;
 use crate::runtime::RuntimeFeatures;
 use crate::types::{
@@ -46,7 +48,7 @@ impl YcbcrConversion {
 
     /// Path for `device`. Currently [`Self::ManualShader`] everywhere.
     #[must_use]
-    pub fn for_device(device: &Device) -> Self {
+    pub fn for_device(device: &Device<'_>) -> Self {
         Self::from_features(device.runtime().capabilities().features)
     }
 }
@@ -134,26 +136,26 @@ impl VideoFormat {
 
 /// Planar video frame on the GPU, with a compile-time plane count:
 /// [`Nv12Frame`] / [`P010Frame`] (2 planes) or [`Yuv420pFrame`] (3).
-pub struct PlanarVideoFrame<const PLANES: usize> {
+pub struct PlanarVideoFrame<'d, const PLANES: usize> {
     format: VideoFormat,
     width: u32,
     height: u32,
-    planes: [Texture; PLANES],
+    planes: [Texture<'d>; PLANES],
 }
 
 /// NV12 frame: Y + interleaved UV.
-pub type Nv12Frame = PlanarVideoFrame<2>;
+pub type Nv12Frame<'d> = PlanarVideoFrame<'d, 2>;
 /// P010 frame: Y + interleaved UV, 10-bit in 16-bit words.
-pub type P010Frame = PlanarVideoFrame<2>;
+pub type P010Frame<'d> = PlanarVideoFrame<'d, 2>;
 /// YUV420P frame: Y, U, V.
-pub type Yuv420pFrame = PlanarVideoFrame<3>;
+pub type Yuv420pFrame<'d> = PlanarVideoFrame<'d, 3>;
 
-impl PlanarVideoFrame<2> {
+impl<'d> PlanarVideoFrame<'d, 2> {
     /// Allocate an NV12 frame.
     ///
     /// # Errors
     /// Width/height zero or odd, or texture creation fails.
-    pub fn new_nv12(device: &Device, width: u32, height: u32) -> Result<Self> {
+    pub fn new_nv12(device: &Device<'d>, width: u32, height: u32) -> Result<Self> {
         Self::create(device, VideoFormat::Nv12, width, height, |w, h| {
             VideoFormat::nv12_layout(w, h)
         })
@@ -163,7 +165,7 @@ impl PlanarVideoFrame<2> {
     ///
     /// # Errors
     /// Width/height zero or odd, or texture creation fails.
-    pub fn new_p010(device: &Device, width: u32, height: u32) -> Result<Self> {
+    pub fn new_p010(device: &Device<'d>, width: u32, height: u32) -> Result<Self> {
         Self::create(device, VideoFormat::P010, width, height, |w, h| {
             VideoFormat::p010_layout(w, h)
         })
@@ -171,17 +173,19 @@ impl PlanarVideoFrame<2> {
 
     /// Import an external NV12 image (decoder output) without copying;
     /// yields Y (R8) and UV (Rg8) plane views. See
-    /// `PlanarVideoFrame::<3>::from_external_yuv420p` for the shared contract.
+    /// `PlanarVideoFrame::<'_, 3>::from_external_yuv420p` for the shared contract.
     ///
     /// # Errors
-    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    /// Width/height zero, capability token from another device, or import fails.
     pub fn from_external_nv12(
-        device: &Device,
+        device: &Device<'d>,
+        cap: ExternalTextureCap<'d>,
         (width, height): (u32, u32),
         (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
     ) -> Result<Self> {
         Self::import(
             device,
+            cap,
             VideoFormat::Nv12,
             (width, height),
             (handle, acquire),
@@ -190,18 +194,20 @@ impl PlanarVideoFrame<2> {
     }
 
     /// Import an external P010 image without copying; yields Y (R16)
-    /// and UV (Rg16) plane views. See `PlanarVideoFrame::<3>::from_external_yuv420p`
+    /// and UV (Rg16) plane views. See `PlanarVideoFrame::<'_, 3>::from_external_yuv420p`
     /// for the shared contract.
     ///
     /// # Errors
-    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    /// Width/height zero, capability token from another device, or import fails.
     pub fn from_external_p010(
-        device: &Device,
+        device: &Device<'d>,
+        cap: ExternalTextureCap<'d>,
         (width, height): (u32, u32),
         (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
     ) -> Result<Self> {
         Self::import(
             device,
+            cap,
             VideoFormat::P010,
             (width, height),
             (handle, acquire),
@@ -210,12 +216,12 @@ impl PlanarVideoFrame<2> {
     }
 }
 
-impl PlanarVideoFrame<3> {
+impl<'d> PlanarVideoFrame<'d, 3> {
     /// Allocate a YUV420P frame.
     ///
     /// # Errors
     /// Width/height zero or odd, or texture creation fails.
-    pub fn new_yuv420p(device: &Device, width: u32, height: u32) -> Result<Self> {
+    pub fn new_yuv420p(device: &Device<'d>, width: u32, height: u32) -> Result<Self> {
         Self::create(device, VideoFormat::Yuv420p, width, height, |w, h| {
             VideoFormat::yuv420p_layout(w, h)
         })
@@ -231,14 +237,16 @@ impl PlanarVideoFrame<3> {
     /// Odd extents are accepted; chroma planes are `ceil(w/2) x ceil(h/2)`.
     ///
     /// # Errors
-    /// Width/height zero, `EXTERNAL_TEXTURE` unsupported, or import fails.
+    /// Width/height zero, capability token from another device, or import fails.
     pub fn from_external_yuv420p(
-        device: &Device,
+        device: &Device<'d>,
+        cap: ExternalTextureCap<'d>,
         (width, height): (u32, u32),
         (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
     ) -> Result<Self> {
         Self::import(
             device,
+            cap,
             VideoFormat::Yuv420p,
             (width, height),
             (handle, acquire),
@@ -247,9 +255,9 @@ impl PlanarVideoFrame<3> {
     }
 }
 
-impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
+impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
     fn create(
-        device: &Device,
+        device: &Device<'d>,
         format: VideoFormat,
         width: u32,
         height: u32,
@@ -260,7 +268,7 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
             std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
             std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
         );
-        let planes: Vec<Texture> = layout(width_nz, height_nz)
+        let planes: Vec<Texture<'d>> = layout(width_nz, height_nz)
             .into_iter()
             .map(|plane| {
                 device.create_texture(&TextureDesc {
@@ -274,7 +282,7 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let planes: [Texture; PLANES] = planes
+        let planes: [Texture<'d>; PLANES] = planes
             .try_into()
             .map_err(|_| NgpuError::Validation("plane layout count mismatch".to_owned()))?;
         Ok(Self {
@@ -286,7 +294,8 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
     }
 
     fn import(
-        device: &Device,
+        device: &Device<'d>,
+        cap: ExternalTextureCap<'d>,
         format: VideoFormat,
         (width, height): (u32, u32),
         (handle, acquire): (&ExternalHandle, Option<&ExternalFence>),
@@ -306,12 +315,15 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
             height: plane.height,
             format: plane.format.get(),
         });
-        let planes = device.import_planes(&ExternalTextureDesc {
-            label: Some("planar_video_external"),
-            planes: &planes,
-            handle,
-            acquire,
-        })?;
+        let planes = device.import_planes(
+            cap,
+            &ExternalTextureDesc {
+                label: Some("planar_video_external"),
+                planes: &planes,
+                handle,
+                acquire,
+            },
+        )?;
         Ok(Self {
             format,
             width,
@@ -347,7 +359,7 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
     }
 
     #[must_use]
-    pub const fn planes(&self) -> &[Texture; PLANES] {
+    pub const fn planes(&self) -> &[Texture<'d>; PLANES] {
         &self.planes
     }
 
@@ -355,7 +367,7 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
     ///
     /// # Errors
     /// Byte length mismatch, or write fails.
-    pub fn upload(&self, queue: &Queue, planes: &[&[u8]; PLANES]) -> Result<()> {
+    pub fn upload(&self, queue: &Queue<'d>, planes: &[&[u8]; PLANES]) -> Result<()> {
         self.planes
             .iter()
             .zip(planes)
@@ -378,8 +390,8 @@ impl<const PLANES: usize> PlanarVideoFrame<PLANES> {
     ///
     /// # Errors
     /// A plane has no read descriptor.
-    pub fn bindless_ids(&self) -> Result<[BindlessId; PLANES]> {
-        let ids: Vec<BindlessId> = self
+    pub fn bindless_ids(&self) -> Result<[BindlessId<'d>; PLANES]> {
+        let ids: Vec<BindlessId<'d>> = self
             .planes
             .iter()
             .map(|plane| {
@@ -460,10 +472,10 @@ mod tests {
     #[test]
     fn rejects_odd_extent() -> Result<()> {
         let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-        assert!(PlanarVideoFrame::<2>::new_nv12(&device, 3, 2).is_err());
-        assert!(PlanarVideoFrame::<2>::new_nv12(&device, 0, 2).is_err());
-        assert!(PlanarVideoFrame::<2>::new_p010(&device, 3, 2).is_err());
-        assert!(PlanarVideoFrame::<3>::new_yuv420p(&device, 2, 3).is_err());
+        assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 3, 2).is_err());
+        assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 0, 2).is_err());
+        assert!(PlanarVideoFrame::<'_, 2>::new_p010(&device, 3, 2).is_err());
+        assert!(PlanarVideoFrame::<'_, 3>::new_yuv420p(&device, 2, 3).is_err());
         Ok(())
     }
 
@@ -483,7 +495,12 @@ mod tests {
             modifier: 0,
             planes: vec![plane, plane],
         };
-        let frame = PlanarVideoFrame::<2>::from_external_nv12(&device, (4, 2), (&handle, None))?;
+        let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
+            &device,
+            device.require_external_texture().unwrap(),
+            (4, 2),
+            (&handle, None),
+        )?;
         assert_eq!(frame.planes().len(), 2);
         assert_eq!(frame.planes()[1].width(), 2);
         assert_eq!(frame.bindless_ids()?.len(), 2);
@@ -508,7 +525,12 @@ mod tests {
             modifier: 0,
             planes: vec![plane, plane],
         };
-        let frame = PlanarVideoFrame::<2>::from_external_nv12(&device, (5, 3), (&handle, None))?;
+        let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
+            &device,
+            device.require_external_texture().unwrap(),
+            (5, 3),
+            (&handle, None),
+        )?;
         assert_eq!(
             (frame.planes()[1].width(), frame.planes()[1].height()),
             (3, 2)
@@ -532,7 +554,12 @@ mod tests {
             modifier: 0,
             planes: vec![plane, plane],
         };
-        let frame = PlanarVideoFrame::<2>::from_external_p010(&device, (4, 2), (&handle, None))?;
+        let frame = PlanarVideoFrame::<'_, 2>::from_external_p010(
+            &device,
+            device.require_external_texture().unwrap(),
+            (4, 2),
+            (&handle, None),
+        )?;
         assert_eq!(frame.planes()[0].format(), SampledFormat::R16Unorm.get());
         assert_eq!(frame.planes()[1].format(), SampledFormat::Rg16Unorm.get());
         Ok(())

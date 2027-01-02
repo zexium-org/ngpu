@@ -12,8 +12,7 @@ pub(in crate::backend::metal) fn create(
 ) -> Result<ShaderHandle> {
     devices.get(&desc.device).context("Invalid device handle")?;
 
-    let handle = *next_shader_handle;
-    *next_shader_handle += 1;
+    let handle = ShaderHandle::alloc(next_shader_handle);
 
     shaders.insert(
         handle,

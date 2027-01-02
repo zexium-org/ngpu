@@ -43,8 +43,8 @@ pub struct EncoderPoolStats {
     pub peak_commands: usize,
 }
 
-struct PoolInner {
-    idle: Vec<CommandEncoder>,
+struct PoolInner<'d> {
+    idle: Vec<CommandEncoder<'d>>,
     peak: EncoderCapacity,
 }
 
@@ -62,16 +62,16 @@ struct PoolInner {
 /// the [`CommandBuffer`] and on to submission. What carries over is
 /// the reservation, which is the part that would otherwise
 /// reallocate every frame.
-pub struct EncoderPool {
-    device: Device,
+pub struct EncoderPool<'d> {
+    device: Device<'d>,
     budget: EncoderPoolBudget,
-    inner: Arc<Mutex<PoolInner>>,
+    inner: Arc<Mutex<PoolInner<'d>>>,
 }
 
-impl EncoderPool {
+impl<'d> EncoderPool<'d> {
     /// Create a pool on `device` retaining at most `budget`.
     #[must_use]
-    pub fn new(device: &Device, budget: EncoderPoolBudget) -> Self {
+    pub fn new(device: &Device<'d>, budget: EncoderPoolBudget) -> Self {
         Self {
             device: device.clone(),
             budget,
@@ -85,7 +85,7 @@ impl EncoderPool {
     /// Check out an encoder reserved for the largest recording
     /// finished through this pool so far.
     #[must_use = "bind the encoder to a variable; dropping it returns it to the pool"]
-    pub fn acquire(&self, label: Option<&str>) -> PooledEncoder {
+    pub fn acquire(&self, label: Option<&str>) -> PooledEncoder<'d> {
         let (idle, peak) = {
             let mut inner = self.inner.lock_unpoisoned();
             (inner.idle.pop(), inner.peak)
@@ -113,16 +113,16 @@ impl EncoderPool {
 /// recording. [`Self::finish`] records usage into the pool peak;
 /// dropping without finishing returns the encoder to the pool.
 #[must_use = "recorded work is lost if the encoder is dropped without finish"]
-pub struct PooledEncoder {
+pub struct PooledEncoder<'d> {
     /// Taken exactly once, by `finish` or by `Drop` returning it to
     /// the pool; `ManuallyDrop` keeps that move out of a `Drop` type
     /// sound without an `Option` unwrap on every deref.
-    encoder: std::mem::ManuallyDrop<CommandEncoder>,
+    encoder: std::mem::ManuallyDrop<CommandEncoder<'d>>,
     budget: EncoderPoolBudget,
-    inner: Arc<Mutex<PoolInner>>,
+    inner: Arc<Mutex<PoolInner<'d>>>,
 }
 
-impl PooledEncoder {
+impl<'d> PooledEncoder<'d> {
     /// Commands capacity reserved on this encoder: at least the
     /// pool's peak finished command count, capped by the budget.
     #[must_use]
@@ -138,7 +138,7 @@ impl PooledEncoder {
     /// # Errors
     /// Returns the first invalid recording detected, if any, exactly
     /// as [`CommandEncoder::finish`].
-    pub fn finish(self) -> Result<CommandBuffer> {
+    pub fn finish(self) -> Result<CommandBuffer<'d>> {
         {
             let mut pool = self.inner.lock_unpoisoned();
             pool.peak = pool.peak.peak(self.encoder.usage_capacity());
@@ -159,21 +159,21 @@ impl PooledEncoder {
     }
 }
 
-impl std::ops::Deref for PooledEncoder {
-    type Target = CommandEncoder;
+impl<'d> std::ops::Deref for PooledEncoder<'d> {
+    type Target = CommandEncoder<'d>;
 
-    fn deref(&self) -> &CommandEncoder {
+    fn deref(&self) -> &CommandEncoder<'d> {
         &self.encoder
     }
 }
 
-impl std::ops::DerefMut for PooledEncoder {
-    fn deref_mut(&mut self) -> &mut CommandEncoder {
+impl<'d> std::ops::DerefMut for PooledEncoder<'d> {
+    fn deref_mut(&mut self) -> &mut CommandEncoder<'d> {
         &mut self.encoder
     }
 }
 
-impl Drop for PooledEncoder {
+impl Drop for PooledEncoder<'_> {
     fn drop(&mut self) {
         // Recorded-but-unfinished work is discarded, as when dropping
         // a plain encoder; only the capacities are worth keeping.
@@ -198,15 +198,15 @@ impl Drop for PooledEncoder {
 /// cleared slot shifts later slots down, so the shader slot of a
 /// resource is its position among present slots. Validation (device,
 /// kind, lease) happens at apply time, exactly as `set_bindings`.
-pub struct BindingSet<const N: usize> {
-    slots: [Option<BindlessId>; N],
+pub struct BindingSet<'d, const N: usize> {
+    slots: [Option<BindlessId<'d>>; N],
     /// Present slots in order, capacity `N` reserved at construction.
-    dense: Vec<BindlessId>,
+    dense: Vec<BindlessId<'d>>,
     words: [u32; MAX_PUSH_WORDS],
     word_count: usize,
 }
 
-impl<const N: usize> BindingSet<N> {
+impl<'d, const N: usize> BindingSet<'d, N> {
     /// Empty set: no resources, no words. Applying it records nothing.
     #[must_use]
     pub fn new() -> Self {
@@ -220,7 +220,7 @@ impl<const N: usize> BindingSet<N> {
 
     /// Set with every slot present, in order.
     #[must_use]
-    pub fn from_ids(ids: [BindlessId; N]) -> Self {
+    pub fn from_ids(ids: [BindlessId<'d>; N]) -> Self {
         let mut set = Self::new();
         set.slots = ids.map(Some);
         set.rebuild_dense();
@@ -228,7 +228,7 @@ impl<const N: usize> BindingSet<N> {
     }
 
     /// Bind `id` at compile-time slot `SLOT`.
-    pub fn set<const SLOT: usize>(&mut self, id: BindlessId) {
+    pub fn set<const SLOT: usize>(&mut self, id: BindlessId<'d>) {
         const { assert!(SLOT < N, "binding slot out of range") };
         if let Some(slot) = self.slots.get_mut(SLOT) {
             *slot = Some(id);
@@ -238,7 +238,7 @@ impl<const N: usize> BindingSet<N> {
 
     /// Bind `id` at runtime slot `slot`; `false` (and no change)
     /// when `slot` is out of range.
-    pub fn set_at(&mut self, slot: usize, id: BindlessId) -> bool {
+    pub fn set_at(&mut self, slot: usize, id: BindlessId<'d>) -> bool {
         let Some(entry) = self.slots.get_mut(slot) else {
             return false;
         };
@@ -289,7 +289,7 @@ impl<const N: usize> BindingSet<N> {
 
     /// Id at compile-time slot `SLOT`, if present.
     #[must_use]
-    pub fn get<const SLOT: usize>(&self) -> Option<BindlessId> {
+    pub fn get<const SLOT: usize>(&self) -> Option<BindlessId<'d>> {
         const { assert!(SLOT < N, "binding slot out of range") };
         self.slots.get(SLOT).copied().flatten()
     }
@@ -297,7 +297,7 @@ impl<const N: usize> BindingSet<N> {
     /// Present resources in slot order, compacted: exactly what
     /// applying this set records.
     #[must_use]
-    pub fn resources(&self) -> &[BindlessId] {
+    pub fn resources(&self) -> &[BindlessId<'d>] {
         &self.dense
     }
 
@@ -332,7 +332,7 @@ impl<const N: usize> BindingSet<N> {
     }
 }
 
-impl<const N: usize> Default for BindingSet<N> {
+impl<const N: usize> Default for BindingSet<'_, N> {
     fn default() -> Self {
         Self::new()
     }

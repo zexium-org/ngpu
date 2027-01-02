@@ -10,48 +10,48 @@ use crate::api::resource::check_same_runtime;
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};
 use std::sync::Arc;
 
-pub enum AccelBuild<'a> {
+pub enum AccelBuild<'a, 'd> {
     /// Build a BLAS from triangle geometry.
     Blas {
-        dest: &'a AccelerationStructure,
-        vertex_buffer: &'a Buffer,
+        dest: &'a AccelerationStructure<'d>,
+        vertex_buffer: &'a Buffer<'d>,
         /// Byte offset in the vertex buffer.
         vertex_offset: u64,
         vertex_count: u32,
         /// Vertex stride in bytes.
         vertex_stride: u32,
         /// `None` for non-indexed geometry.
-        index_buffer: Option<&'a Buffer>,
+        index_buffer: Option<&'a Buffer<'d>>,
         /// Byte offset in the index buffer.
         index_offset: u64,
         index_count: u32,
     },
     /// Build a TLAS from BLAS instances.
     Tlas {
-        dest: &'a AccelerationStructure,
+        dest: &'a AccelerationStructure<'d>,
         /// Instances (at least one).
-        instances: &'a [AccelInstance<'a>],
+        instances: &'a [AccelInstance<'a, 'd>],
     },
 }
 
 /// Triangle geometry for [`CommandEncoder::record_blas_build`].
-pub struct BlasGeometry<'a> {
-    pub vertex_buffer: &'a Buffer,
+pub struct BlasGeometry<'a, 'd> {
+    pub vertex_buffer: &'a Buffer<'d>,
     /// Byte offset in the vertex buffer.
     pub vertex_offset: u64,
     pub vertex_count: u32,
     /// Vertex stride in bytes.
     pub vertex_stride: u32,
     /// `None` for non-indexed geometry.
-    pub index_buffer: Option<&'a Buffer>,
+    pub index_buffer: Option<&'a Buffer<'d>>,
     /// Byte offset in the index buffer.
     pub index_offset: u64,
     pub index_count: u32,
 }
 
-impl CommandEncoder {
+impl<'d> CommandEncoder<'d> {
     /// Record a BLAS build, consuming the unbuilt proof. On success
-    /// the returned `Blas<Recorded>` is the only form a TLAS instance
+    /// the returned `Blas<'static, Recorded>` is the only form a TLAS instance
     /// accepts; on validation failure the unbuilt BLAS is returned
     /// and the error is kept for [`Self::finish`].
     ///
@@ -59,9 +59,9 @@ impl CommandEncoder {
     /// Returns `dest` unchanged when recording was rejected.
     pub fn record_blas_build(
         &mut self,
-        dest: Blas<Unbuilt>,
-        geometry: &BlasGeometry<'_>,
-    ) -> Result<Blas<Recorded>, Blas<Unbuilt>> {
+        dest: Blas<'d, Unbuilt>,
+        geometry: &BlasGeometry<'_, 'd>,
+    ) -> Result<Blas<'d, Recorded>, Blas<'d, Unbuilt>> {
         self.build_acceleration_structure(&AccelBuild::Blas {
             dest: dest.as_erased(),
             vertex_buffer: geometry.vertex_buffer,
@@ -89,9 +89,9 @@ impl CommandEncoder {
     /// Returns `dest` unchanged when recording was rejected.
     pub fn record_tlas_build(
         &mut self,
-        dest: Tlas<Unbuilt>,
-        instances: &[TypedAccelInstance<'_>],
-    ) -> Result<Tlas<Recorded>, Tlas<Unbuilt>> {
+        dest: Tlas<'d, Unbuilt>,
+        instances: &[TypedAccelInstance<'_, 'd>],
+    ) -> Result<Tlas<'d, Recorded>, Tlas<'d, Unbuilt>> {
         let erased = dest.as_erased();
         let outcome = check_same_runtime(&self.runtime, erased.runtime(), "acceleration structure")
             .and_then(|()| {
@@ -119,15 +119,15 @@ impl CommandEncoder {
                 custom_index: instance.custom_index.get(),
             })
             .collect();
-        let held: Vec<AccelerationStructure> = instances
+        let held: Vec<AccelerationStructure<'d>> = instances
             .iter()
             .map(|instance| instance.blas.as_erased().clone())
             .collect();
         erased.retain_erased_blases(&held);
         erased.mark_gpu_built();
-        self.hold(Arc::new(erased.clone()));
+        self.hold(Arc::new(erased.clone().erase()));
         for blas in held {
-            self.hold(Arc::new(blas));
+            self.hold(Arc::new(blas.erase()));
         }
         self.push(GpuCommand::BuildAccelerationStructure(
             AccelBuildCommand::Tlas {
@@ -139,7 +139,7 @@ impl CommandEncoder {
     }
 
     /// Record an acceleration-structure build.
-    pub fn build_acceleration_structure(&mut self, build: &AccelBuild<'_>) {
+    pub fn build_acceleration_structure(&mut self, build: &AccelBuild<'_, 'd>) {
         match build {
             AccelBuild::Blas {
                 dest,
@@ -176,7 +176,7 @@ impl CommandEncoder {
                 ) {
                     return;
                 }
-                self.hold(Arc::new((*dest).clone()) as Keepalive);
+                self.hold(Arc::new((*dest).clone().erase()) as Keepalive);
                 self.hold(vertex_buffer.keepalive());
                 if let Some(index) = index_buffer {
                     self.hold(index.keepalive());
@@ -189,7 +189,7 @@ impl CommandEncoder {
                         vertex_offset: *vertex_offset,
                         vertex_count: *vertex_count,
                         vertex_stride: *vertex_stride,
-                        index_buffer: index_buffer.map(Buffer::raw),
+                        index_buffer: index_buffer.map(Buffer::<'d>::raw),
                         index_offset: *index_offset,
                         index_count: *index_count,
                     },
@@ -202,11 +202,11 @@ impl CommandEncoder {
     #[expect(clippy::too_many_arguments)]
     fn validate_blas_geometry(
         &mut self,
-        vertex_buffer: &Buffer,
+        vertex_buffer: &Buffer<'d>,
         vertex_offset: u64,
         vertex_count: u32,
         vertex_stride: u32,
-        index_buffer: Option<&Buffer>,
+        index_buffer: Option<&Buffer<'d>>,
         index_offset: u64,
         index_count: u32,
     ) -> bool {
@@ -238,7 +238,11 @@ impl CommandEncoder {
         valid
     }
 
-    fn build_tlas(&mut self, dest: &AccelerationStructure, instances: &[AccelInstance<'_>]) {
+    fn build_tlas(
+        &mut self,
+        dest: &AccelerationStructure<'d>,
+        instances: &[AccelInstance<'_, 'd>],
+    ) {
         let outcome = check_same_runtime(&self.runtime, dest.runtime(), "acceleration structure")
             .and_then(|()| {
                 instances.iter().try_for_each(|instance| {
@@ -285,9 +289,9 @@ impl CommandEncoder {
             .collect();
         dest.retain_blases(instances);
         dest.mark_gpu_built();
-        self.hold(Arc::new(dest.clone()));
+        self.hold(Arc::new(dest.clone().erase()));
         for instance in instances {
-            self.hold(Arc::new(instance.blas.clone()));
+            self.hold(Arc::new(instance.blas.clone().erase()));
         }
         self.push(GpuCommand::BuildAccelerationStructure(
             AccelBuildCommand::Tlas {

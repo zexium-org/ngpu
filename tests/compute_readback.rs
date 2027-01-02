@@ -22,7 +22,7 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 }
 ";
 
-fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
+fn storage_buffer(device: &Device<'static>, values: &[u32]) -> Result<Buffer<'static>> {
     device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("data"),
         contents: bytemuck::cast_slice(values),
@@ -34,7 +34,12 @@ fn storage_buffer(device: &Device, values: &[u32]) -> Result<Buffer> {
     })
 }
 
-fn read_words(queue: &Queue, buffer: &Buffer, first_word: u64, count: usize) -> Result<Vec<u32>> {
+fn read_words(
+    queue: &Queue<'static>,
+    buffer: &Buffer<'static>,
+    first_word: u64,
+    count: usize,
+) -> Result<Vec<u32>> {
     let mut words = vec![0u32; count];
     queue.read_buffer(
         buffer,
@@ -44,13 +49,13 @@ fn read_words(queue: &Queue, buffer: &Buffer, first_word: u64, count: usize) -> 
     Ok(words)
 }
 
-fn read_write_binding(buffer: &Buffer) -> Result<BindlessId> {
+fn read_write_binding(buffer: &Buffer<'static>) -> Result<BindlessId<'static>> {
     buffer
         .bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
 }
 
-fn doubling_pipeline(device: &Device) -> Result<ComputePipeline> {
+fn doubling_pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static>> {
     let shader = device.create_compute_shader(&ShaderDesc {
         label: Some("double"),
         source: DOUBLE_SHADER,

@@ -255,8 +255,7 @@ pub(super) fn create_with_depth(
 
     let (push_constant_categories, binding_element_strides) =
         reflection_tables(state, [fragment_shader, vertex_shader]);
-    let handle = state.resources.next_pipeline_handle;
-    state.resources.next_pipeline_handle += 1;
+    let handle = PipelineHandle::alloc(&mut state.resources.next_pipeline_handle);
     state.resources.pipelines.insert(
         handle,
         PipelineState {
@@ -424,8 +423,7 @@ pub(super) fn create_mesh(
     let (push_constant_categories, binding_element_strides) =
         reflection_tables(state, [mesh_shader, fragment_shader]);
 
-    let handle = state.resources.next_pipeline_handle;
-    state.resources.next_pipeline_handle += 1;
+    let handle = PipelineHandle::alloc(&mut state.resources.next_pipeline_handle);
     state.resources.pipelines.insert(
         handle,
         PipelineState {

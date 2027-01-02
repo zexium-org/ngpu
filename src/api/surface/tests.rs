@@ -1,8 +1,6 @@
 use super::super::Result;
-use super::super::queue::Queue;
-use super::super::resource::Texture;
 use super::Surface;
-use crate::api::{Device, ResourceBarrier, ResourceUse, TextureDataLayout, TextureUse};
+use crate::api::{BindlessId, Device, ResourceBarrier, ResourceUse, SurfaceTexture, TextureUse};
 use crate::backend::BarrierResource;
 use crate::error::{NgpuError, SurfaceError};
 use crate::types::{PresentMode, SurfaceConfig};
@@ -53,7 +51,7 @@ fn surface_config() -> SurfaceConfig {
 fn creates_resizes_and_presents_on_mock() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
     assert_eq!(surface.size()?, (800, 600));
     surface.resize(640, 480)?;
     assert_eq!(surface.size()?, (640, 480));
@@ -72,7 +70,7 @@ fn creates_resizes_and_presents_on_mock() -> Result<()> {
 fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
 
     surface.resize(0, 480)?;
     assert!(matches!(
@@ -90,7 +88,7 @@ fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
 fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+    let mut surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
     assert_eq!(surface.size()?, (0, 0));
     assert!(matches!(
         surface.begin_frame(),
@@ -102,38 +100,24 @@ fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
     Ok(())
 }
 
-fn assert_clone_expired(device: &Device, queue: &Queue, texture: &Texture) {
-    assert_eq!(texture.bindless_id(ResourceAccess::Write, 0), None);
-    let mut encoder = device.create_command_encoder(None);
-    encoder.barrier(&[ResourceBarrier::Texture {
-        texture,
-        before: TextureUse::COMPUTE_STORAGE_WRITE,
-        after: TextureUse::COMPUTE_SHADER_READ,
-    }]);
-    assert!(encoder.finish().is_err());
-    let region = TextureDataLayout {
-        mip_level: 0,
-        x: 0,
-        y: 0,
-        width: 1,
-        height: 1,
-    };
-    let bytes = vec![0; texture.format().bytes_per_pixel() as usize];
-    assert!(queue.write_texture_sync(texture, &bytes, &region).is_err());
+fn assert_id_expired(device: &Device<'static>, id: BindlessId<'static>) {
+    assert!(id.validate(device.runtime(), 0, None).is_err());
 }
 
 #[test]
-fn cloned_texture_expires_on_present_and_recorded_work_cannot_submit() -> Result<()> {
+fn bindless_id_expires_on_present_and_recorded_work_cannot_submit() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let frame = surface.begin_frame()?;
-    let clone = frame.texture().clone();
-    assert!(clone.bindless_id(ResourceAccess::Write, 0).is_some());
+    let id = frame
+        .texture()
+        .bindless_id(ResourceAccess::Write, 0)
+        .expect("surface bindless id");
 
     let mut encoder = device.create_command_encoder(None);
-    encoder.barrier(&[ResourceBarrier::Texture {
-        texture: &clone,
+    encoder.barrier(&[ResourceBarrier::SurfaceTexture {
+        texture: frame.texture(),
         before: TextureUse::COMPUTE_STORAGE_WRITE,
         after: TextureUse::COMPUTE_SHADER_READ,
     }]);
@@ -141,38 +125,49 @@ fn cloned_texture_expires_on_present_and_recorded_work_cannot_submit() -> Result
 
     let _ = frame.present(None)?;
     assert!(queue.submit([recorded]).is_err());
-    assert_clone_expired(&device, &queue, &clone);
+    assert_id_expired(&device, id);
     Ok(())
 }
 
+/// Resize during a live frame does not compile (the frame holds the
+/// mutable surface borrow; see the `begin_frame` doctests). A
+/// forgotten frame is retired by the next resize instead: its
+/// bindless ids expire and the handle is forgotten.
 #[test]
-fn cloned_texture_and_frame_expire_on_resize() -> Result<()> {
+fn bindless_id_expires_on_resize_after_frame_forgotten() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let frame = surface.begin_frame()?;
-    let clone = frame.texture().clone();
-    assert!(surface.begin_frame().is_err());
+    let id = frame
+        .texture()
+        .bindless_id(ResourceAccess::Write, 0)
+        .expect("surface bindless id");
+    std::mem::forget(frame);
 
     surface.resize(640, 480)?;
-    assert_clone_expired(&device, &queue, &clone);
-    assert!(frame.present(None).is_err());
+    assert_id_expired(&device, id);
 
     let _ = surface.begin_frame()?.present(None)?;
     Ok(())
 }
 
+/// Dropping the surface during a live frame does not compile; a
+/// forgotten frame's bindless ids expire on surface drop.
 #[test]
-fn cloned_texture_and_frame_expire_on_surface_drop() -> Result<()> {
+fn bindless_id_expires_on_surface_drop_after_frame_forgotten() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let frame = surface.begin_frame()?;
-    let clone = frame.texture().clone();
+    let id = frame
+        .texture()
+        .bindless_id(ResourceAccess::Write, 0)
+        .expect("surface bindless id");
+    std::mem::forget(frame);
 
     drop(surface);
-    assert_clone_expired(&device, &queue, &clone);
-    assert!(frame.present(None).is_err());
+    assert_id_expired(&device, id);
     Ok(())
 }
 
@@ -181,7 +176,7 @@ fn cloned_texture_and_frame_expire_on_surface_drop() -> Result<()> {
 fn present_and_resize_forget_frame_texture() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
@@ -191,12 +186,12 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
         label: None,
         shader: &shader,
     })?;
-    let submit_write = |texture: &Texture| -> Result<()> {
+    let submit_write = |texture: &SurfaceTexture<'_, 'static>| -> Result<()> {
         let mut encoder = device.create_command_encoder(None);
         {
             let pass = encoder.begin_compute_pass(None);
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.declare_uses(&[ResourceUse::texture(
+            pass.declare_uses(&[ResourceUse::surface_texture(
                 texture,
                 TextureUse::COMPUTE_STORAGE_WRITE,
             )]);
@@ -209,7 +204,7 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
         let _ = queue.submit([encoder.finish()?])?;
         Ok(())
     };
-    let tracked = |raw: u64| {
+    let tracked = |raw: crate::handles::TextureHandle| {
         queue
             .context()
             .lock_usage_tracker()
@@ -227,9 +222,11 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
     let raw = frame.texture().raw();
     submit_write(frame.texture())?;
     assert!(tracked(raw).is_some());
+    // Resize during a live frame does not compile; a forgotten frame
+    // is retired (and its image forgotten) by the resize.
+    std::mem::forget(frame);
     surface.resize(640, 480)?;
     assert_eq!(tracked(raw), None, "resize must forget the image");
-    assert!(frame.present(None).is_err());
     Ok(())
 }
 
@@ -250,7 +247,7 @@ fn capabilities_list_the_surface_format() -> Result<()> {
 fn surface_bindless_id_expires_with_lease() -> Result<()> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
     let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
@@ -263,16 +260,16 @@ fn surface_bindless_id_expires_with_lease() -> Result<()> {
     })?;
     // Attach declared use only when live, to prove binding validation alone
     // rejects the expired id.
-    let record = |id: crate::api::BindlessId,
-                  texture: Option<&Texture>|
-     -> Result<crate::api::CommandBuffer> {
+    let record = |id: BindlessId<'static>,
+                  texture: Option<&SurfaceTexture<'_, 'static>>|
+     -> Result<crate::api::CommandBuffer<'static>> {
         let mut encoder = device.create_command_encoder(None);
         {
             let pass = encoder.begin_compute_pass(None);
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
             if let Some(texture) = texture {
-                pass.declare_uses(&[ResourceUse::texture(
+                pass.declare_uses(&[ResourceUse::surface_texture(
                     texture,
                     TextureUse::COMPUTE_STORAGE_WRITE,
                 )]);

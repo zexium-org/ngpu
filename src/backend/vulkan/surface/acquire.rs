@@ -356,7 +356,10 @@ pub(in crate::backend::vulkan) fn acquire(
             if suboptimal {
                 surface_state.needs_recreate = true;
             }
-            Ok((image_index as SwapchainImageHandle, sat_u32(current_frame)))
+            Ok((
+                SwapchainImageHandle::from_raw(u64::from(image_index) + 1),
+                sat_u32(current_frame),
+            ))
         }
         Err(sys::Error::ERROR_OUT_OF_DATE_KHR) => {
             tracing::info!("Swapchain out of date - resize required");
@@ -371,7 +374,7 @@ pub(in crate::backend::vulkan) fn acquire(
         }
         Err(e) => {
             tracing::warn!(
-                surface_handle,
+                surface_handle = %surface_handle,
                 %device_handle,
                 current_frame,
                 result = ?e,

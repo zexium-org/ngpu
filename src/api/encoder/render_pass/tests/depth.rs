@@ -12,7 +12,13 @@ use crate::types::{
 };
 
 /// Depth target plus depth-writing and non-writing pipelines.
-fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, RenderPipeline)> {
+fn depth_fixture() -> Result<(
+    Device<'static>,
+    Queue<'static>,
+    RenderTarget<'static>,
+    RenderPipeline<'static>,
+    RenderPipeline<'static>,
+)> {
     let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
         extent: Extent2D::new(
@@ -52,9 +58,9 @@ fn depth_fixture() -> Result<(Device, Queue, RenderTarget, RenderPipeline, Rende
 }
 
 fn record_depth_pass(
-    device: &Device,
-    target: &RenderTarget,
-    pipeline: &RenderPipeline,
+    device: &Device<'static>,
+    target: &RenderTarget<'static>,
+    pipeline: &RenderPipeline<'static>,
     depth_clear: Option<f32>,
 ) -> Result<Option<Usage>> {
     let colors = [ColorAttachment {

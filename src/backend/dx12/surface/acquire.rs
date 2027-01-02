@@ -116,7 +116,7 @@ pub(in crate::backend::dx12) fn acquire(
     }
 
     Ok((
-        image_index as SwapchainImageHandle,
+        SwapchainImageHandle::from_raw(u64::from(image_index) + 1),
         saturating_u32(present_slot),
     ))
 }

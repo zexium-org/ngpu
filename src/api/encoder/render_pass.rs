@@ -10,6 +10,7 @@ use super::CommandEncoder;
 use super::passes::NoPipeline;
 use crate::api::RenderTarget;
 use crate::backend::{BarrierResource, DeclaredUse, RenderCommand};
+use crate::handles::{RenderTargetHandle, TextureHandle};
 use crate::types::{
     Color, ColorPassOps, DepthFormat, LoadOp, ResourceAccess, ResourceCategory, SampleCount,
     StoreOp, TextureFormat,
@@ -17,19 +18,19 @@ use crate::types::{
 use std::marker::PhantomData;
 
 /// One color output; `colors[i]` is pass slot `i` (pipeline `targets[i]`).
-pub struct ColorAttachment<'a> {
+pub struct ColorAttachment<'a, 'd> {
     /// Destination; all attachments must share one render target.
-    pub target: &'a RenderTarget,
+    pub target: &'a RenderTarget<'d>,
     /// Attachment index in the render target.
     pub index: u32,
     pub load: LoadOp<Color>,
     pub store: StoreOp,
 }
 
-pub struct RenderPassDesc<'a> {
+pub struct RenderPassDesc<'a, 'd> {
     pub label: Option<&'a str>,
     /// Color outputs (1 to [`crate::types::MAX_COLOR_TARGETS`]).
-    pub colors: &'a [ColorAttachment<'a>],
+    pub colors: &'a [ColorAttachment<'a, 'd>],
     /// Depth clear value; `None` does not clear.
     pub depth_clear: Option<f32>,
 }
@@ -53,15 +54,15 @@ bitflags::bitflags! {
 /// it and returns `Bound<Raster>`/`Bound<Mesh>`, so draws before a
 /// pipeline and raster/mesh draw mixing are compile errors.
 #[must_use = "bind the pass to a variable and keep it alive while recording"]
-pub struct RenderPass<'a, S = NoPipeline, const N: usize = 0> {
-    pub(super) inner: RenderPassInner<'a>,
+pub struct RenderPass<'a, 'd, S = NoPipeline, const N: usize = 0> {
+    pub(super) inner: RenderPassInner<'a, 'd>,
     pub(super) marker: PhantomData<S>,
 }
 
-impl<'a, S, const N: usize> RenderPass<'a, S, N> {
+impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
     /// Move the recording state into a pass of state `T` without
     /// finalizing: the inner state is transferred, not dropped.
-    pub(super) fn transition<T, const M: usize>(self) -> RenderPass<'a, T, M> {
+    pub(super) fn transition<T, const M: usize>(self) -> RenderPass<'a, 'd, T, M> {
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so reading `inner` out
         // moves it exactly once into the returned pass, which owns
@@ -76,15 +77,16 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
 
 /// Recording state shared by every render-pass typestate;
 /// finalized on drop.
-pub(super) struct RenderPassInner<'a> {
-    pub(super) encoder: &'a mut CommandEncoder,
-    pub(super) target: u64,
+pub(super) struct RenderPassInner<'a, 'd> {
+    pub(super) encoder: &'a mut CommandEncoder<'d>,
+    /// `None` only for an invalid pass (no shared target); never recorded.
+    pub(super) target: Option<RenderTargetHandle>,
     /// Size of the attachments in pixels.
     pub(super) extent: [u32; 2],
     pub(super) colors: Vec<ColorPassOps>,
     /// Color attachment handles in `colors` order, recorded as attachment
     /// writes for barrier derivation.
-    pub(super) attachments: Vec<u64>,
+    pub(super) attachments: Vec<TextureHandle>,
     pub(super) state: RenderPassState,
     pub(super) slot_formats: Vec<TextureFormat>,
     pub(super) depth_format: Option<DepthFormat>,

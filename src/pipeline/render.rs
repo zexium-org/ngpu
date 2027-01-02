@@ -65,10 +65,10 @@ impl RenderPipeline {
     /// # Errors
     /// Operation fails.
     #[cfg(test)]
-    pub fn new(
+    pub fn new<'d>(
         device: &Runtime,
-        vertex_shader: &ShaderModule<crate::shader::VertexStage>,
-        fragment_shader: &ShaderModule<crate::shader::FragmentStage>,
+        vertex_shader: &ShaderModule<'d, crate::shader::VertexStage>,
+        fragment_shader: &ShaderModule<'d, crate::shader::FragmentStage>,
         desc: &RenderPipelineDesc,
     ) -> Result<Self> {
         Self::builder(device)
@@ -84,7 +84,7 @@ impl RenderPipeline {
 
     /// Start a pipeline builder that reflects and links stage I/O.
     #[must_use]
-    pub fn builder(device: &Runtime) -> RenderPipelineBuilder<'_> {
+    pub fn builder<'d>(device: &Runtime) -> RenderPipelineBuilder<'_, 'd> {
         RenderPipelineBuilder {
             device,
             vertex: None,
@@ -119,22 +119,22 @@ impl RenderPipeline {
     }
 }
 
-pub struct RenderPipelineBuilder<'a> {
+pub struct RenderPipelineBuilder<'a, 'd> {
     device: &'a Runtime,
-    vertex: Option<&'a ShaderModule<VertexStage>>,
-    fragment: Option<&'a ShaderModule<FragmentStage>>,
+    vertex: Option<&'a ShaderModule<'d, VertexStage>>,
+    fragment: Option<&'a ShaderModule<'d, FragmentStage>>,
     desc: RenderPipelineDesc,
 }
 
-impl<'a> RenderPipelineBuilder<'a> {
+impl<'a, 'd> RenderPipelineBuilder<'a, 'd> {
     #[must_use]
-    pub const fn vertex(mut self, shader: &'a ShaderModule<VertexStage>) -> Self {
+    pub const fn vertex(mut self, shader: &'a ShaderModule<'d, VertexStage>) -> Self {
         self.vertex = Some(shader);
         self
     }
 
     #[must_use]
-    pub const fn fragment(mut self, shader: &'a ShaderModule<FragmentStage>) -> Self {
+    pub const fn fragment(mut self, shader: &'a ShaderModule<'d, FragmentStage>) -> Self {
         self.fragment = Some(shader);
         self
     }
@@ -174,7 +174,7 @@ impl<'a> RenderPipelineBuilder<'a> {
         let desc = &self.desc;
         if !((1..=MAX_COLOR_TARGETS).contains(&desc.targets.len())) {
             return Err(crate::error::NgpuError::Validation(format!(
-                "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
+                "RenderPipeline<'static> requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
                 desc.targets.len()
             )));
         }

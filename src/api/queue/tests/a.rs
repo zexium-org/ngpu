@@ -12,7 +12,7 @@ struct PauseFirstSubmit {
 
 impl PauseFirstSubmit {
     fn install(
-        queue: &Queue,
+        queue: &Queue<'static>,
         target: BarrierResource,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -159,7 +159,7 @@ fn concurrent_disjoint_texture_submits_still_overlap() -> Result<()> {
 /// but still derives its own write->read barrier.
 #[test]
 fn derive_after_forget_treats_reused_handle_as_fresh() -> Result<()> {
-    let resource = BarrierResource::Buffer(7);
+    let resource = BarrierResource::Buffer(crate::handles::BufferHandle::from_raw(7));
     let declared = |usage| {
         vec![GraphCommand::Compute(GpuCommand::DeclaredUses(vec![
             DeclaredUse { resource, usage },

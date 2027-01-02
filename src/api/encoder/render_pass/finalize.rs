@@ -2,7 +2,7 @@ use super::super::Usage;
 use super::{RenderPassInner, RenderPassState};
 use crate::backend::{GpuCommand, GraphCommand};
 
-impl Drop for RenderPassInner<'_> {
+impl Drop for RenderPassInner<'_, '_> {
     fn drop(&mut self) {
         // Recorded bindings do not carry out of a render segment.
         self.encoder.bound_resources.clear();
@@ -16,9 +16,12 @@ impl Drop for RenderPassInner<'_> {
         let bound_union = std::mem::take(&mut self.bound_union);
         self.encoder
             .check_declared_covers(&bound_union, &self.declared_uses, "draw");
-        if !self.state.contains(RenderPassState::VALID) {
+        let Some(target) = self
+            .target
+            .filter(|_| self.state.contains(RenderPassState::VALID))
+        else {
             return;
-        }
+        };
         // Emit declared uses as a pre-pass marker so derived barriers land
         // before pass begin.
         if !self.declared_uses.is_empty() {
@@ -41,7 +44,7 @@ impl Drop for RenderPassInner<'_> {
             },
         );
         self.encoder.commands.push(GraphCommand::Render {
-            target: self.target,
+            target,
             colors: std::mem::take(&mut self.colors),
             attachments: std::mem::take(&mut self.attachments),
             depth_attachment,

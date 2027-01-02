@@ -1,6 +1,7 @@
 #[cfg(test)]
 use super::provenance::PRECISE_MATH_DEFINE;
 use super::provenance::{ShaderProvenance, with_device_defines};
+use crate::api::brand::Brand;
 use crate::backend::{ShaderHandle, SharedBackend};
 use crate::error::Result;
 use crate::runtime::Runtime;
@@ -81,16 +82,18 @@ impl stage_sealed::Sealed for Unstaged {}
 /// The proof is baked once, when the module is staged: the source
 /// must declare the stage attribute or entry point. Entry-point
 /// linking itself remains a runtime check at pipeline creation.
-pub struct ShaderModule<S = Unstaged> {
+pub struct ShaderModule<'d, S = Unstaged> {
     inner: Arc<ShaderModuleInner>,
     marker: PhantomData<S>,
+    _brand: Brand<'d>,
 }
 
-impl<S> ShaderModule<S> {
+impl<'d, S> ShaderModule<'d, S> {
     fn from_inner(inner: ShaderModuleInner) -> Self {
         Self {
             inner: Arc::new(inner),
             marker: PhantomData,
+            _brand: Brand::new(),
         }
     }
 
@@ -99,7 +102,7 @@ impl<S> ShaderModule<S> {
     /// # Errors
     /// Operation fails.
     pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
-        let module = ShaderModule::<Unstaged>::from_provenance(
+        let module = ShaderModule::<'d, Unstaged>::from_provenance(
             &self.inner.device,
             &self.inner.provenance,
             extra_defines,
@@ -107,7 +110,19 @@ impl<S> ShaderModule<S> {
         Ok(Self {
             inner: module.inner,
             marker: PhantomData,
+            _brand: Brand::new(),
         })
+    }
+
+    /// Erase the device brand (keeping stage proof): the
+    /// `'static` form, checked at runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> ShaderModule<'static, S> {
+        ShaderModule {
+            inner: self.inner,
+            marker: PhantomData,
+            _brand: Brand::new(),
+        }
     }
 
     pub(crate) fn handle(&self) -> ShaderHandle {
@@ -161,7 +176,7 @@ impl<S> ShaderModule<S> {
     }
 }
 
-impl ShaderModule<Unstaged> {
+impl<'d> ShaderModule<'d, Unstaged> {
     /// Prove this module provides stage `S`, sharing the compiled
     /// module: one source holding vertex and fragment entries yields
     /// both views without recompiling.
@@ -169,7 +184,7 @@ impl ShaderModule<Unstaged> {
     /// # Errors
     /// The source declares neither the stage attribute nor its
     /// entry-point name.
-    pub fn view<S: ShaderStage>(&self) -> Result<ShaderModule<S>> {
+    pub fn view<S: ShaderStage>(&self) -> Result<ShaderModule<'d, S>> {
         let source = self.source();
         if !source.contains(S::ATTRIBUTE) && !source.contains(S::ENTRY) {
             return Err(crate::error::NgpuError::Validation(format!(
@@ -182,21 +197,22 @@ impl ShaderModule<Unstaged> {
         Ok(ShaderModule {
             inner: Arc::clone(&self.inner),
             marker: PhantomData,
+            _brand: Brand::new(),
         })
     }
 }
 
-impl<S: ShaderStage> ShaderModule<S> {
+impl<'d, S: ShaderStage> ShaderModule<'d, S> {
     /// Compile Slang source directly as stage `S`.
     ///
     /// # Errors
     /// Compilation fails, or the source declares no `S` entry point.
     pub fn from_slang_stage(device: &Runtime, source: &str) -> Result<Self> {
-        ShaderModule::<Unstaged>::from_slang(device, source)?.view()
+        ShaderModule::<'d, Unstaged>::from_slang(device, source)?.view()
     }
 }
 
-impl ShaderModule<Unstaged> {
+impl ShaderModule<'_, Unstaged> {
     /// Compile Slang source; registered libraries are importable.
     ///
     /// # Errors
