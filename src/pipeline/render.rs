@@ -174,7 +174,7 @@ impl<'a, 'd> RenderPipelineBuilder<'a, 'd> {
         let desc = &self.desc;
         if !((1..=MAX_COLOR_TARGETS).contains(&desc.targets.len())) {
             return Err(crate::error::NgpuError::Validation(format!(
-                "RenderPipeline<'static> requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
+                "RenderPipeline requires 1..={MAX_COLOR_TARGETS} color targets, got {}",
                 desc.targets.len()
             )));
         }

@@ -29,10 +29,10 @@ impl RenderTarget {
         let format = color_formats
             .first()
             .copied()
-            .context("RenderTarget<'static> requires at least one color format")?;
+            .context("RenderTarget requires at least one color format")?;
         anyhow::ensure!(
             color_formats.len() <= MAX_COLOR_TARGETS,
-            "RenderTarget<'static> requires 1..={MAX_COLOR_TARGETS} color formats, got {}",
+            "RenderTarget requires 1..={MAX_COLOR_TARGETS} color formats, got {}",
             color_formats.len()
         );
         let capabilities = device.capabilities();
