@@ -41,7 +41,7 @@ ngpu::gpu_struct! {
     }
 }
 
-fn binding(buffer: &Buffer, access: ResourceAccess) -> Result<BindlessId> {
+fn binding(buffer: &Buffer<'static>, access: ResourceAccess) -> Result<BindlessId<'static>> {
     buffer
         .bindless_id(access)
         .ok_or_else(|| NgpuError::Validation(format!("buffer has no {access:?} binding")))
@@ -100,14 +100,14 @@ struct App {
 
 struct RenderState {
     window: Option<Arc<Window>>,
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    compute_pipeline: ComputePipeline,
-    render_pipeline: RenderPipeline,
-    particle_buffer: Buffer,
-    params_buffer: Buffer,
-    last_submission: Option<SubmissionIndex>,
+    compute_pipeline: ComputePipeline<'static>,
+    render_pipeline: RenderPipeline<'static>,
+    particle_buffer: Buffer<'static>,
+    params_buffer: Buffer<'static>,
+    last_submission: Option<SubmissionIndex<'static>>,
     frame_count: u32,
     start_time: std::time::Instant,
     last_frame_time: std::time::Instant,
@@ -205,7 +205,7 @@ impl RenderState {
         Ok(())
     }
 
-    fn record(&self) -> Result<ngpu::api::CommandEncoder> {
+    fn record(&self) -> Result<ngpu::api::CommandEncoder<'static>> {
         let particles = &self.particle_buffer;
         let mut encoder = self.device.create_command_encoder(Some("particles"));
         encoder.barrier(&[ResourceBarrier::Buffer {

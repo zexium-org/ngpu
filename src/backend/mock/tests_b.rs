@@ -363,9 +363,18 @@ fn test_bindless_indices_shared_namespace() {
 fn test_bindless_index_invalid_handle() {
     let backend = MockBackend::new();
 
-    assert_eq!(backend.buffer_bindless_index(999), None);
-    assert_eq!(backend.texture_bindless_index(999, 0), None);
-    assert_eq!(backend.sampler_bindless_index(999), None);
+    assert_eq!(
+        backend.buffer_bindless_index(crate::handles::BufferHandle::from_raw(999)),
+        None
+    );
+    assert_eq!(
+        backend.texture_bindless_index(crate::handles::TextureHandle::from_raw(999), 0),
+        None
+    );
+    assert_eq!(
+        backend.sampler_bindless_index(crate::handles::SamplerHandle::from_raw(999)),
+        None
+    );
 }
 
 #[cfg(feature = "graphics")]

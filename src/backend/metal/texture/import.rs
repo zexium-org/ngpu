@@ -112,7 +112,7 @@ fn import_planes(
         }
         descriptor.setPixelFormat(format_to_mtl(plane.format));
         descriptor.setUsage(MTLTextureUsage::ShaderRead);
-        let handle = state.resources.next_texture_handle;
+        let handle = TextureHandle::alloc(&mut state.resources.next_texture_handle);
         let logical_device = state
             .devices
             .logical
@@ -154,7 +154,6 @@ fn import_planes(
             }
             return Err(error);
         }
-        state.resources.next_texture_handle += 1;
         state.resources.textures.insert(
             &handle,
             TextureState {

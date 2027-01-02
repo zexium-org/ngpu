@@ -103,7 +103,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
         source: builtins::VERTEX_COLOR_2D,
         gpu_types: &[],
     })?;
-    let pipeline: RenderPipeline = device.create_render_pipeline(&RenderPipelineDesc {
+    let pipeline: RenderPipeline<'static> = device.create_render_pipeline(&RenderPipelineDesc {
         vertex: &shader.view()?,
         fragment: &shader.view()?,
         vertex_layout: Vertex2D::layout(),

@@ -1,6 +1,7 @@
 use super::env::{install_debug_layer_exception_handler, is_debug_mode};
 use super::types;
 use super::types::{Dx12State, LogicalDevice};
+use super::{ContextHandle, SurfaceHandle};
 use super::{api_log, context, process_shared, pso_cache, utils};
 use crate::backend::DeviceHandle;
 use crate::sync::{MutexExt, RwLockExt};
@@ -50,12 +51,12 @@ impl Dx12Backend {
             adapters: shared.adapters.clone(),
             devices: types::DeviceState {
                 logical: HashMap::new(),
-                next_handle: 1,
+                next_handle: DeviceHandle::from_raw(1),
                 owners: HashMap::new(),
             },
             contexts: types::ContextState {
                 map: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
-                next_id: 1,
+                next_id: ContextHandle::from_raw(1),
                 fences: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
             },
             resources: types::ResourceTables {
@@ -72,7 +73,7 @@ impl Dx12Backend {
                     types::RenderTargetTable::new(),
                 )),
                 surfaces: HashMap::new(),
-                next_surface_handle: 1,
+                next_surface_handle: SurfaceHandle::from_raw(1),
                 textures: std::sync::Arc::new(std::sync::RwLock::new(types::TextureTable::new())),
                 samplers: std::sync::Arc::new(std::sync::RwLock::new(types::SamplerTable::new())),
                 accels: std::sync::Arc::new(std::sync::RwLock::new(types::AccelTable::new())),

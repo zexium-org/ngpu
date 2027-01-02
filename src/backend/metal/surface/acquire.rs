@@ -228,7 +228,10 @@ pub(in crate::backend::metal) fn acquire(
         );
     }
 
-    Ok((image_index as SwapchainImageHandle, image_index))
+    Ok((
+        SwapchainImageHandle::from_raw(u64::from(image_index) + 1),
+        image_index,
+    ))
 }
 
 /// Releases the retained drawable through the existing unpresented-drawable

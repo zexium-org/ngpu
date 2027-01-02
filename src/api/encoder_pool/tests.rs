@@ -4,7 +4,7 @@ use crate::api::{
     MemoryPlacement, Queue, ResourceAccess, ShaderDesc,
 };
 
-fn fixture() -> (Device, Queue) {
+fn fixture() -> (Device<'static>, Queue<'static>) {
     Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
 }
 
@@ -15,7 +15,7 @@ fn budget(max_retained_encoders: usize, max_reserved_entries: usize) -> EncoderP
     }
 }
 
-fn buffer(device: &Device) -> Buffer {
+fn buffer(device: &Device<'static>) -> Buffer<'static> {
     device
         .create_buffer(&BufferDesc {
             label: None,
@@ -29,7 +29,7 @@ fn buffer(device: &Device) -> Buffer {
         .expect("buffer")
 }
 
-fn record_clears(encoder: &mut PooledEncoder, buffer: &Buffer, count: usize) {
+fn record_clears(encoder: &mut PooledEncoder<'static>, buffer: &Buffer<'static>, count: usize) {
     for _ in 0..count {
         encoder.clear_buffer(buffer, 0, None);
     }
@@ -112,7 +112,7 @@ fn retained_budget_bounds_idle_encoders() {
     assert_eq!(pool.stats().retained_encoders, 1);
 }
 
-fn pipeline(device: &Device) -> ComputePipeline {
+fn pipeline(device: &Device<'static>) -> ComputePipeline<'static> {
     let shader = device
         .create_compute_shader(&ShaderDesc {
             label: None,
@@ -131,7 +131,11 @@ fn pipeline(device: &Device) -> ComputePipeline {
 
 /// Record one dispatch applying `set`; returns the finished
 /// command count via the pool peak of a fresh pool.
-fn applied_commands(device: &Device, pipeline: &ComputePipeline, set: &BindingSet<2>) -> usize {
+fn applied_commands(
+    device: &Device<'static>,
+    pipeline: &ComputePipeline<'static>,
+    set: &BindingSet<'static, 2>,
+) -> usize {
     let pool = EncoderPool::new(device, budget(0, usize::MAX));
     let mut encoder = pool.acquire(None);
     {

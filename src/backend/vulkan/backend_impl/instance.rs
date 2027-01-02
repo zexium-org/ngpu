@@ -1,9 +1,9 @@
 use super::super::{
-    AccelTable, Arc, BufferTable, CStr, ComputePipelineTable, Context, ContextState, DeviceState,
-    HashMap, HashSet, Mutex, MutexExt, PhysicalDeviceInfo, PipelineTable, RayTracingPipelineTable,
-    RenderTargetTable, ResourceTables, Result, RwLock, SamplerTable, ShaderHandle, ShaderState,
-    ShaderTable, StagingState, TextureTable, VulkanState, api_log, c_char, debug_utils, device,
-    shader, sys,
+    AccelTable, Arc, BufferTable, CStr, ComputePipelineTable, Context, ContextHandle, ContextState,
+    DeviceHandle, DeviceState, HashMap, HashSet, Mutex, MutexExt, PhysicalDeviceInfo,
+    PipelineTable, RayTracingPipelineTable, RenderTargetTable, ResourceTables, Result, RwLock,
+    SamplerTable, ShaderHandle, ShaderState, ShaderTable, StagingState, SurfaceHandle,
+    TextureTable, VulkanState, api_log, c_char, debug_utils, device, shader, sys,
 };
 
 /// Serialises `vkCreateInstance`/`vkDestroyInstance`: both are implicitly
@@ -413,12 +413,12 @@ impl VulkanBackend {
             physical_devices,
             devices: DeviceState {
                 logical: HashMap::new(),
-                next_handle: 1,
+                next_handle: DeviceHandle::from_raw(1),
                 owners: HashMap::new(),
             },
             contexts: ContextState {
                 map: Arc::new(RwLock::new(HashMap::new())),
-                next_id: 1,
+                next_id: ContextHandle::from_raw(1),
             },
             resources: ResourceTables {
                 buffers: Arc::new(RwLock::new(BufferTable::new())),
@@ -428,7 +428,7 @@ impl VulkanBackend {
                 rt_pipelines: Arc::new(RwLock::new(RayTracingPipelineTable::new())),
                 render_targets: Arc::new(RwLock::new(RenderTargetTable::new())),
                 surfaces: HashMap::new(),
-                next_surface_handle: 1,
+                next_surface_handle: SurfaceHandle::from_raw(1),
                 textures: Arc::new(RwLock::new(TextureTable::new())),
                 samplers: Arc::new(RwLock::new(SamplerTable::new())),
                 accels: Arc::new(RwLock::new(AccelTable::new())),

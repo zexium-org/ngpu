@@ -1,6 +1,8 @@
-use super::super::Result;
+use super::super::brand::Brand;
+use super::super::{Device, Result};
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{AccelCategory, ReadAccess, SamplerCategory};
+use crate::handles::SamplerHandle;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{AddressMode, CompareFunction, FilterMode, ResourceAccess, ResourceCategory};
 use std::sync::{Arc, Weak};
@@ -13,7 +15,7 @@ pub struct ShaderDesc<'a> {
 }
 
 struct SamplerShared {
-    owned: Owned,
+    owned: Owned<SamplerHandle>,
     id: Option<u32>,
 }
 
@@ -68,8 +70,11 @@ impl SamplerKey {
 pub(in super::super) struct WeakSampler(Weak<SamplerShared>);
 
 impl WeakSampler {
-    pub(in super::super) fn upgrade(&self) -> Option<Sampler> {
-        self.0.upgrade().map(|shared| Sampler { shared })
+    pub(in super::super) fn upgrade<'d>(&self) -> Option<Sampler<'d>> {
+        self.0.upgrade().map(|shared| Sampler {
+            shared,
+            _brand: Brand::new(),
+        })
     }
 
     pub(in super::super) fn is_alive(&self) -> bool {
@@ -79,11 +84,12 @@ impl WeakSampler {
 
 /// GPU sampler; clones share one resource.
 #[derive(Clone)]
-pub struct Sampler {
+pub struct Sampler<'d> {
     shared: Arc<SamplerShared>,
+    _brand: Brand<'d>,
 }
 
-impl Sampler {
+impl<'d> Sampler<'d> {
     pub(in super::super) fn create_with_policy(
         runtime: &Runtime,
         desc: &crate::types::SamplerDesc,
@@ -97,6 +103,7 @@ impl Sampler {
         )?;
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
+            _brand: Brand::new(),
             shared: Arc::new(SamplerShared {
                 owned: Owned::new(
                     runtime,
@@ -113,8 +120,19 @@ impl Sampler {
         WeakSampler(Arc::downgrade(&self.shared))
     }
 
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used. Re-enter branded code with
+    /// [`Sampler::try_brand`].
     #[must_use]
-    pub fn bindless_id(&self) -> Option<BindlessId<SamplerCategory, ReadAccess>> {
+    pub fn erase(self) -> Sampler<'static> {
+        Sampler {
+            shared: self.shared,
+            _brand: Brand::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn bindless_id(&self) -> Option<BindlessId<'d, SamplerCategory, ReadAccess>> {
         self.shared.id.and_then(|index| {
             BindlessId::issue(
                 &self.shared.owned.runtime,
@@ -128,9 +146,9 @@ impl Sampler {
     }
 }
 
-impl crate::accel::AccelerationStructure {
+impl<'d> crate::accel::AccelerationStructure<'d> {
     #[must_use]
-    pub fn bindless_id(&self) -> Option<BindlessId<AccelCategory, ReadAccess>> {
+    pub fn bindless_id(&self) -> Option<BindlessId<'d, AccelCategory, ReadAccess>> {
         // An unbuilt structure has undefined contents; issuing an id would
         // let a shader trace against it. Record a build first.
         if !self.is_gpu_built() {
@@ -145,6 +163,23 @@ impl crate::accel::AccelerationStructure {
                 None,
                 None,
             )
+        })
+    }
+}
+
+impl Sampler<'static> {
+    /// Re-enter branded code: one runtime identity check against
+    /// `device`, then the sampler carries that device's brand.
+    ///
+    /// # Errors
+    /// The sampler was created on a different device.
+    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<Sampler<'d>> {
+        self.shared
+            .owned
+            .check_runtime(device.runtime(), "sampler")?;
+        Ok(Sampler {
+            shared: self.shared,
+            _brand: Brand::new(),
         })
     }
 }

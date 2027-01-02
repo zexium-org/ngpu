@@ -1,7 +1,7 @@
 //! Kind, category, and access markers (stage 8).
 //!
-//! Markers are zero-sized proof tokens: `Buffer<ScatteredKind>` can
-//! only issue scattered ids, `BindlessId<ScatteredCategory,
+//! Markers are zero-sized proof tokens: `Buffer<'static, ScatteredKind>` can
+//! only issue scattered ids, `BindlessId<'static, ScatteredCategory,
 //! WriteAccess>` can only fill a scattered write slot. The erased
 //! forms (`AnyBufferKind`, `AnyCategory`, ...) are the default type
 //! arguments, so heterogeneous collections keep working; erasing is
@@ -14,7 +14,7 @@
 //!
 //! ```compile_fail
 //! use ngpu::api::{BroadcastKind, Buffer};
-//! fn f(buffer: &Buffer<BroadcastKind>) {
+//! fn f(buffer: &Buffer<'static, BroadcastKind>) {
 //!     let _ = buffer.write_id();
 //! }
 //! ```
@@ -23,7 +23,7 @@
 //!
 //! ```compile_fail
 //! use ngpu::api::{InterpolatedKind, Texture};
-//! fn f(texture: &Texture<InterpolatedKind>) {
+//! fn f(texture: &Texture<'static, InterpolatedKind>) {
 //!     let _ = texture.write_id(0);
 //! }
 //! ```
@@ -34,8 +34,8 @@
 //! use ngpu::api::{
 //!     BindlessId, BroadcastCategory, ReadAccess, ScatteredCategory, WriteAccess,
 //! };
-//! fn f(id: BindlessId<ScatteredCategory, WriteAccess>) {
-//!     let _: BindlessId<BroadcastCategory, ReadAccess> = id;
+//! fn f(id: BindlessId<'static, ScatteredCategory, WriteAccess>) {
+//!     let _: BindlessId<'static, BroadcastCategory, ReadAccess> = id;
 //! }
 //! ```
 

@@ -49,7 +49,10 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
 
     // Same for samplers.
     let sampler = device.create_sampler(&crate::types::SamplerDesc::default())?;
-    let wrong = sampler.bindless_id().expect("sampler bindless id").erase();
+    let wrong = sampler
+        .bindless_id()
+        .expect("sampler bindless id")
+        .erase_kind();
     assert!(record_binding(&device, &pipeline, wrong).is_err());
     Ok(())
 }
@@ -58,7 +61,7 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
 fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
     use crate::validation_env::Validation;
     // Record one dispatch binding a+b, declaring the first `declared`.
-    let record = |validation: Validation, declared: usize| -> Result<CommandBuffer> {
+    let record = |validation: Validation, declared: usize| -> Result<CommandBuffer<'static>> {
         let device = device_with(validation)?;
         let pipeline = scattered_pipeline(&device)?;
         let buffers = [buffer(&device, 64)?, buffer(&device, 64)?];
@@ -157,7 +160,7 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
     let id = data
         .bindless_id(ResourceAccess::ReadWrite)
         .expect("data bindless id");
-    let record = |declare_args: bool| -> Result<CommandBuffer> {
+    let record = |declare_args: bool| -> Result<CommandBuffer<'static>> {
         let mut encoder = device.create_command_encoder(None);
         {
             let pass = encoder.begin_compute_pass(None);
@@ -248,14 +251,16 @@ fn dispatch_dimension_limit_is_typed() {
 fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
     let device = device()?;
     let vertices = buffer(&device, 36)?;
+    let accel = device.require_accel().expect("mock device supports accel");
     let blas = device.create_blas(
+        accel,
         crate::types::nonzero_u32::<1>(),
         crate::types::nonzero_u32::<3>(),
         12,
     )?;
     // Unbuilt: no bindless id, and a TLAS build referencing it fails.
     assert!(blas.bindless_id().is_none());
-    let tlas = device.create_tlas(crate::types::nonzero_u32::<1>())?;
+    let tlas = device.create_tlas(accel, crate::types::nonzero_u32::<1>())?;
     let mut encoder = device.create_command_encoder(None);
     encoder.build_acceleration_structure(&AccelBuild::Tlas {
         dest: &tlas,

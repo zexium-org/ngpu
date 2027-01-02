@@ -31,15 +31,15 @@ fn count_f64(count: usize) -> f64 {
 }
 
 struct Frame {
-    buffers: Vec<Buffer>,
-    samplers: Vec<Sampler>,
+    buffers: Vec<Buffer<'static>>,
+    samplers: Vec<Sampler<'static>>,
 }
 
 #[expect(
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_pipeline(device: &Device) -> ComputePipeline {
+fn make_pipeline(device: &Device<'static>) -> ComputePipeline<'static> {
     let shader = device
         .create_compute_shader(&ShaderDesc {
             label: Some("churn"),
@@ -59,8 +59,12 @@ fn make_pipeline(device: &Device) -> ComputePipeline {
     clippy::expect_used,
     reason = "benchmark frame failure is fatal: there is no measurement to report"
 )]
-fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Frame {
-    let buffers: Vec<Buffer> = (0..ITEMS)
+fn run_frame(
+    device: &Device<'static>,
+    queue: &Queue<'static>,
+    pipeline: &ComputePipeline<'static>,
+) -> Frame {
+    let buffers: Vec<Buffer<'static>> = (0..ITEMS)
         .map(|_| {
             device
                 .create_buffer(&BufferDesc {
@@ -75,14 +79,14 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
                 .expect("create item buffer")
         })
         .collect();
-    let samplers: Vec<Sampler> = (0..ITEMS * BADGES_PER_ITEM)
+    let samplers: Vec<Sampler<'static>> = (0..ITEMS * BADGES_PER_ITEM)
         .map(|_| {
             device
                 .create_sampler(&SamplerDesc::default())
                 .expect("create badge sampler")
         })
         .collect();
-    let uses: Vec<ResourceUse<'_>> = buffers
+    let uses: Vec<ResourceUse<'_, 'static>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer, BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();
@@ -104,8 +108,8 @@ fn run_frame(device: &Device, queue: &Queue, pipeline: &ComputePipeline) -> Fram
 }
 
 struct PooledFrame {
-    buffers: Vec<PooledBuffer>,
-    samplers: Vec<Sampler>,
+    buffers: Vec<PooledBuffer<'static>>,
+    samplers: Vec<Sampler<'static>>,
 }
 
 /// Same shape as [`run_frame`], but buffers come from a
@@ -117,13 +121,13 @@ struct PooledFrame {
     reason = "benchmark frame failure is fatal: there is no measurement to report"
 )]
 fn run_pooled_frame(
-    device: &Device,
-    queue: &Queue,
-    pipeline: &ComputePipeline,
-    buffers_pool: &BufferPool,
-    encoders: &EncoderPool,
+    device: &Device<'static>,
+    queue: &Queue<'static>,
+    pipeline: &ComputePipeline<'static>,
+    buffers_pool: &BufferPool<'static>,
+    encoders: &EncoderPool<'static>,
 ) -> PooledFrame {
-    let buffers: Vec<PooledBuffer> = (0..ITEMS)
+    let buffers: Vec<PooledBuffer<'static>> = (0..ITEMS)
         .map(|_| {
             buffers_pool
                 .acquire(&BufferDesc {
@@ -138,14 +142,14 @@ fn run_pooled_frame(
                 .expect("acquire item buffer")
         })
         .collect();
-    let samplers: Vec<Sampler> = (0..ITEMS * BADGES_PER_ITEM)
+    let samplers: Vec<Sampler<'static>> = (0..ITEMS * BADGES_PER_ITEM)
         .map(|_| {
             device
                 .create_sampler(&SamplerDesc::default())
                 .expect("create badge sampler")
         })
         .collect();
-    let uses: Vec<ResourceUse<'_>> = buffers
+    let uses: Vec<ResourceUse<'_, 'static>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer.buffer(), BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();

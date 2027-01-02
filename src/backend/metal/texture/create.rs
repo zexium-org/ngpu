@@ -138,8 +138,7 @@ pub(in crate::backend::metal) fn create(
         extent.height
     );
     let (width, height) = (extent.width, extent.height);
-    let handle = state.resources.next_texture_handle;
-    state.resources.next_texture_handle += 1;
+    let handle = TextureHandle::alloc(&mut state.resources.next_texture_handle);
 
     let descriptor = mtl::MTLTextureDescriptor::new();
     unsafe {

@@ -65,22 +65,22 @@ pub struct CapacityBufferDesc<'a> {
 /// bindless slot); only growth past capacity reallocates, sized
 /// by the [`GrowthPolicy`]. Shrinking never reallocates or frees
 /// capacity.
-pub struct CapacityBuffer {
-    device: Device,
+pub struct CapacityBuffer<'d> {
+    device: Device<'d>,
     label: Option<String>,
     kind: BufferKindDesc,
     usage: BufferUsage,
     growth: GrowthPolicy,
-    buffer: Option<Buffer>,
+    buffer: Option<Buffer<'d>>,
     len: u64,
 }
 
-impl CapacityBuffer {
+impl<'d> CapacityBuffer<'d> {
     /// Create with `desc.len` logical bytes.
     ///
     /// # Errors
     /// Backend creation fails.
-    pub fn new(device: &Device, desc: &CapacityBufferDesc<'_>) -> Result<Self> {
+    pub fn new(device: &Device<'d>, desc: &CapacityBufferDesc<'_>) -> Result<Self> {
         let mut this = Self {
             device: device.clone(),
             label: desc.label.map(str::to_owned),
@@ -116,7 +116,7 @@ impl CapacityBuffer {
     /// resize. Its size is the capacity, not the length: use only
     /// the first [`Self::len`] bytes.
     #[must_use]
-    pub const fn buffer(&self) -> Option<&Buffer> {
+    pub const fn buffer(&self) -> Option<&Buffer<'d>> {
         self.buffer.as_ref()
     }
 
@@ -153,7 +153,7 @@ impl CapacityBuffer {
     /// # Errors
     /// Usage lacks the copy flags, or creation/submission fails; the
     /// old buffer and length are kept.
-    pub fn resize_preserving(&mut self, queue: &Queue, len: u64) -> Result<()> {
+    pub fn resize_preserving(&mut self, queue: &Queue<'d>, len: u64) -> Result<()> {
         if len <= self.capacity() {
             self.len = len;
             return Ok(());
@@ -198,7 +198,7 @@ impl CapacityBuffer {
         Ok(())
     }
 
-    fn allocate(&self, required: u64) -> Result<Buffer> {
+    fn allocate(&self, required: u64) -> Result<Buffer<'d>> {
         let capacity = self.growth.capacity_for(self.capacity(), required);
         let size = std::num::NonZeroU64::new(capacity).ok_or_else(|| {
             NgpuError::Validation("capacity buffer allocation of 0 bytes".to_owned())
@@ -230,18 +230,18 @@ pub struct BufferPoolStats {
     pub evictions: u64,
 }
 
-struct Retained {
-    buffer: Buffer,
+struct Retained<'d> {
+    buffer: Buffer<'d>,
     stamp: Arc<UseStamp>,
     /// Release order; smaller is less recently used.
     released_at: u64,
 }
 
-struct PoolCore {
+struct PoolCore<'d> {
     /// Retained buffers bucketed by (kind, usage) then capacity, so
     /// `take` touches only the matching class instead of scanning
     /// every retained buffer per acquisition.
-    retained: HashMap<(BufferKindDesc, BufferUsage), BTreeMap<u64, Vec<Retained>>>,
+    retained: HashMap<(BufferKindDesc, BufferUsage), BTreeMap<u64, Vec<Retained<'d>>>>,
     retained_count: usize,
     budget: RetainedBudget,
     live_bytes: u64,
@@ -253,7 +253,7 @@ struct PoolCore {
     evictions: u64,
 }
 
-impl PoolCore {
+impl<'d> PoolCore<'d> {
     /// Remove and return the smallest retained buffer that fits
     /// `size` with matching kind and usage and no recording or GPU
     /// work still referencing it; ties go to the least recently
@@ -264,7 +264,7 @@ impl PoolCore {
         kind: BufferKindDesc,
         usage: BufferUsage,
         completed: u64,
-    ) -> Option<Retained> {
+    ) -> Option<Retained<'d>> {
         self.last_completed = self.last_completed.max(completed);
         let buckets = self.retained.get_mut(&(kind, usage))?;
         let mut chosen: Option<(u64, usize)> = None;
@@ -296,7 +296,7 @@ impl PoolCore {
     /// Retain a returned buffer, evicting least recently released
     /// entries (idle ones first) until the retained budget holds.
     /// Returns evicted buffers for dropping outside the lock.
-    fn release(&mut self, buffer: Buffer, stamp: Arc<UseStamp>) -> Vec<Buffer> {
+    fn release(&mut self, buffer: Buffer<'d>, stamp: Arc<UseStamp>) -> Vec<Buffer<'d>> {
         self.live_bytes = self.live_bytes.saturating_sub(buffer.size());
         self.retained_bytes = self.retained_bytes.saturating_add(buffer.size());
         self.retained_count = self.retained_count.saturating_add(1);
@@ -340,7 +340,7 @@ impl PoolCore {
     /// ones: a busy entry's destruction still waits on GPU
     /// retirement, so it frees its budget last. Scans retained
     /// entries, but only while over budget.
-    fn evict_lru(&mut self) -> Option<Retained> {
+    fn evict_lru(&mut self) -> Option<Retained<'d>> {
         type Victim = ((BufferKindDesc, BufferUsage), u64, usize, bool, u64);
         let mut victim: Option<Victim> = None;
         for (key, buckets) in &self.retained {
@@ -365,7 +365,7 @@ impl PoolCore {
     }
 }
 
-type SharedCore = Arc<Mutex<PoolCore>>;
+type SharedCore<'d> = Arc<Mutex<PoolCore<'d>>>;
 
 /// Size-class buffer pool; pair with exactly one [`Queue`]
 /// (completion depends on its order).
@@ -380,16 +380,16 @@ type SharedCore = Arc<Mutex<PoolCore>>;
 /// dimension uncapped); checked-out buffers are the caller's and
 /// do not count against it. Over-budget retention evicts least
 /// recently released buffers, idle ones first.
-pub struct BufferPool {
-    device: Device,
-    queue: Queue,
-    core: SharedCore,
+pub struct BufferPool<'d> {
+    device: Device<'d>,
+    queue: Queue<'d>,
+    core: SharedCore<'d>,
 }
 
-impl BufferPool {
+impl<'d> BufferPool<'d> {
     /// Create a pool retaining at most `retained` between uses.
     #[must_use]
-    pub fn new(device: &Device, queue: &Queue, retained: RetainedBudget) -> Self {
+    pub fn new(device: &Device<'d>, queue: &Queue<'d>, retained: RetainedBudget) -> Self {
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -419,7 +419,7 @@ impl BufferPool {
     ///
     /// # Errors
     /// Backend creation fails.
-    pub fn acquire(&self, desc: &BufferDesc<'_>) -> Result<PooledBuffer> {
+    pub fn acquire(&self, desc: &BufferDesc<'_>) -> Result<PooledBuffer<'d>> {
         let completed = self.queue.context().gpu_progress();
         let hit =
             self.core
@@ -467,14 +467,14 @@ impl BufferPool {
 /// out [`Self::buffer`] references: after reuse the contents serve
 /// another purpose.
 #[must_use = "bind the buffer to a variable; dropping it returns it to the pool"]
-pub struct PooledBuffer {
-    buffer: Buffer,
+pub struct PooledBuffer<'d> {
+    buffer: Buffer<'d>,
     len: u64,
     stamp: Arc<UseStamp>,
-    core: SharedCore,
+    core: SharedCore<'d>,
 }
 
-impl PooledBuffer {
+impl<'d> PooledBuffer<'d> {
     /// Requested length in bytes.
     #[must_use]
     pub const fn len(&self) -> u64 {
@@ -497,12 +497,12 @@ impl PooledBuffer {
     }
 
     #[must_use]
-    pub const fn buffer(&self) -> &Buffer {
+    pub const fn buffer(&self) -> &Buffer<'d> {
         &self.buffer
     }
 }
 
-impl Drop for PooledBuffer {
+impl Drop for PooledBuffer<'_> {
     fn drop(&mut self) {
         let evicted = self
             .core
@@ -516,7 +516,7 @@ impl Drop for PooledBuffer {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Device, Queue) {
+    fn fixture() -> (Device<'static>, Queue<'static>) {
         Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
     }
 

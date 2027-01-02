@@ -1,4 +1,5 @@
-use super::super::Result;
+use super::super::brand::Brand;
+use super::super::{Device, Result};
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{
     AnyBufferKind, BroadcastCategory, BroadcastKind, BufferKindMarker, ReadAccess, ReadWriteAccess,
@@ -6,6 +7,7 @@ use super::kind::{
 };
 use crate::backend::BarrierResource;
 use crate::error::NgpuError;
+use crate::handles::BufferHandle;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{
     BufferKind, BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess, ResourceCategory,
@@ -35,7 +37,7 @@ pub struct BufferInitDesc<'a> {
 }
 
 struct BufferShared {
-    owned: Owned,
+    owned: Owned<BufferHandle>,
     size: u64,
     kind: BufferKindDesc,
     usage: BufferUsage,
@@ -49,27 +51,50 @@ struct BufferShared {
 /// GPU buffer; clones share one resource. `K` proves the kind:
 /// only legal `bindless_id` forms exist on typed buffers.
 #[derive(Clone)]
-pub struct Buffer<K: BufferKindMarker = AnyBufferKind> {
+pub struct Buffer<'d, K: BufferKindMarker = AnyBufferKind> {
     shared: Arc<BufferShared>,
     _marker: PhantomData<K>,
+    _brand: Brand<'d>,
 }
 
-impl<K: BufferKindMarker> Buffer<K> {
+impl<'d, K: BufferKindMarker> Buffer<'d, K> {
     const fn from_shared(shared: Arc<BufferShared>) -> Self {
         Self {
             shared,
             _marker: PhantomData,
+            _brand: Brand::new(),
         }
     }
 
-    /// Erase kind proof for heterogeneous collections.
+    /// Erase kind proof for heterogeneous collections, keeping
+    /// the device brand.
     #[must_use]
-    pub fn erase(self) -> Buffer {
+    pub fn erase_kind(self) -> Buffer<'d> {
+        Buffer::from_shared(self.shared)
+    }
+
+    /// Erase the device brand (and kind proof): the `'static`
+    /// form, checked at runtime wherever it is used. Re-enter
+    /// branded code with [`Buffer::try_brand`].
+    #[must_use]
+    pub fn erase(self) -> Buffer<'static> {
         Buffer::from_shared(self.shared)
     }
 }
 
-impl Buffer {
+impl<K: BufferKindMarker> Buffer<'static, K> {
+    /// Re-enter branded code: one runtime identity check against
+    /// `device`, then the buffer carries that device's brand.
+    ///
+    /// # Errors
+    /// The buffer was created on a different device.
+    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<Buffer<'d, K>> {
+        self.check_runtime(device.runtime())?;
+        Ok(Buffer::from_shared(self.shared))
+    }
+}
+
+impl Buffer<'_> {
     pub(in super::super) fn create(runtime: &Runtime, desc: &BufferDesc<'_>) -> Result<Self> {
         Self::create_with(runtime, desc, None, SlotPolicy::Wait)
     }
@@ -147,8 +172,8 @@ impl Buffer {
     }
 }
 
-impl<K: BufferKindMarker> Buffer<K> {
-    pub(in super::super) fn raw(&self) -> u64 {
+impl<'d, K: BufferKindMarker> Buffer<'d, K> {
+    pub(in super::super) fn raw(&self) -> BufferHandle {
         self.shared.owned.handle
     }
 
@@ -210,7 +235,7 @@ impl<K: BufferKindMarker> Buffer<K> {
     /// Bindless id for `access`; `None` for invalid combinations.
     /// `Read` is SRV (`Broadcast` CBV); `Write`/`ReadWrite` are UAV.
     #[must_use]
-    pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId> {
+    pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId<'d>> {
         let (category, index) = match (self.shared.kind.kind(), access) {
             (BufferKind::Broadcast, ResourceAccess::Read) => {
                 (ResourceCategory::Broadcast, self.shared.cbv)
@@ -238,48 +263,48 @@ impl<K: BufferKindMarker> Buffer<K> {
     }
 }
 
-impl Buffer {
+impl<'d> Buffer<'d> {
     /// Prove scattered kind once; `None` for broadcast buffers.
     #[must_use]
-    pub fn into_scattered(self) -> Option<Buffer<ScatteredKind>> {
+    pub fn into_scattered(self) -> Option<Buffer<'d, ScatteredKind>> {
         (self.kind() == BufferKind::Scattered).then(|| Buffer::from_shared(self.shared))
     }
 
     /// Prove broadcast kind once; `None` for scattered buffers.
     #[must_use]
-    pub fn into_broadcast(self) -> Option<Buffer<BroadcastKind>> {
+    pub fn into_broadcast(self) -> Option<Buffer<'d, BroadcastKind>> {
         (self.kind() == BufferKind::Broadcast).then(|| Buffer::from_shared(self.shared))
     }
 }
 
-impl Buffer<ScatteredKind> {
+impl<'d> Buffer<'d, ScatteredKind> {
     /// SRV id; `None` only if no slot is assigned.
     #[must_use]
-    pub fn read_id(&self) -> Option<BindlessId<ScatteredCategory, ReadAccess>> {
+    pub fn read_id(&self) -> Option<BindlessId<'d, ScatteredCategory, ReadAccess>> {
         self.bindless_id(ResourceAccess::Read)
             .map(super::common::BindlessId::retype)
     }
 
     /// UAV write id; `None` only if no slot is assigned.
     #[must_use]
-    pub fn write_id(&self) -> Option<BindlessId<ScatteredCategory, WriteAccess>> {
+    pub fn write_id(&self) -> Option<BindlessId<'d, ScatteredCategory, WriteAccess>> {
         self.bindless_id(ResourceAccess::Write)
             .map(super::common::BindlessId::retype)
     }
 
     /// UAV read-write id; `None` only if no slot is assigned.
     #[must_use]
-    pub fn read_write_id(&self) -> Option<BindlessId<ScatteredCategory, ReadWriteAccess>> {
+    pub fn read_write_id(&self) -> Option<BindlessId<'d, ScatteredCategory, ReadWriteAccess>> {
         self.bindless_id(ResourceAccess::ReadWrite)
             .map(super::common::BindlessId::retype)
     }
 }
 
-impl Buffer<BroadcastKind> {
+impl<'d> Buffer<'d, BroadcastKind> {
     /// CBV id; `None` only if no slot is assigned. Broadcast
     /// buffers have no write id: that form does not exist.
     #[must_use]
-    pub fn read_id(&self) -> Option<BindlessId<BroadcastCategory, ReadAccess>> {
+    pub fn read_id(&self) -> Option<BindlessId<'d, BroadcastCategory, ReadAccess>> {
         self.bindless_id(ResourceAccess::Read)
             .map(super::common::BindlessId::retype)
     }

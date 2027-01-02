@@ -1,7 +1,7 @@
 use super::super::cast::saturating_u32;
 use super::super::pso_cache;
 use super::super::types::{self, AdapterCaps, LogicalDevice};
-use super::super::{DeviceHandle, Dx12State};
+use super::super::{ContextHandle, DeviceHandle, Dx12State};
 use crate::sync::RwLockExt;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -344,8 +344,7 @@ pub(in crate::backend::dx12) fn create(
     let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
         .context("Failed to create fence")?;
 
-    let handle = state.devices.next_handle;
-    state.devices.next_handle += 1;
+    let handle = DeviceHandle::alloc(&mut state.devices.next_handle);
 
     let pso_identity = pso_cache::PsoCacheIdentity {
         driver_version: unsafe { adapter.adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
@@ -432,8 +431,7 @@ pub(in crate::backend::dx12) fn create(
         }),
     );
 
-    let owner_id = state.contexts.next_id;
-    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    let owner_id = ContextHandle::alloc(&mut state.contexts.next_id);
     let ld = state
         .devices
         .logical

@@ -42,23 +42,23 @@ impl ResourceTables {
     pub(in crate::backend::metal) fn new() -> Self {
         Self {
             buffers: crate::observer::ObservableTable::with_scope(|b| b.device_handle),
-            next_buffer_handle: 1,
+            next_buffer_handle: BufferHandle::from_raw(1),
             shaders: HashMap::new(),
-            next_shader_handle: 1,
+            next_shader_handle: ShaderHandle::from_raw(1),
             pipelines: HashMap::new(),
-            next_pipeline_handle: 1,
+            next_pipeline_handle: PipelineHandle::from_raw(1),
             compute_pipelines: HashMap::new(),
-            next_compute_pipeline_handle: 1,
+            next_compute_pipeline_handle: ComputePipelineHandle::from_raw(1),
             render_targets: HashMap::new(),
-            next_render_target_handle: 1,
+            next_render_target_handle: RenderTargetHandle::from_raw(1),
             surfaces: HashMap::new(),
-            next_surface_handle: 1,
+            next_surface_handle: SurfaceHandle::from_raw(1),
             textures: crate::observer::ObservableTable::with_scope(|t| t.device_handle),
-            next_texture_handle: 1,
+            next_texture_handle: TextureHandle::from_raw(1),
             samplers: HashMap::new(),
-            next_sampler_handle: 1,
+            next_sampler_handle: SamplerHandle::from_raw(1),
             accels: crate::observer::ObservableTable::with_scope(|a| a.device_handle),
-            next_accel_handle: 1,
+            next_accel_handle: AccelerationStructureHandle::from_raw(1),
         }
     }
 }
@@ -67,7 +67,7 @@ impl DeviceState {
     pub(in crate::backend::metal) fn new() -> Self {
         Self {
             logical: HashMap::new(),
-            next_handle: 1,
+            next_handle: DeviceHandle::from_raw(1),
         }
     }
 }
@@ -76,7 +76,7 @@ impl ContextState {
     pub(in crate::backend::metal) fn new() -> Self {
         Self {
             map: HashMap::new(),
-            next_id: 1,
+            next_id: super::super::ContextHandle::from_raw(1),
         }
     }
 }

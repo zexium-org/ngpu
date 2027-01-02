@@ -19,7 +19,7 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
     for _ in 0..THREADS {
         let device = gpu.device.clone();
         handles.push(std::thread::spawn(move || {
-            let mut kept: Vec<Buffer> = Vec::new();
+            let mut kept: Vec<Buffer<'static>> = Vec::new();
             for index in 0..BUFFERS_PER_THREAD {
                 let buffer = device
                     .create_buffer(&BufferDesc {
@@ -39,7 +39,7 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
             kept
         }));
     }
-    let mut kept: Vec<Buffer> = Vec::new();
+    let mut kept: Vec<Buffer<'static>> = Vec::new();
     for handle in handles {
         kept.extend(handle.join().expect("worker thread panicked"));
     }

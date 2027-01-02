@@ -8,11 +8,11 @@ use crate::types::{Extent2D, MipLevels, TextureKindDesc};
 mod a;
 mod b;
 
-pub(super) fn device() -> Result<Device> {
+pub(super) fn device() -> Result<Device<'static>> {
     Ok(Device::new((*crate::test_support::mock_runtime()).clone())?.0)
 }
 
-pub(super) fn buffer(device: &Device, size: u64) -> Result<Buffer> {
+pub(super) fn buffer(device: &Device<'static>, size: u64) -> Result<Buffer<'static>> {
     device.create_buffer(&BufferDesc {
         label: None,
         size: std::num::NonZeroU64::new(size).unwrap_or(std::num::NonZeroU64::MIN),
@@ -25,10 +25,10 @@ pub(super) fn buffer(device: &Device, size: u64) -> Result<Buffer> {
 }
 
 pub(super) fn mip_texture(
-    device: &Device,
+    device: &Device<'static>,
     kind: TextureKindDesc,
     mip_levels: MipLevels,
-) -> Result<Texture> {
+) -> Result<Texture<'static>> {
     device.create_texture(&crate::api::TextureDesc {
         label: None,
         extent: Extent2D::new(
@@ -41,7 +41,7 @@ pub(super) fn mip_texture(
     })
 }
 
-pub(super) fn scattered_pipeline(device: &Device) -> Result<ComputePipeline> {
+pub(super) fn scattered_pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static>> {
     let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
@@ -55,10 +55,10 @@ pub(super) fn scattered_pipeline(device: &Device) -> Result<ComputePipeline> {
 }
 
 pub(super) fn record_binding(
-    device: &Device,
-    pipeline: &ComputePipeline,
-    id: BindlessId,
-) -> Result<CommandBuffer> {
+    device: &Device<'static>,
+    pipeline: &ComputePipeline<'static>,
+    id: BindlessId<'static>,
+) -> Result<CommandBuffer<'static>> {
     let mut encoder = device.create_command_encoder(None);
     {
         let pass = encoder.begin_compute_pass(None);
@@ -73,6 +73,8 @@ pub(super) fn record_binding(
     encoder.finish()
 }
 
-pub(super) fn device_with(validation: crate::validation_env::Validation) -> Result<Device> {
+pub(super) fn device_with(
+    validation: crate::validation_env::Validation,
+) -> Result<Device<'static>> {
     Ok(Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?.0)
 }

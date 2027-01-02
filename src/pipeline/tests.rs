@@ -11,7 +11,7 @@ fn create_test_device() -> Runtime {
     Runtime::from_backend(Box::new(MockBackend::new())).unwrap()
 }
 
-fn create_test_shader(device: &Runtime) -> ShaderModule {
+fn create_test_shader(device: &Runtime) -> ShaderModule<'static> {
     ShaderModule::from_slang(
         device,
         r#"
@@ -68,7 +68,7 @@ fn test_simple_pipeline_creation() {
     )
     .unwrap();
 
-    assert!(pipeline.handle > 0);
+    assert!(pipeline.handle.raw() > 0);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn test_pipeline_with_blend() {
         )
         .unwrap();
 
-        assert!(pipeline.handle > 0);
+        assert!(pipeline.handle.raw() > 0);
     }
 }
 
@@ -115,7 +115,7 @@ fn test_pipeline_with_custom_format() {
     )
     .unwrap();
 
-    assert!(pipeline.handle > 0);
+    assert!(pipeline.handle.raw() > 0);
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn test_pipeline_with_topology() {
     )
     .unwrap();
 
-    assert!(pipeline.handle > 0);
+    assert!(pipeline.handle.raw() > 0);
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn test_pipeline_with_depth_stencil() {
     )
     .unwrap();
 
-    assert!(pipeline.handle > 0);
+    assert!(pipeline.handle.raw() > 0);
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn test_pipeline_with_vertex_layout() {
         },
     )
     .unwrap();
-    assert!(pipeline_2d.handle > 0);
+    assert!(pipeline_2d.handle.raw() > 0);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn test_pipeline_different_vertex_fragment_shaders() {
     )
     .unwrap();
 
-    assert!(pipeline.handle > 0);
+    assert!(pipeline.handle.raw() > 0);
 }
 
 #[test]
@@ -270,6 +270,7 @@ fn test_mesh_pipeline_creation() {
     let shader = create_test_shader(&device);
     let pipeline = MeshPipeline::new(
         &device,
+        crate::api::brand::MeshShadersCap::new(device.bindless_device_id()),
         &MeshPipelineDesc {
             mesh: &shader.view().unwrap(),
             fragment: &shader.view().unwrap(),
@@ -279,5 +280,5 @@ fn test_mesh_pipeline_creation() {
         },
     )
     .unwrap();
-    assert!(pipeline.handle > 0);
+    assert!(pipeline.handle.raw() > 0);
 }

@@ -16,7 +16,7 @@ pub(in crate::backend::dx12) fn prepare_present_work(
     submit_tv: u64,
 ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
     let surface_handle = frame.surface;
-    let image_index = usize::try_from(frame.image)?;
+    let image_index = usize::try_from(frame.image.raw() - 1)?;
     let present_slot = frame.present_slot as usize;
 
     if let Some(s) = state.resources.surfaces.get_mut(&surface_handle) {
@@ -104,7 +104,7 @@ pub(in crate::backend::dx12) fn finish_present(
 ) -> Result<u64> {
     let surface_handle = finish.frame.surface;
     let present_slot = finish.frame.present_slot as usize;
-    let image_index = u32::try_from(finish.frame.image)?;
+    let image_index = u32::try_from(finish.frame.image.raw() - 1)?;
     let ctx = finish.frame.context;
 
     if finish.return_fence > 0

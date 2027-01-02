@@ -87,17 +87,17 @@ mod barrier_lowering_tests {
     fn dedupe_unions_same_resource_entries() {
         let barriers = [
             ResourceBarrier {
-                resource: BarrierResource::Buffer(1),
+                resource: BarrierResource::Buffer(crate::handles::BufferHandle::from_raw(1)),
                 before: Usage::COMPUTE_STORAGE_WRITE,
                 after: Usage::FRAGMENT_SAMPLED_READ,
             },
             ResourceBarrier {
-                resource: BarrierResource::Texture(2),
+                resource: BarrierResource::Texture(crate::handles::TextureHandle::from_raw(2)),
                 before: Usage::COPY_WRITE,
                 after: Usage::COMPUTE_SAMPLED_READ,
             },
             ResourceBarrier {
-                resource: BarrierResource::Buffer(1),
+                resource: BarrierResource::Buffer(crate::handles::BufferHandle::from_raw(1)),
                 before: Usage::COPY_WRITE,
                 after: Usage::INDIRECT_READ,
             },

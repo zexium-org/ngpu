@@ -29,13 +29,16 @@ const GRID_WIDTH: u32 = 128;
 const GRID_HEIGHT: u32 = 128;
 const CELL_COUNT: u32 = GRID_WIDTH * GRID_HEIGHT;
 
-fn binding(buffer: &Buffer, access: ResourceAccess) -> Result<BindlessId> {
+fn binding(buffer: &Buffer<'static>, access: ResourceAccess) -> Result<BindlessId<'static>> {
     buffer
         .bindless_id(access)
         .ok_or_else(|| NgpuError::Validation(format!("cell buffer has no {access:?} binding")))
 }
 
-const fn write_to_read(buffer: &Buffer, after: BufferUse) -> ResourceBarrier<'_> {
+const fn write_to_read<'a>(
+    buffer: &'a Buffer<'static>,
+    after: BufferUse,
+) -> ResourceBarrier<'a, 'static> {
     ResourceBarrier::Buffer {
         buffer,
         before: BufferUse::COMPUTE_STORAGE_WRITE,
@@ -142,13 +145,13 @@ struct App {
 
 struct RenderState {
     window: Option<Arc<Window>>,
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    compute_pipeline: ComputePipeline,
-    render_pipeline: RenderPipeline,
-    read_cells: Buffer,
-    write_cells: Buffer,
+    compute_pipeline: ComputePipeline<'static>,
+    render_pipeline: RenderPipeline<'static>,
+    read_cells: Buffer<'static>,
+    write_cells: Buffer<'static>,
     frame_count: u32,
     last_update: std::time::Instant,
     start_time: std::time::Instant,

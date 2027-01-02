@@ -160,9 +160,9 @@ fn slot_policy_wait_retries_after_blockers_retire() {
                 Ok(7)
             }
         },
-        || vec![(3, 9)],
+        || vec![(crate::handles::ContextHandle::from_raw(3), 9)],
         |blockers| {
-            assert_eq!(blockers, [(3, 9)]);
+            assert_eq!(blockers, [(crate::handles::ContextHandle::from_raw(3), 9)]);
             waits.set(waits.get() + 1);
             Ok(())
         },
@@ -214,14 +214,14 @@ fn slot_policy_try_reports_retry_after_without_waiting() {
             Err(anyhow::Error::new(SlotExhaustion {
                 category: SlotCategory::CbvSrvUav,
                 needed: 1,
-                blockers: vec![(3, 9)],
+                blockers: vec![(crate::handles::ContextHandle::from_raw(3), 9)],
             })
             .context("creating buffer"))
         },
         || panic!("marker blockers win over the scan"),
         |_| panic!("try form never waits"),
         |blockers| {
-            assert_eq!(blockers, [(3, 9)]);
+            assert_eq!(blockers, [(crate::handles::ContextHandle::from_raw(3), 9)]);
             vec![SubmissionIndex::new(5, 9)]
         },
     )

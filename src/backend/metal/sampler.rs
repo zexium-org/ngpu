@@ -18,8 +18,7 @@ pub(super) fn create(
         .get(&device_handle)
         .context("Invalid device handle")?;
 
-    let handle = state.resources.next_sampler_handle;
-    state.resources.next_sampler_handle += 1;
+    let handle = SamplerHandle::alloc(&mut state.resources.next_sampler_handle);
 
     // Slot first: exhaustion errors before any native object exists, and a
     // native failure below returns the slot (never encoded, never bound).

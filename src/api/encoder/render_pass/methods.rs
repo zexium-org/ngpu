@@ -7,7 +7,7 @@ use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
 use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, ScissorRect, WorkgroupCount};
 
-impl<'a, S, const N: usize> RenderPass<'a, S, N> {
+impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
     /// Declare resources the next draw touches.
     ///
     /// Barriers derive and insert before pass begin at submit. Consumed by
@@ -16,7 +16,7 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
     /// need separate passes. Attachments record automatically and must not
     /// be declared (feedback loop). Declare vertex/index buffers as
     /// `BufferUse::VERTEX_FETCH`/`BufferUse::INDEX_FETCH`.
-    pub fn declare_uses(&mut self, uses: &[ResourceUse<'_>]) {
+    pub fn declare_uses(&mut self, uses: &[ResourceUse<'_, 'd>]) {
         // Feedback loop: reject declaring own color attachments for shader
         // read/write. Attachment-kind declarations are allowed for pre-pass
         // derivation. Depth is not exposed as a texture, so it cannot be
@@ -64,7 +64,10 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
         self.inner.declared_uses.append(&mut self.inner.staged_uses);
     }
 
-    pub fn set_pipeline(mut self, pipeline: &RenderPipeline) -> RenderPass<'a, Bound<Raster>> {
+    pub fn set_pipeline(
+        mut self,
+        pipeline: &RenderPipeline<'d>,
+    ) -> RenderPass<'a, 'd, Bound<Raster>> {
         let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
         if !self.inner.encoder.check(outcome) {
             return self.transition();
@@ -115,15 +118,15 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
     /// only device identity and proof identity validate here.
     pub fn set_pipeline_proven(
         mut self,
-        pipeline: &RenderPipelineN<N>,
-        proof: &PassProof<N>,
-    ) -> RenderPass<'a, Bound<Raster>, N> {
+        pipeline: &RenderPipelineN<'d, N>,
+        proof: &PassProof<'d, N>,
+    ) -> RenderPass<'a, 'd, Bound<Raster>, N> {
         let pipeline = pipeline.as_erased();
         let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
         if !self.inner.encoder.check(outcome) {
             return self.transition();
         }
-        if proof.pipeline_raw != pipeline.raw() || proof.target_raw != self.inner.target {
+        if proof.pipeline_raw != pipeline.raw() || self.inner.target != Some(proof.target_raw) {
             self.inner
                 .encoder
                 .fail_validation("pass proof was minted for a different target or pipeline");
@@ -139,7 +142,10 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
         self.transition()
     }
 
-    pub fn set_mesh_pipeline(mut self, pipeline: &MeshPipeline) -> RenderPass<'a, Bound<Mesh>> {
+    pub fn set_mesh_pipeline(
+        mut self,
+        pipeline: &MeshPipeline<'d>,
+    ) -> RenderPass<'a, 'd, Bound<Mesh>> {
         let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
         if !self.inner.encoder.check(outcome) {
             return self.transition();
@@ -212,7 +218,7 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
 
     /// Bind the vertex buffer. Pipelines declare one interleaved
     /// vertex binding on every backend, so there is no slot to pick.
-    pub fn set_vertex_buffer(&mut self, buffer: &Buffer, offset: u64) {
+    pub fn set_vertex_buffer(&mut self, buffer: &Buffer<'d>, offset: u64) {
         if !self.inner.encoder.check_buffer(buffer) {
             return;
         }
@@ -230,7 +236,7 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
         });
     }
 
-    pub fn set_index_buffer(&mut self, buffer: &Buffer, offset: u64, format: IndexFormat) {
+    pub fn set_index_buffer(&mut self, buffer: &Buffer<'d>, offset: u64, format: IndexFormat) {
         if !self.inner.encoder.check_buffer(buffer) {
             return;
         }
@@ -250,7 +256,7 @@ impl<'a, S, const N: usize> RenderPass<'a, S, N> {
     }
 }
 
-impl<K, const C: usize> RenderPass<'_, Bound<K>, C> {
+impl<'d, K, const C: usize> RenderPass<'_, 'd, Bound<K>, C> {
     /// Set push constants (user words); empty records nothing. The
     /// word count is capped by [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
@@ -262,7 +268,11 @@ impl<K, const C: usize> RenderPass<'_, Bound<K>, C> {
     /// Foreign, kind-mismatched, or expired ids are validation errors
     /// returned by
     /// [`super::super::CommandEncoder::finish`](super::super::CommandEncoder::finish).
-    pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
+    pub fn set_bindings<const N: usize>(
+        &mut self,
+        resources: &[BindlessId<'d>],
+        words: PushWords<N>,
+    ) {
         self.bind(resources, words.as_slice());
     }
 
@@ -270,11 +280,11 @@ impl<K, const C: usize> RenderPass<'_, Bound<K>, C> {
     /// order plus its push words, exactly as [`Self::set_bindings`]
     /// with those resources and words. Neither updating the set nor
     /// applying it reallocates; an empty set records nothing.
-    pub fn set_binding_set<const N: usize>(&mut self, set: &BindingSet<N>) {
+    pub fn set_binding_set<const N: usize>(&mut self, set: &BindingSet<'d, N>) {
         self.bind(set.resources(), set.words());
     }
 
-    fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {
+    fn bind(&mut self, resources: &[BindlessId<'d>], words: &[u32]) {
         let inner = &mut self.inner;
         if !inner.encoder.check_user_words(words)
             || !inner.encoder.validate_bindings(resources, &inner.expected)
@@ -294,7 +304,7 @@ impl<K, const C: usize> RenderPass<'_, Bound<K>, C> {
     }
 }
 
-impl<const N: usize> RenderPass<'_, Bound<Mesh>, N> {
+impl<const N: usize> RenderPass<'_, '_, Bound<Mesh>, N> {
     /// Dispatch mesh workgroups. Each dimension is a
     /// [`WorkgroupCount`]; the Vulkan backend additionally checks
     /// queried mesh limits.
@@ -308,7 +318,7 @@ impl<const N: usize> RenderPass<'_, Bound<Mesh>, N> {
     }
 }
 
-impl<const N: usize> RenderPass<'_, Bound<Raster>, N> {
+impl<const N: usize> RenderPass<'_, '_, Bound<Raster>, N> {
     /// Non-indexed draw.
     pub fn draw(&mut self, vertices: DrawRange, instances: DrawRange) {
         self.consume_declared_uses(DrawKind::Draw);

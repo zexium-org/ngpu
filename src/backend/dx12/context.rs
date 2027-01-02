@@ -61,8 +61,7 @@ pub(super) fn create(state: &mut Dx12State, device: DeviceHandle) -> Result<Cont
         },
     ));
 
-    let id = state.contexts.next_id;
-    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    let id = ContextHandle::alloc(&mut state.contexts.next_id);
 
     let frame_table = super::frame_table::init_context(state, device, &ld);
     let last_submitted_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));

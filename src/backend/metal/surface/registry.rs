@@ -16,8 +16,7 @@ pub(super) fn register_surface_texture(
     format: TextureFormat,
     bindless_slot: u32,
 ) -> Result<TextureHandle> {
-    let handle = state.resources.next_texture_handle;
-    state.resources.next_texture_handle += 1;
+    let handle = TextureHandle::alloc(&mut state.resources.next_texture_handle);
 
     let texture_owned = objc2::Message::retain(texture);
 

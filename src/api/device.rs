@@ -1,6 +1,9 @@
 //! Resource and pipeline creation entry point.
 
 use super::Result;
+use super::brand::{
+    AccelCap, Brand, ExternalTextureCap, MeshShadersCap, RayQueryCap, RayTracingPipelinesCap,
+};
 use super::encoder::{CommandBuffer, CommandEncoder};
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use super::pipeline_cache::PipelineCache;
@@ -38,34 +41,124 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// fairness guarantee; a blocked creator races other creators for
 /// freed slots and may wait through several retirements.
 #[derive(Clone)]
-pub struct Device {
+pub struct Device<'d> {
     runtime: Runtime,
+    _brand: Brand<'d>,
     /// Lazily created, shared across clones.
-    mip_pipeline: Arc<OnceLock<ComputePipeline>>,
+    mip_pipeline: Arc<OnceLock<ComputePipeline<'d>>>,
     /// Interned samplers by descriptor, weakly held: an entry
     /// lives only while some clone of its sampler does.
     samplers: Arc<Mutex<HashMap<SamplerKey, WeakSampler>>>,
     /// Descriptor-keyed pipeline cache, shared across clones;
     /// retains nothing until the caller sets its capacity.
-    pipeline_cache: PipelineCache,
+    pipeline_cache: PipelineCache<'d>,
 }
 
-impl Device {
-    /// Create a device and its submission [`Queue`] from `runtime`.
+impl<'d> Device<'d> {
+    /// Create a device and its submission [`Queue`] from `runtime`,
+    /// issuing a fresh brand `'d` for the closure: every resource
+    /// created inside carries `'d`, and no branded value can escape
+    /// (return erased `'static` forms via `erase()` to keep them).
+    /// This is the primary entry point; mixing resources of two
+    /// devices is a compile error inside it.
     ///
     /// # Errors
     /// Submission-context creation fails.
-    pub fn new(runtime: Runtime) -> Result<(Self, Queue)> {
+    pub fn with<R>(
+        runtime: Runtime,
+        f: impl for<'brand> FnOnce(Device<'brand>, Queue<'brand>) -> R,
+    ) -> Result<R> {
+        let (device, queue) = Self::new_branded(runtime)?;
+        Ok(f(device, queue))
+    }
+
+    /// Create an erased device/queue pair (`'static` brand).
+    ///
+    /// Erased values from different devices share the `'static`
+    /// brand, so identity is checked at runtime wherever they are
+    /// used. Prefer [`Self::with`]; use this only where values
+    /// must outlive a closure, and re-enter branded code with
+    /// `try_brand`.
+    ///
+    /// # Errors
+    /// Submission-context creation fails.
+    pub fn new(runtime: Runtime) -> Result<(Device<'static>, Queue<'static>)> {
+        Self::new_branded(runtime)
+    }
+
+    fn new_branded<'e>(runtime: Runtime) -> Result<(Device<'e>, Queue<'e>)> {
         let context = runtime.create_context()?;
         Ok((
-            Self {
+            Device {
                 pipeline_cache: PipelineCache::new(runtime.clone()),
                 runtime,
+                _brand: Brand::new(),
                 mip_pipeline: Arc::new(OnceLock::new()),
                 samplers: Arc::new(Mutex::new(HashMap::new())),
             },
             Queue::new(context),
         ))
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used.
+    #[must_use]
+    pub fn erase(self) -> Device<'static> {
+        Device {
+            runtime: self.runtime,
+            _brand: Brand::new(),
+            mip_pipeline: Arc::new(OnceLock::new()),
+            samplers: self.samplers,
+            pipeline_cache: self.pipeline_cache.erase(),
+        }
+    }
+
+    fn features(&self) -> crate::runtime::RuntimeFeatures {
+        self.runtime.capabilities().features
+    }
+
+    /// Capability token for inline ray queries, if supported.
+    #[must_use]
+    pub fn require_ray_query(&self) -> Option<RayQueryCap<'d>> {
+        self.features()
+            .contains(crate::runtime::RuntimeFeatures::RAY_QUERY)
+            .then(|| RayQueryCap::new(self.runtime.bindless_device_id()))
+    }
+
+    /// Capability token for ray-tracing pipelines, if supported.
+    #[must_use]
+    pub fn require_ray_tracing_pipelines(&self) -> Option<RayTracingPipelinesCap<'d>> {
+        self.features()
+            .contains(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES)
+            .then(|| RayTracingPipelinesCap::new(self.runtime.bindless_device_id()))
+    }
+
+    /// Capability token for mesh shaders, if supported.
+    #[must_use]
+    pub fn require_mesh_shaders(&self) -> Option<MeshShadersCap<'d>> {
+        self.features()
+            .contains(crate::runtime::RuntimeFeatures::MESH_SHADERS)
+            .then(|| MeshShadersCap::new(self.runtime.bindless_device_id()))
+    }
+
+    /// Capability token for external texture import, if supported.
+    #[must_use]
+    pub fn require_external_texture(&self) -> Option<ExternalTextureCap<'d>> {
+        self.features()
+            .contains(crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE)
+            .then(|| ExternalTextureCap::new(self.runtime.bindless_device_id()))
+    }
+
+    /// Capability token for acceleration structures: ray query,
+    /// ray-tracing pipelines, or both.
+    #[must_use]
+    pub fn require_accel(&self) -> Option<AccelCap<'d>> {
+        self.features()
+            .intersects(
+                crate::runtime::RuntimeFeatures::RAY_QUERY
+                    | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
+            )
+            .then(|| AccelCap::new(self.runtime.bindless_device_id()))
     }
 
     #[must_use]
@@ -77,7 +170,7 @@ impl Device {
     ///
     /// # Errors
     /// `size` is 0 or backend creation fails.
-    pub fn create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer> {
+    pub fn create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer<'d>> {
         Buffer::create(&self.runtime, desc)
     }
 
@@ -88,7 +181,7 @@ impl Device {
     /// `size` is 0, slots are exhausted
     /// ([`crate::api::NgpuError::SlotExhausted`]), or backend creation
     /// fails.
-    pub fn try_create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer> {
+    pub fn try_create_buffer(&self, desc: &BufferDesc<'_>) -> Result<Buffer<'d>> {
         Buffer::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
     }
 
@@ -102,7 +195,7 @@ impl Device {
         count: std::num::NonZeroU64,
         placement: crate::types::MemoryPlacement,
         usage: crate::types::BufferUsage,
-    ) -> Result<Buffer<ScatteredKind>> {
+    ) -> Result<Buffer<'d, ScatteredKind>> {
         let stride = u64::try_from(T::gpu_element_stride())
             .map_err(|e| NgpuError::Validation(e.to_string()))?;
         let size = count
@@ -136,7 +229,7 @@ impl Device {
         &self,
         placement: crate::types::BroadcastPlacement,
         usage: crate::types::BufferUsage,
-    ) -> Result<Buffer<BroadcastKind>> {
+    ) -> Result<Buffer<'d, BroadcastKind>> {
         let size = std::num::NonZeroU64::new(
             u64::try_from(T::gpu_element_stride())
                 .map_err(|e| NgpuError::Validation(e.to_string()))?,
@@ -161,7 +254,7 @@ impl Device {
     ///
     /// # Errors
     /// `contents` is empty, or creation/write fails.
-    pub fn create_buffer_init_sync(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
+    pub fn create_buffer_init_sync(&self, desc: &BufferInitDesc<'_>) -> Result<Buffer<'d>> {
         let size = std::num::NonZeroU64::new(
             u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?,
         )
@@ -185,7 +278,7 @@ impl Device {
     /// # Errors
     /// Backend creation fails. (An sRGB storage texture cannot be
     /// expressed: storage kinds carry `StorageFormat`.)
-    pub fn create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
+    pub fn create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture<'d>> {
         Texture::create(&self.runtime, desc)
     }
 
@@ -195,7 +288,7 @@ impl Device {
     /// # Errors
     /// As [`Self::create_texture`], plus
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
-    pub fn try_create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture> {
+    pub fn try_create_texture(&self, desc: &TextureDesc<'_>) -> Result<Texture<'d>> {
         Texture::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
     }
 
@@ -209,9 +302,10 @@ impl Device {
     /// `EXTERNAL_TEXTURE` unsupported or import fails.
     pub fn import_texture(
         &self,
+        cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, 1>,
-    ) -> Result<Texture<InterpolatedKind>> {
-        self.import_texture_with_policy(desc, SlotPolicy::Wait)
+    ) -> Result<Texture<'d, InterpolatedKind>> {
+        self.import_texture_with_policy(cap, desc, SlotPolicy::Wait)
     }
 
     /// Import an external image without blocking on slot
@@ -222,18 +316,20 @@ impl Device {
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
     pub fn try_import_texture(
         &self,
+        cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, 1>,
-    ) -> Result<Texture<InterpolatedKind>> {
-        self.import_texture_with_policy(desc, SlotPolicy::Try)
+    ) -> Result<Texture<'d, InterpolatedKind>> {
+        self.import_texture_with_policy(cap, desc, SlotPolicy::Try)
     }
 
     fn import_texture_with_policy(
         &self,
+        cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, 1>,
         policy: SlotPolicy,
-    ) -> Result<Texture<InterpolatedKind>> {
+    ) -> Result<Texture<'d, InterpolatedKind>> {
         // Exactly one plane is enforced by the descriptor type.
-        let [texture] = Texture::import_planes_with_policy(&self.runtime, desc, policy)?;
+        let [texture] = Texture::import_planes_with_policy(&self.runtime, cap, desc, policy)?;
         texture
             .into_interpolated()
             .ok_or_else(|| NgpuError::Validation("imported texture is not interpolated".to_owned()))
@@ -242,9 +338,10 @@ impl Device {
     /// Import an external image as one texture per plane.
     pub(crate) fn import_planes<const PLANES: usize>(
         &self,
+        cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, PLANES>,
-    ) -> Result<[Texture; PLANES]> {
-        Texture::import_planes(&self.runtime, desc)
+    ) -> Result<[Texture<'d>; PLANES]> {
+        Texture::import_planes(&self.runtime, cap, desc)
     }
 
     /// Create a sampler, interned by descriptor: while any clone
@@ -254,7 +351,7 @@ impl Device {
     ///
     /// # Errors
     /// Backend creation fails.
-    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
+    pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler<'d>> {
         self.create_sampler_with_policy(desc, SlotPolicy::Wait)
     }
 
@@ -265,7 +362,7 @@ impl Device {
     /// # Errors
     /// Slots are exhausted ([`crate::api::NgpuError::SlotExhausted`]) or
     /// backend creation fails.
-    pub fn try_create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
+    pub fn try_create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler<'d>> {
         self.create_sampler_with_policy(desc, SlotPolicy::Try)
     }
 
@@ -273,7 +370,7 @@ impl Device {
         &self,
         desc: &SamplerDesc,
         policy: SlotPolicy,
-    ) -> Result<Sampler> {
+    ) -> Result<Sampler<'d>> {
         let key = SamplerKey::from_desc(desc);
         let interned = self
             .samplers
@@ -304,7 +401,7 @@ impl Device {
     ///
     /// # Errors
     /// Compilation fails.
-    pub fn create_shader(&self, desc: &ShaderDesc<'_>) -> Result<ShaderModule> {
+    pub fn create_shader(&self, desc: &ShaderDesc<'_>) -> Result<ShaderModule<'d>> {
         tracing::trace!(label = ?desc.label, "creating shader");
         ShaderModule::from_slang_with_gpu_types(&self.runtime, desc.source, desc.gpu_types)
     }
@@ -317,7 +414,7 @@ impl Device {
     pub fn create_shader_as<S: crate::shader::ShaderStage>(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<S>> {
+    ) -> Result<ShaderModule<'d, S>> {
         self.create_shader(desc)?.view()
     }
 
@@ -328,7 +425,7 @@ impl Device {
     pub fn create_compute_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::ComputeStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::ComputeStage>> {
         self.create_shader_as(desc)
     }
 
@@ -339,7 +436,7 @@ impl Device {
     pub fn create_vertex_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::VertexStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::VertexStage>> {
         self.create_shader_as(desc)
     }
 
@@ -350,7 +447,7 @@ impl Device {
     pub fn create_fragment_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::FragmentStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::FragmentStage>> {
         self.create_shader_as(desc)
     }
 
@@ -361,7 +458,7 @@ impl Device {
     pub fn create_mesh_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::MeshStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::MeshStage>> {
         self.create_shader_as(desc)
     }
 
@@ -372,7 +469,7 @@ impl Device {
     pub fn create_amplification_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::AmplificationStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::AmplificationStage>> {
         self.create_shader_as(desc)
     }
 
@@ -383,7 +480,7 @@ impl Device {
     pub fn create_raygen_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::RayGenStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::RayGenStage>> {
         self.create_shader_as(desc)
     }
 
@@ -394,7 +491,7 @@ impl Device {
     pub fn create_miss_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::MissStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::MissStage>> {
         self.create_shader_as(desc)
     }
 
@@ -405,7 +502,7 @@ impl Device {
     pub fn create_closest_hit_shader(
         &self,
         desc: &ShaderDesc<'_>,
-    ) -> Result<ShaderModule<crate::shader::ClosestHitStage>> {
+    ) -> Result<ShaderModule<'d, crate::shader::ClosestHitStage>> {
         self.create_shader_as(desc)
     }
 
@@ -415,8 +512,8 @@ impl Device {
     /// Pipeline creation fails.
     pub fn create_compute_pipeline(
         &self,
-        desc: &ComputePipelineDesc<'_>,
-    ) -> Result<ComputePipeline> {
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d>> {
         ComputePipeline::create(&self.runtime, desc)
     }
 
@@ -426,10 +523,10 @@ impl Device {
     ///
     /// # Errors
     /// Signature mismatch, unknown declared slot, or creation fails.
-    pub fn create_compute_pipeline_typed<Sig: super::PipelineSignature>(
+    pub fn create_compute_pipeline_typed<Sig: super::PipelineSignature<'d>>(
         &self,
-        desc: &ComputePipelineDesc<'_>,
-    ) -> Result<ComputePipeline<Sig>> {
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d, Sig>> {
         ComputePipeline::create_typed(&self.runtime, desc)
     }
 
@@ -437,7 +534,7 @@ impl Device {
     /// retains nothing until the caller sets a capacity:
     /// `device.pipeline_cache().set_capacity(n)`.
     #[must_use]
-    pub fn pipeline_cache(&self) -> PipelineCache {
+    pub fn pipeline_cache(&self) -> PipelineCache<'d> {
         self.pipeline_cache.clone()
     }
 
@@ -449,8 +546,8 @@ impl Device {
     /// Pipeline creation fails.
     pub fn create_compute_pipeline_cached(
         &self,
-        desc: &ComputePipelineDesc<'_>,
-    ) -> Result<ComputePipeline> {
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d>> {
         self.pipeline_cache.get_or_create_compute(desc)
     }
 
@@ -463,8 +560,8 @@ impl Device {
     #[cfg(feature = "graphics")]
     pub fn create_render_pipeline_cached(
         &self,
-        desc: &super::pipeline::RenderPipelineDesc<'_>,
-    ) -> Result<super::pipeline::RenderPipeline> {
+        desc: &super::pipeline::RenderPipelineDesc<'_, 'd>,
+    ) -> Result<super::pipeline::RenderPipeline<'d>> {
         self.pipeline_cache.get_or_create_render(desc)
     }
 
@@ -475,8 +572,8 @@ impl Device {
     #[cfg(feature = "graphics")]
     pub fn create_render_pipeline(
         &self,
-        desc: &super::pipeline::RenderPipelineDesc<'_>,
-    ) -> Result<super::pipeline::RenderPipeline> {
+        desc: &super::pipeline::RenderPipelineDesc<'_, 'd>,
+    ) -> Result<super::pipeline::RenderPipeline<'d>> {
         super::pipeline::RenderPipeline::create(&self.runtime, desc)
     }
 
@@ -487,9 +584,10 @@ impl Device {
     #[cfg(feature = "graphics")]
     pub fn create_mesh_pipeline(
         &self,
-        desc: &super::pipeline::MeshPipelineDesc<'_>,
-    ) -> Result<super::pipeline::MeshPipeline> {
-        super::pipeline::MeshPipeline::create(&self.runtime, desc)
+        cap: MeshShadersCap<'d>,
+        desc: &super::pipeline::MeshPipelineDesc<'_, 'd>,
+    ) -> Result<super::pipeline::MeshPipeline<'d>> {
+        super::pipeline::MeshPipeline::create(&self.runtime, cap, desc)
     }
 
     /// Create a ray-tracing pipeline.
@@ -498,9 +596,10 @@ impl Device {
     /// Adapter lacks support or creation fails.
     pub fn create_ray_tracing_pipeline(
         &self,
-        desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_>,
-    ) -> Result<RayTracingPipeline> {
-        RayTracingPipeline::create(&self.runtime, desc)
+        cap: RayTracingPipelinesCap<'d>,
+        desc: &crate::rt_pipeline::RayTracingPipelineDesc<'_, 'd>,
+    ) -> Result<RayTracingPipeline<'d>> {
+        RayTracingPipeline::create(&self.runtime, cap, desc)
     }
 
     /// Create an offscreen render target.
@@ -511,7 +610,7 @@ impl Device {
     pub fn create_render_target(
         &self,
         desc: &super::pipeline::RenderTargetDesc,
-    ) -> Result<super::pipeline::RenderTarget> {
+    ) -> Result<super::pipeline::RenderTarget<'d>> {
         super::pipeline::RenderTarget::create(&self.runtime, desc)
     }
 
@@ -523,7 +622,7 @@ impl Device {
     pub fn create_render_target_n<const N: usize>(
         &self,
         desc: &super::pipeline::RenderTargetDescN<N>,
-    ) -> Result<super::pipeline::RenderTargetN<N>> {
+    ) -> Result<super::pipeline::RenderTargetN<'d, N>> {
         super::pipeline::RenderTargetN::create(&self.runtime, desc)
     }
 
@@ -534,8 +633,8 @@ impl Device {
     #[cfg(feature = "graphics")]
     pub fn create_render_pipeline_n<const N: usize>(
         &self,
-        desc: &super::pipeline::RenderPipelineDescN<'_, N>,
-    ) -> Result<super::pipeline::RenderPipelineN<N>> {
+        desc: &super::pipeline::RenderPipelineDescN<'_, 'd, N>,
+    ) -> Result<super::pipeline::RenderPipelineN<'d, N>> {
         super::pipeline::RenderPipelineN::create(&self.runtime, desc)
     }
 
@@ -549,7 +648,7 @@ impl Device {
     pub fn try_create_render_target(
         &self,
         desc: &super::pipeline::RenderTargetDesc,
-    ) -> Result<super::pipeline::RenderTarget> {
+    ) -> Result<super::pipeline::RenderTarget<'d>> {
         super::pipeline::RenderTarget::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
     }
 
@@ -559,12 +658,14 @@ impl Device {
     /// Adapter lacks support or sizes are invalid.
     pub fn create_blas(
         &self,
+        cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
-    ) -> Result<AccelerationStructure> {
+    ) -> Result<AccelerationStructure<'d>> {
         AccelerationStructure::blas_triangles(
             &self.runtime,
+            cap,
             max_triangles,
             max_vertices,
             vertex_stride,
@@ -579,12 +680,14 @@ impl Device {
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
     pub fn try_create_blas(
         &self,
+        cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
-    ) -> Result<AccelerationStructure> {
+    ) -> Result<AccelerationStructure<'d>> {
         AccelerationStructure::blas_triangles_with_policy(
             &self.runtime,
+            cap,
             max_triangles,
             max_vertices,
             vertex_stride,
@@ -598,9 +701,10 @@ impl Device {
     /// Adapter lacks support or `max_instances` is 0.
     pub fn create_tlas(
         &self,
+        cap: AccelCap<'d>,
         max_instances: std::num::NonZeroU32,
-    ) -> Result<AccelerationStructure> {
-        AccelerationStructure::tlas(&self.runtime, max_instances)
+    ) -> Result<AccelerationStructure<'d>> {
+        AccelerationStructure::tlas(&self.runtime, cap, max_instances)
     }
 
     /// Create a TLAS without blocking on slot exhaustion; see
@@ -611,34 +715,46 @@ impl Device {
     /// [`crate::api::NgpuError::SlotExhausted`] instead of waiting.
     pub fn try_create_tlas(
         &self,
+        cap: AccelCap<'d>,
         max_instances: std::num::NonZeroU32,
-    ) -> Result<AccelerationStructure> {
-        AccelerationStructure::tlas_with_policy(&self.runtime, max_instances, SlotPolicy::Try)
+    ) -> Result<AccelerationStructure<'d>> {
+        AccelerationStructure::tlas_with_policy(&self.runtime, cap, max_instances, SlotPolicy::Try)
     }
 
-    /// Create a build-state-proven BLAS (`Blas<Unbuilt>`).
+    /// Create a build-state-proven BLAS (`Blas<'static, Unbuilt>`).
     ///
     /// # Errors
     /// As [`Self::create_blas`].
     pub fn create_blas_typed(
         &self,
+        cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
-    ) -> Result<Blas<Unbuilt>> {
-        Blas::triangles(&self.runtime, max_triangles, max_vertices, vertex_stride)
+    ) -> Result<Blas<'d, Unbuilt>> {
+        Blas::triangles(
+            &self.runtime,
+            cap,
+            max_triangles,
+            max_vertices,
+            vertex_stride,
+        )
     }
 
-    /// Create a build-state-proven TLAS (`Tlas<Unbuilt>`).
+    /// Create a build-state-proven TLAS (`Tlas<'static, Unbuilt>`).
     ///
     /// # Errors
     /// As [`Self::create_tlas`].
-    pub fn create_tlas_typed(&self, max_instances: std::num::NonZeroU32) -> Result<Tlas<Unbuilt>> {
-        Tlas::new(&self.runtime, max_instances)
+    pub fn create_tlas_typed(
+        &self,
+        cap: AccelCap<'d>,
+        max_instances: std::num::NonZeroU32,
+    ) -> Result<Tlas<'d, Unbuilt>> {
+        Tlas::new(&self.runtime, cap, max_instances)
     }
 
     /// Create a command encoder.
-    pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder {
+    pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder<'d> {
         CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))
     }
 
@@ -646,7 +762,7 @@ impl Device {
     /// recorded into one submission instead of one synchronous
     /// submit + wait per resource.
     #[must_use]
-    pub fn create_upload_batch(&self, label: Option<&str>) -> UploadBatch {
+    pub fn create_upload_batch(&self, label: Option<&str>) -> UploadBatch<'d> {
         UploadBatch {
             device: self.clone(),
             encoder: self.create_command_encoder(label),
@@ -663,12 +779,12 @@ impl Device {
 /// submissions in submission order (and by dispatches recorded
 /// after the write in the same submission via
 /// [`CommandEncoder::write_buffer`]).
-pub struct UploadBatch {
-    device: Device,
-    encoder: CommandEncoder,
+pub struct UploadBatch<'d> {
+    device: Device<'d>,
+    encoder: CommandEncoder<'d>,
 }
 
-impl UploadBatch {
+impl<'d> UploadBatch<'d> {
     /// Create a buffer and record its initial contents; size is
     /// `contents.len()`. Creation itself is pure CPU; the upload
     /// runs with the batch submission.
@@ -676,7 +792,7 @@ impl UploadBatch {
     /// # Errors
     /// `contents` is empty, or buffer creation fails. Upload
     /// validation errors surface from [`Self::finish`].
-    pub fn create_buffer_init(&mut self, desc: &BufferInitDesc<'_>) -> Result<Buffer> {
+    pub fn create_buffer_init(&mut self, desc: &BufferInitDesc<'_>) -> Result<Buffer<'d>> {
         let size = std::num::NonZeroU64::new(
             u64::try_from(desc.contents.len()).map_err(|e| NgpuError::Validation(e.to_string()))?,
         )
@@ -692,19 +808,24 @@ impl UploadBatch {
     }
 
     /// Record a host-data upload into an existing buffer.
-    pub fn write_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) {
+    pub fn write_buffer(&mut self, buffer: &Buffer<'d>, offset: u64, data: &[u8]) {
         self.encoder.write_buffer(buffer, offset, data);
     }
 
     /// Record a host-data upload into a texture mip rectangle.
-    pub fn write_texture(&mut self, texture: &Texture, data: &[u8], region: &TextureDataLayout) {
+    pub fn write_texture(
+        &mut self,
+        texture: &Texture<'d>,
+        data: &[u8],
+        region: &TextureDataLayout,
+    ) {
         self.encoder.write_texture(texture, data, region);
     }
 
     /// Record a host-data upload into a range-proven slice.
     pub fn write_slice<K: super::resource::BufferKindMarker>(
         &mut self,
-        slice: &super::range::BufferSlice<'_, K>,
+        slice: &super::range::BufferSlice<'_, 'd, K>,
         data: &[u8],
     ) {
         self.encoder.write_slice(slice, data);
@@ -713,7 +834,7 @@ impl UploadBatch {
     /// Record a host-data upload into a proven texture region.
     pub fn write_texture_region<K: super::resource::TextureKindMarker>(
         &mut self,
-        region: &super::range::TextureRegion<'_, K>,
+        region: &super::range::TextureRegion<'_, 'd, K>,
         data: &[u8],
     ) {
         self.encoder.write_texture_region(region, data);
@@ -723,7 +844,7 @@ impl UploadBatch {
     ///
     /// # Errors
     /// Returns the first invalid recording detected, if any.
-    pub fn finish(self) -> Result<CommandBuffer> {
+    pub fn finish(self) -> Result<CommandBuffer<'d>> {
         self.encoder.finish()
     }
 }
@@ -733,7 +854,7 @@ mod tests {
     use super::*;
     use crate::types::{AddressMode, FilterMode};
 
-    fn fixture() -> Device {
+    fn fixture() -> Device<'static> {
         Device::new((*crate::test_support::mock_runtime()).clone())
             .expect("mock device")
             .0

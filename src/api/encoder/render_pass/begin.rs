@@ -3,10 +3,13 @@ use super::super::passes::NoPipeline;
 use super::{ColorAttachment, RenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
 use crate::api::pipeline::{PassProof, RenderTargetN};
 use crate::backend::RenderCommand;
+use crate::handles::{RenderTargetHandle, TextureHandle};
 use crate::types::{ColorPassOps, MAX_COLOR_TARGETS, SampleCount, TextureFormat};
 
 /// Validate the descriptor; return shared target handle and slot formats.
-fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFormat>), String> {
+fn validate_colors(
+    colors: &[ColorAttachment<'_, '_>],
+) -> Result<(RenderTargetHandle, Vec<TextureFormat>), String> {
     let first = colors
         .first()
         .ok_or("render pass requires at least one color attachment")?;
@@ -39,9 +42,9 @@ fn validate_colors(colors: &[ColorAttachment<'_>]) -> Result<(u64, Vec<TextureFo
     Ok((target, formats))
 }
 
-impl CommandEncoder {
+impl<'d> CommandEncoder<'d> {
     /// Begin a render pass; dropping it finalizes the pass.
-    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>) -> RenderPass<'_> {
+    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_, 'd>) -> RenderPass<'_, 'd> {
         tracing::trace!(label = ?desc.label, "begin render pass");
         for attachment in desc.colors {
             let outcome = attachment.target.check_runtime(&self.runtime);
@@ -58,23 +61,23 @@ impl CommandEncoder {
                 // Resolve attachment handles for barrier derivation; an unresolvable
                 // attachment would leave later declared reads without barriers, so it
                 // is a validation error.
-                let attachments: Option<Vec<u64>> = desc
+                let attachments: Option<Vec<TextureHandle>> = desc
                     .colors
                     .iter()
                     .map(|attachment| attachment.target.color_texture_raw(attachment.index))
                     .collect();
                 if let Some(attachments) = attachments {
-                    (target, formats, attachments, true)
+                    (Some(target), formats, attachments, true)
                 } else {
                     self.fail_validation(
                         "render target color attachment has no texture for barrier tracking",
                     );
-                    (target, formats, Vec::new(), false)
+                    (Some(target), formats, Vec::new(), false)
                 }
             }
             Err(message) => {
                 self.fail_validation(&message);
-                (0, Vec::new(), Vec::new(), false)
+                (None, Vec::new(), Vec::new(), false)
             }
         };
         let commands = desc
@@ -142,11 +145,11 @@ impl CommandEncoder {
     /// and depth scan (checked once when the proof was minted).
     pub fn begin_render_pass_proven<const N: usize>(
         &mut self,
-        target: &RenderTargetN<N>,
-        colors: &[ColorAttachment<'_>; N],
+        target: &RenderTargetN<'d, N>,
+        colors: &[ColorAttachment<'_, 'd>; N],
         depth_clear: Option<f32>,
-        proof: &PassProof<N>,
-    ) -> RenderPass<'_, NoPipeline, N> {
+        proof: &PassProof<'d, N>,
+    ) -> RenderPass<'_, 'd, NoPipeline, N> {
         if proof.target_raw != target.as_erased().raw() {
             self.fail_validation("pass proof was minted for a different render target");
         }

@@ -57,8 +57,7 @@ impl MockBackend {
             anyhow::bail!("Invalid adapter id: {adapter_id}");
         }
 
-        let handle = self.tables_mut().next_device_handle;
-        self.tables_mut().next_device_handle += 1;
+        let handle = DeviceHandle::alloc(&mut self.tables_mut().next_device_handle);
 
         self.tables_mut().devices.insert(
             handle,
@@ -201,8 +200,7 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
         let mut tables = self.tables_mut();
-        let id = tables.next_context_id;
-        tables.next_context_id = tables.next_context_id.saturating_add(1);
+        let id = ContextHandle::alloc(&mut tables.next_context_id);
         tables.contexts.insert(
             id,
             Arc::new(Mutex::new(MockContextState {
@@ -263,8 +261,7 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.tables_mut().next_buffer_handle;
-        self.tables_mut().next_buffer_handle += 1;
+        let handle = BufferHandle::alloc(&mut self.tables_mut().next_buffer_handle);
 
         let bindless_index = self.tables_mut().next_bindless_index;
         self.tables_mut().next_bindless_index += 1;
@@ -322,8 +319,7 @@ impl MockBackend {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let handle = self.tables_mut().next_buffer_handle;
-        self.tables_mut().next_buffer_handle += 1;
+        let handle = BufferHandle::alloc(&mut self.tables_mut().next_buffer_handle);
         self.log_mut().readback_alloc_count += 1;
         self.tables_mut().buffers.insert(
             handle,
@@ -368,8 +364,7 @@ impl MockBackend {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let handle = self.tables_mut().next_buffer_handle;
-        self.tables_mut().next_buffer_handle += 1;
+        let handle = BufferHandle::alloc(&mut self.tables_mut().next_buffer_handle);
         self.log_mut().readback_alloc_count += 1;
         self.tables_mut().buffers.insert(
             handle,
@@ -460,8 +455,7 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.tables_mut().next_shader_handle;
-        self.tables_mut().next_shader_handle += 1;
+        let handle = ShaderHandle::alloc(&mut self.tables_mut().next_shader_handle);
 
         self.tables_mut().shaders.insert(
             handle,

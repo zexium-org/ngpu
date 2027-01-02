@@ -39,7 +39,7 @@ pub(in crate::backend::dx12) fn create_compute_pso(
                 cache.dirty = true;
                 drop(cache);
                 tracing::warn!(
-                    device = device_handle,
+                    device = device_handle.raw(),
                     error = ?e,
                     also_dropped,
                     "discarding stale DX12 compute PSO blob; rebuilding without cache entry"

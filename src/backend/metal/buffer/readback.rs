@@ -27,8 +27,7 @@ pub(in crate::backend::metal) fn alloc_readback_buffer(
         )
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
-    let handle = state.resources.next_buffer_handle;
-    state.resources.next_buffer_handle += 1;
+    let handle = BufferHandle::alloc(&mut state.resources.next_buffer_handle);
     state.resources.buffers.insert(
         &handle,
         BufferState {

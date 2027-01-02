@@ -158,7 +158,7 @@ pub struct RetainedPressure {
     /// submission index on this queue; waiting for it and flushing
     /// retires at least that entry. `None` when the context queue is
     /// empty (device-queue entries may still be pending).
-    pub oldest: Option<SubmissionIndex>,
+    pub oldest: Option<SubmissionIndex<'static>>,
 }
 
 /// One tracked in-flight submission; `tv` is `None` while the
@@ -553,7 +553,7 @@ impl Context {
     pub(crate) fn reserve_in_flight(
         &self,
         payload_bytes: u64,
-    ) -> Result<Option<u64>, SubmissionIndex> {
+    ) -> Result<Option<u64>, SubmissionIndex<'static>> {
         let progress = self.gpu_progress();
         let mut state = self.inner.budgets.lock_unpoisoned();
         let Some(budget) = state.in_flight else {

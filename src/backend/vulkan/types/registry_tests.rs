@@ -19,7 +19,7 @@ fn free_texture_slots(reg: &ResourceRegistry, handle: TextureHandle) {
 fn storage_buffer_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..50_000u64 {
-        let handle = i as BufferHandle;
+        let handle = BufferHandle::from_raw(i + 1);
         reg.register_buffer(handle, true).expect("slot");
         free_buffer_slots(&reg, handle);
     }
@@ -36,7 +36,7 @@ fn storage_buffer_slots_recycled_under_churn() {
 fn uniform_buffer_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..50_000u64 {
-        let handle = i as BufferHandle;
+        let handle = BufferHandle::from_raw(i + 1);
         reg.register_buffer(handle, false).expect("slot");
         free_buffer_slots(&reg, handle);
     }
@@ -52,7 +52,7 @@ fn uniform_buffer_slots_recycled_under_churn() {
 fn sampled_texture_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..50_000u64 {
-        let handle = i as TextureHandle;
+        let handle = TextureHandle::from_raw(i + 1);
         reg.register_sampled_texture(handle).expect("slot");
         free_texture_slots(&reg, handle);
     }
@@ -65,7 +65,7 @@ fn sampled_texture_slots_recycled_under_churn() {
 fn storage_image_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..50_000u64 {
-        let handle = i as TextureHandle;
+        let handle = TextureHandle::from_raw(i + 1);
         reg.register_storage_texture(handle).expect("slot");
         free_texture_slots(&reg, handle);
     }
@@ -77,7 +77,7 @@ fn storage_image_slots_recycled_under_churn() {
 #[test]
 fn dual_access_texture_extracts_both_slots() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
-    let handle = 1 as TextureHandle;
+    let handle = TextureHandle::from_raw(1);
     let storage = reg.register_storage_texture(handle).expect("slot");
     let sampled = reg.register_sampled_texture(handle).expect("slot");
     let expected = vec![
@@ -95,7 +95,7 @@ fn dual_access_texture_extracts_both_slots() {
 fn dual_access_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..50_000u64 {
-        let handle = i as TextureHandle;
+        let handle = TextureHandle::from_raw(i + 1);
         reg.register_storage_texture(handle).expect("slot");
         reg.register_sampled_texture(handle).expect("slot");
         free_texture_slots(&reg, handle);
@@ -108,7 +108,7 @@ fn dual_access_slots_recycled_under_churn() {
 #[test]
 fn storage_slots_are_extracted_for_every_mip() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
-    let handle = 1 as TextureHandle;
+    let handle = TextureHandle::from_raw(1);
     let slots: Vec<u32> = (0..3)
         .map(|_| reg.register_storage_texture(handle).expect("slot"))
         .collect();
@@ -135,7 +135,7 @@ fn storage_slots_are_extracted_for_every_mip() {
 fn sampler_slots_recycled_under_churn() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     for i in 0..5_000u64 {
-        let handle = i as SamplerHandle;
+        let handle = SamplerHandle::from_raw(i + 1);
         reg.register_sampler(handle).expect("slot");
         reg.unregister_sampler(handle);
     }
@@ -149,7 +149,10 @@ fn live_resources_get_distinct_indices() {
     const N: u64 = 64;
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
     let mut indices: Vec<u32> = (0..N)
-        .map(|i| reg.register_buffer(i as BufferHandle, true).expect("slot"))
+        .map(|i| {
+            reg.register_buffer(BufferHandle::from_raw(i + 1), true)
+                .expect("slot")
+        })
         .collect();
     indices.sort_unstable();
     indices.dedup();
@@ -168,11 +171,13 @@ fn high_water_mark_bounded_by_live_count() {
     let reg = ResourceRegistry::new(crate::runtime::DEFAULT_BINDLESS_CAPACITY.get());
 
     for i in 0..LIVE {
-        reg.register_buffer(i as BufferHandle, true).expect("slot");
+        reg.register_buffer(BufferHandle::from_raw(i + 1), true)
+            .expect("slot");
     }
     for i in LIVE..LIVE + ROUNDS {
-        free_buffer_slots(&reg, (i - LIVE) as BufferHandle);
-        reg.register_buffer(i as BufferHandle, true).expect("slot");
+        free_buffer_slots(&reg, BufferHandle::from_raw(i - LIVE + 1));
+        reg.register_buffer(BufferHandle::from_raw(i + 1), true)
+            .expect("slot");
     }
     assert!(
         reg.storage_buffer.next_fresh() <= u32::try_from(LIVE).unwrap(),
@@ -184,13 +189,13 @@ fn high_water_mark_bounded_by_live_count() {
 #[test]
 fn slot_deferred_until_context_retires() {
     const SEQ: u64 = 5;
-    const CTX_A: ContextHandle = 10;
+    const CTX_A: ContextHandle = ContextHandle::from_raw(10);
     use crate::backend::ContextHandle;
     let reg = std::sync::Arc::new(ResourceRegistry::new(
         crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
     ));
     let mut descriptors = DescriptorRegistry::new(std::sync::Arc::clone(&reg));
-    let handle = 1u64 as BufferHandle;
+    let handle = BufferHandle::from_raw(1);
     reg.register_buffer(handle, true).expect("slot");
 
     descriptors.reclaim_buffer_slots(handle, &[(CTX_A, SEQ)]);
@@ -205,14 +210,14 @@ fn slot_deferred_until_context_retires() {
 
 #[test]
 fn slot_waits_for_all_referencing_contexts() {
-    const CTX_B: ContextHandle = 2;
-    const CTX_A: ContextHandle = 1;
+    const CTX_B: ContextHandle = ContextHandle::from_raw(2);
+    const CTX_A: ContextHandle = ContextHandle::from_raw(1);
     use crate::backend::ContextHandle;
     let reg = std::sync::Arc::new(ResourceRegistry::new(
         crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
     ));
     let mut descriptors = DescriptorRegistry::new(std::sync::Arc::clone(&reg));
-    let handle = 2u64 as BufferHandle;
+    let handle = BufferHandle::from_raw(2);
     reg.register_buffer(handle, true).expect("slot");
 
     descriptors.reclaim_buffer_slots(handle, &[(CTX_A, 3), (CTX_B, 7)]);
@@ -232,12 +237,12 @@ fn slot_waits_for_all_referencing_contexts() {
 #[test]
 fn slot_frees_when_referencing_context_destroyed() {
     use crate::backend::ContextHandle;
-    const CTX_A: ContextHandle = 10;
+    const CTX_A: ContextHandle = ContextHandle::from_raw(10);
     let reg = std::sync::Arc::new(ResourceRegistry::new(
         crate::runtime::DEFAULT_BINDLESS_CAPACITY.get(),
     ));
     let mut descriptors = DescriptorRegistry::new(std::sync::Arc::clone(&reg));
-    let handle = 3u64 as BufferHandle;
+    let handle = BufferHandle::from_raw(3);
     reg.register_buffer(handle, true).expect("slot");
 
     descriptors.reclaim_buffer_slots(handle, &[(CTX_A, 5)]);
@@ -251,10 +256,11 @@ fn slot_exhaustion_is_an_error() {
     const CAPACITY: u32 = 64;
     let reg = ResourceRegistry::new(CAPACITY);
     for i in 0..u64::from(CAPACITY) {
-        reg.register_sampler(i as SamplerHandle).expect("slot");
+        reg.register_sampler(SamplerHandle::from_raw(i + 1))
+            .expect("slot");
     }
     let error = reg
-        .register_sampler(u64::from(CAPACITY) as SamplerHandle)
+        .register_sampler(SamplerHandle::from_raw(u64::from(CAPACITY) + 1))
         .expect_err("exhausted");
     let marker = error
         .chain()
@@ -262,7 +268,7 @@ fn slot_exhaustion_is_an_error() {
         .expect("typed exhaustion marker");
     assert_eq!(marker.category, crate::error::SlotCategory::Sampler);
     assert_eq!(marker.needed, 1);
-    reg.unregister_sampler(0 as SamplerHandle);
-    reg.register_sampler(u64::from(CAPACITY) as SamplerHandle)
+    reg.unregister_sampler(SamplerHandle::from_raw(1));
+    reg.register_sampler(SamplerHandle::from_raw(u64::from(CAPACITY) + 1))
         .expect("slot after free");
 }

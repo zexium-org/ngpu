@@ -1,12 +1,12 @@
 use super::{CommandEncoder, ResourceBarrier, ResourceUse, Stage};
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, coalesce_barriers};
 
-impl CommandEncoder {
+impl<'d> CommandEncoder<'d> {
     /// Insert explicit barriers.
     ///
     /// Adjacent barriers merge (same resource: oldest `before`, union
     /// `after`); read->read with unchanged kind drops.
-    pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_>]) {
+    pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_, 'd>]) {
         if barriers.is_empty() {
             return;
         }
@@ -14,6 +14,10 @@ impl CommandEncoder {
             let valid = match barrier {
                 ResourceBarrier::Buffer { buffer, .. } => self.check_buffer(buffer),
                 ResourceBarrier::Texture { texture, .. } => self.check_texture(texture),
+                #[cfg(feature = "graphics")]
+                ResourceBarrier::SurfaceTexture { texture, .. } => {
+                    self.check_surface_texture(texture)
+                }
             };
             if !valid {
                 return;
@@ -36,7 +40,10 @@ impl CommandEncoder {
         }
     }
 
-    fn lower_barrier(&mut self, barrier: &ResourceBarrier<'_>) -> crate::backend::ResourceBarrier {
+    fn lower_barrier(
+        &mut self,
+        barrier: &ResourceBarrier<'_, 'd>,
+    ) -> crate::backend::ResourceBarrier {
         let (resource, keepalive, before, after) = match *barrier {
             ResourceBarrier::Buffer {
                 buffer,
@@ -58,6 +65,17 @@ impl CommandEncoder {
                 before.usage(),
                 after.usage(),
             ),
+            #[cfg(feature = "graphics")]
+            ResourceBarrier::SurfaceTexture {
+                texture,
+                before,
+                after,
+            } => (
+                BarrierResource::Texture(texture.texture().raw()),
+                texture.texture().keepalive(),
+                before.usage(),
+                after.usage(),
+            ),
         };
         self.hold(keepalive);
         crate::backend::ResourceBarrier {
@@ -68,7 +86,7 @@ impl CommandEncoder {
     }
 
     /// Stage declared uses for the next dispatch/trace.
-    pub(super) fn stage_declared_uses(&mut self, uses: &[ResourceUse<'_>], stage: Stage) {
+    pub(super) fn stage_declared_uses(&mut self, uses: &[ResourceUse<'_, 'd>], stage: Stage) {
         let mut staged = std::mem::take(&mut self.declared_uses);
         self.stage_declared_uses_into(&mut staged, uses, stage);
         self.declared_uses = staged;
@@ -79,7 +97,7 @@ impl CommandEncoder {
     pub(in super::super) fn stage_declared_uses_into(
         &mut self,
         out: &mut Vec<DeclaredUse>,
-        uses: &[ResourceUse<'_>],
+        uses: &[ResourceUse<'_, 'd>],
         stage: Stage,
     ) {
         for declared in uses {
@@ -101,6 +119,17 @@ impl CommandEncoder {
                     (
                         BarrierResource::Texture(texture.raw()),
                         texture.keepalive(),
+                        usage.at_stage(stage),
+                    )
+                }
+                #[cfg(feature = "graphics")]
+                ResourceUse::SurfaceTexture { texture, usage } => {
+                    if !self.check_surface_texture(texture) {
+                        return;
+                    }
+                    (
+                        BarrierResource::Texture(texture.texture().raw()),
+                        texture.texture().keepalive(),
                         usage.at_stage(stage),
                     )
                 }

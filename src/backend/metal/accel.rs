@@ -107,8 +107,7 @@ pub(super) fn create(
         .map(mtl::Buffer::from)
         .ok_or_else(|| anyhow::anyhow!("newBufferWithLength_options returned nil"))?;
 
-    let handle = state.resources.next_accel_handle;
-    state.resources.next_accel_handle += 1;
+    let handle = AccelerationStructureHandle::alloc(&mut state.resources.next_accel_handle);
     // On exhaustion accel/scratch drop with this error; nothing recorded.
     let local = ld.resource_registry.register_accel(handle)?;
     if let Err(error) = write_bindless(&ld, accel_encoder, &accel, local) {

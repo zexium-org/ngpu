@@ -157,8 +157,7 @@ pub(in crate::backend::dx12) fn create(
         });
     }
 
-    let handle = state.resources.next_surface_handle;
-    state.resources.next_surface_handle += 1;
+    let handle = SurfaceHandle::alloc(&mut state.resources.next_surface_handle);
 
     state.resources.surfaces.insert(
         handle,

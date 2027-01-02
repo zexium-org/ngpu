@@ -106,7 +106,7 @@ impl crate::backend::GpuBackendPresentSplit for MockBackend {
             .map(|surface| surface.device_handle)
             .ok_or_else(|| anyhow::anyhow!("Invalid surface handle"))?;
         self.log_mut().surface_present_count += 1;
-        let image_index = u32::try_from(finish.frame.image)?;
+        let image_index = u32::try_from(finish.frame.image.raw() - 1)?;
         self.shared.push_context_signal(
             finish.frame.context,
             crate::signal::Signal::SwapchainReturned { image_index },

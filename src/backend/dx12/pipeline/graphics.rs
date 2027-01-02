@@ -163,7 +163,7 @@ pub(in crate::backend::dx12) fn create(
                 cache.dirty = true;
                 drop(cache);
                 tracing::warn!(
-                    device = device_handle,
+                    device = device_handle.raw(),
                     error = ?e,
                     also_dropped,
                     "discarding stale DX12 graphics PSO blob; rebuilding without cache entry"
@@ -380,7 +380,7 @@ pub(in crate::backend::dx12) fn create_with_depth(
                 cache.dirty = true;
                 drop(cache);
                 tracing::warn!(
-                    device = device_handle,
+                    device = device_handle.raw(),
                     error = ?e,
                     also_dropped,
                     "discarding stale DX12 graphics depth-PSO blob; rebuilding without cache entry"

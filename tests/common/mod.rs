@@ -8,8 +8,8 @@ pub struct Gpu {
     /// For tests that skip on specific devices (e.g. mipmap on the
     /// Apple Paravirtual device).
     pub adapter_name: String,
-    pub device: Device,
-    pub queue: Queue,
+    pub device: Device<'static>,
+    pub queue: Queue<'static>,
     _instance: Instance,
 }
 

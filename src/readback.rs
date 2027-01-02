@@ -9,7 +9,7 @@
 //! use ngpu::api::readback::{ReadbackRing, ReadbackTicket, Recorded};
 //! fn read_too_early(
 //!     ring: &mut ReadbackRing,
-//!     ticket: ReadbackTicket<Recorded>,
+//!     ticket: ReadbackTicket<'static, Recorded>,
 //!     out: &mut [u8],
 //! ) {
 //!     let _ = ring.try_read(ticket, out);
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::api::{
     CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, backend_of,
 };
-use crate::backend::BarrierResource;
+use crate::backend::{BarrierResource, BufferHandle};
 use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;
 use crate::types::TextureFormat;
@@ -40,18 +40,18 @@ pub struct Committed;
 /// abandons the slot until the ring is dropped.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "commit or read the ticket to obtain the copied data"]
-pub struct ReadbackTicket<S> {
+pub struct ReadbackTicket<'d, S> {
     ring: u64,
     slot: usize,
-    state: PhantomData<S>,
+    state: PhantomData<(S, crate::api::brand::Brand<'d>)>,
 }
 
 /// Outcome of [`ReadbackRing::try_read`].
 #[derive(Debug)]
 #[must_use = "a pending ticket must be read again to obtain the copied data"]
-pub enum ReadbackOutcome {
+pub enum ReadbackOutcome<'d> {
     /// Submission incomplete; read again later with the returned ticket.
-    Pending(ReadbackTicket<Committed>),
+    Pending(ReadbackTicket<'d, Committed>),
     /// Bytes written to the output slice; the slot is free again.
     Done,
 }
@@ -61,15 +61,15 @@ pub enum ReadbackOutcome {
 /// wrong ring). Converting to [`NgpuError`] with `?` drops it.
 #[derive(Debug)]
 #[must_use = "the returned ticket still owns its ring slot"]
-pub struct ReadbackError<S> {
+pub struct ReadbackError<'d, S> {
     /// Why the operation failed.
     pub error: NgpuError,
     /// The ticket, unchanged, for a retry.
-    pub ticket: ReadbackTicket<S>,
+    pub ticket: ReadbackTicket<'d, S>,
 }
 
-impl<S> From<ReadbackError<S>> for NgpuError {
-    fn from(failure: ReadbackError<S>) -> Self {
+impl<'d, S> From<ReadbackError<'d, S>> for NgpuError {
+    fn from(failure: ReadbackError<'d, S>) -> Self {
         failure.error
     }
 }
@@ -77,27 +77,27 @@ impl<S> From<ReadbackError<S>> for NgpuError {
 static NEXT_RING_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
-enum SlotState {
+enum SlotState<'d> {
     Free,
     Recorded,
-    InFlight(SubmissionIndex),
+    InFlight(SubmissionIndex<'d>),
 }
 
-struct Slot {
-    staging: u64,
-    state: SlotState,
+struct Slot<'d> {
+    staging: BufferHandle,
+    state: SlotState<'d>,
 }
 
 /// Fixed-size/format texture readback ring.
-pub struct ReadbackRing {
+pub struct ReadbackRing<'d> {
     id: u64,
-    queue: Queue,
+    queue: Queue<'d>,
     layout: TextureCopyFootprint,
-    slots: Vec<Slot>,
+    slots: Vec<Slot<'d>>,
     next: usize,
 }
 
-impl ReadbackRing {
+impl<'d> ReadbackRing<'d> {
     /// Allocate a ring of `slots` staging buffers for `width` x
     /// `height` `format`. More slots let more copies stay in flight
     /// before `record_copy` reports the ring full.
@@ -105,8 +105,8 @@ impl ReadbackRing {
     /// # Errors
     /// Zero dimension or staging allocation fails.
     pub fn new(
-        device: &Device,
-        queue: &Queue,
+        device: &Device<'d>,
+        queue: &Queue<'d>,
         width: u32,
         height: u32,
         format: TextureFormat,
@@ -121,9 +121,9 @@ impl ReadbackRing {
     /// # Errors
     /// `mip_level` out of range or staging allocation fails.
     pub fn for_mip(
-        device: &Device,
-        queue: &Queue,
-        texture: &Texture,
+        device: &Device<'d>,
+        queue: &Queue<'d>,
+        texture: &Texture<'d>,
         mip_level: u32,
         slots: std::num::NonZeroUsize,
     ) -> Result<Self> {
@@ -142,8 +142,8 @@ impl ReadbackRing {
     }
 
     fn for_extent(
-        device: &Device,
-        queue: &Queue,
+        device: &Device<'d>,
+        queue: &Queue<'d>,
         (width, height, format): (u32, u32, TextureFormat),
         mip_level: u32,
         slots: std::num::NonZeroUsize,
@@ -202,9 +202,9 @@ impl ReadbackRing {
     /// Size/format mismatch or no free slot.
     pub fn record_copy(
         &mut self,
-        encoder: &mut CommandEncoder,
-        texture: &Texture,
-    ) -> Result<ReadbackTicket<Recorded>> {
+        encoder: &mut CommandEncoder<'d>,
+        texture: &Texture<'d>,
+    ) -> Result<ReadbackTicket<'d, Recorded>> {
         if texture.mip_extent(self.layout.mip_level)
             != Some((self.layout.width, self.layout.height))
             || texture.format() != self.layout.format
@@ -237,7 +237,7 @@ impl ReadbackRing {
     /// The slot named by `ticket`, if the ticket was issued by this
     /// ring. Ticket state order is proven by the type parameter; ring
     /// identity is the one fact left to check at runtime.
-    fn slot_in<S>(&mut self, ticket: &ReadbackTicket<S>) -> Result<&mut Slot> {
+    fn slot_in<S>(&mut self, ticket: &ReadbackTicket<'d, S>) -> Result<&mut Slot<'d>> {
         if ticket.ring != self.id {
             return Err(NgpuError::Validation(
                 "readback ticket belongs to a different ring".to_owned(),
@@ -254,9 +254,9 @@ impl ReadbackRing {
     /// Ticket was issued by a different ring; the error returns it.
     pub fn commit(
         &mut self,
-        ticket: ReadbackTicket<Recorded>,
-        index: SubmissionIndex,
-    ) -> std::result::Result<ReadbackTicket<Committed>, ReadbackError<Recorded>> {
+        ticket: ReadbackTicket<'d, Recorded>,
+        index: SubmissionIndex<'d>,
+    ) -> std::result::Result<ReadbackTicket<'d, Committed>, ReadbackError<'d, Recorded>> {
         let slot = match self.slot_in(&ticket) {
             Ok(slot) => slot,
             Err(error) => return Err(ReadbackError { error, ticket }),
@@ -278,9 +278,9 @@ impl ReadbackRing {
     /// read fails. The error returns the ticket for a retry.
     pub fn try_read(
         &mut self,
-        ticket: ReadbackTicket<Committed>,
+        ticket: ReadbackTicket<'d, Committed>,
         out: &mut [u8],
-    ) -> std::result::Result<ReadbackOutcome, ReadbackError<Committed>> {
+    ) -> std::result::Result<ReadbackOutcome<'d>, ReadbackError<'d, Committed>> {
         let fail = |error, ticket| ReadbackError { error, ticket };
         match self.byte_len() {
             Ok(expected) if out.len() == expected => {}
@@ -325,7 +325,7 @@ impl ReadbackRing {
     }
 }
 
-impl Drop for ReadbackRing {
+impl Drop for ReadbackRing<'_> {
     fn drop(&mut self) {
         for slot in &self.slots {
             if let SlotState::InFlight(index) = slot.state

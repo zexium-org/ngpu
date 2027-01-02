@@ -23,7 +23,7 @@ fn count_f64(count: usize) -> f64 {
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_buffer(device: &Device) -> Buffer {
+fn make_buffer(device: &Device<'static>) -> Buffer<'static> {
     device
         .create_buffer(&BufferDesc {
             label: Some("bench"),
@@ -41,7 +41,7 @@ fn make_buffer(device: &Device) -> Buffer {
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_pipeline(device: &Device) -> ComputePipeline {
+fn make_pipeline(device: &Device<'static>) -> ComputePipeline<'static> {
     let shader = device
         .create_compute_shader(&ShaderDesc {
             label: Some("bench"),
@@ -62,7 +62,12 @@ fn make_pipeline(device: &Device) -> ComputePipeline {
     clippy::expect_used,
     reason = "benchmark recording failure is fatal: there is no measurement to report"
 )]
-fn record_passes(device: &Device, pipeline: &ComputePipeline, buffer: &Buffer, passes: usize) {
+fn record_passes(
+    device: &Device<'static>,
+    pipeline: &ComputePipeline<'static>,
+    buffer: &Buffer<'static>,
+    passes: usize,
+) {
     let mut encoder = device.create_command_encoder(Some("bench"));
     for i in 0..passes {
         let pass = encoder.begin_compute_pass(None);
@@ -90,7 +95,7 @@ fn median(samples: &mut [Duration]) -> Duration {
 }
 
 /// Workers spawn once and release through a barrier, excluding spawn cost.
-fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
+fn bench_parallel_encoding(device: &Device<'static>, pipeline: &ComputePipeline<'static>) {
     let total_passes: usize = if quick() { 4_096 } else { 16_384 };
     let batches: usize = if quick() { 3 } else { 10 };
     let rounds = 5;
@@ -100,7 +105,7 @@ fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
     println!("threads  median_ms  passes/s     ns/pass  speedup");
     let mut baseline: Option<Duration> = None;
     for threads in [1_usize, 2, 4, 8] {
-        let buffers: Vec<Buffer> = (0..threads).map(|_| make_buffer(device)).collect();
+        let buffers: Vec<Buffer<'static>> = (0..threads).map(|_| make_buffer(device)).collect();
         let per_thread = total_passes / threads;
         let mut samples = Vec::with_capacity(rounds);
         for _ in 0..rounds {
@@ -142,12 +147,12 @@ fn bench_parallel_encoding(device: &Device, pipeline: &ComputePipeline) {
     reason = "benchmark recording failure is fatal: there is no measurement to report"
 )]
 fn record_declared(
-    device: &Device,
-    pipeline: &ComputePipeline,
-    buffers: &[Buffer],
+    device: &Device<'static>,
+    pipeline: &ComputePipeline<'static>,
+    buffers: &[Buffer<'static>],
     access: BufferUse,
-) -> CommandBuffer {
-    let uses: Vec<ResourceUse<'_>> = buffers
+) -> CommandBuffer<'static> {
+    let uses: Vec<ResourceUse<'_, 'static>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer, access))
         .collect();
@@ -171,9 +176,13 @@ fn record_declared(
     clippy::expect_used,
     reason = "benchmark submit failure is fatal: there is no measurement to report"
 )]
-fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePipeline) {
+fn bench_barrier_derivation(
+    device: &Device<'static>,
+    queue: &Queue<'static>,
+    pipeline: &ComputePipeline<'static>,
+) {
     let max_resources = 1_024_usize;
-    let buffers: Vec<Buffer> = (0..max_resources).map(|_| make_buffer(device)).collect();
+    let buffers: Vec<Buffer<'static>> = (0..max_resources).map(|_| make_buffer(device)).collect();
     let rounds = 3;
     println!("\nbarrier derivation (submit path, alternating write/read):");
     println!("resources  submits  median_us/submit  ns/resource  incremental_ns/resource");
@@ -194,7 +203,7 @@ fn bench_barrier_derivation(device: &Device, queue: &Queue, pipeline: &ComputePi
         }
         let mut samples = Vec::with_capacity(rounds);
         for _ in 0..rounds {
-            let recorded: Vec<CommandBuffer> = (0..submits)
+            let recorded: Vec<CommandBuffer<'static>> = (0..submits)
                 .map(|i| {
                     let access = if i % 2 == 0 {
                         BufferUse::COMPUTE_STORAGE_WRITE

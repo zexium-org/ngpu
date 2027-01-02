@@ -17,6 +17,7 @@
 //! and do not affect compilation, so they stay out of the key.
 
 use super::Result;
+use super::brand::Brand;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc};
 #[cfg(feature = "graphics")]
 use super::pipeline::{RenderPipeline, RenderPipelineDesc};
@@ -38,7 +39,7 @@ struct ShaderKey {
 }
 
 impl ShaderKey {
-    fn from_module<S>(shader: &ShaderModule<S>) -> Self {
+    fn from_module<S>(shader: &ShaderModule<'_, S>) -> Self {
         Self {
             source: shader.source().into(),
             defines: shader
@@ -86,29 +87,29 @@ enum PipelineKey {
 }
 
 #[derive(Clone)]
-enum CachedPipeline {
-    Compute(ComputePipeline),
+enum CachedPipeline<'d> {
+    Compute(ComputePipeline<'d>),
     #[cfg(feature = "graphics")]
-    Render(RenderPipeline),
+    Render(RenderPipeline<'d>),
 }
 
-struct Entry {
-    pipeline: CachedPipeline,
+struct Entry<'d> {
+    pipeline: CachedPipeline<'d>,
     last_used: u64,
 }
 
-struct Inner {
+struct Inner<'d> {
     /// Retained-entry budget; 0 retains nothing.
     capacity: usize,
-    entries: HashMap<PipelineKey, Entry>,
+    entries: HashMap<PipelineKey, Entry<'d>>,
     /// Monotonic use counter; eviction takes the smallest stamp.
     tick: u64,
     hits: u64,
     misses: u64,
 }
 
-impl Inner {
-    fn lookup(&mut self, key: &PipelineKey) -> Option<&CachedPipeline> {
+impl<'d> Inner<'d> {
+    fn lookup(&mut self, key: &PipelineKey) -> Option<&CachedPipeline<'d>> {
         if self.entries.contains_key(key) {
             self.hits += 1;
             self.tick += 1;
@@ -127,7 +128,7 @@ impl Inner {
     /// creator inserted the same key first, that entry wins. With
     /// capacity 0 nothing is retained and `pipeline` itself is
     /// returned.
-    fn insert(&mut self, key: PipelineKey, pipeline: CachedPipeline) -> CachedPipeline {
+    fn insert(&mut self, key: PipelineKey, pipeline: CachedPipeline<'d>) -> CachedPipeline<'d> {
         self.tick += 1;
         let tick = self.tick;
         if let Some(entry) = self.entries.get_mut(&key) {
@@ -190,15 +191,17 @@ pub struct PipelineCacheStats {
 /// descriptor may both compile; the first inserted entry wins and
 /// every caller receives that same pipeline.
 #[derive(Clone)]
-pub struct PipelineCache {
+pub struct PipelineCache<'d> {
     runtime: Runtime,
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<Mutex<Inner<'d>>>,
+    _brand: Brand<'d>,
 }
 
-impl PipelineCache {
+impl<'d> PipelineCache<'d> {
     pub(super) fn new(runtime: Runtime) -> Self {
         Self {
             runtime,
+            _brand: Brand::new(),
             inner: Arc::new(Mutex::new(Inner {
                 capacity: 0,
                 entries: HashMap::new(),
@@ -206,6 +209,47 @@ impl PipelineCache {
                 hits: 0,
                 misses: 0,
             })),
+        }
+    }
+
+    /// Erase the device brand: retained pipelines are erased
+    /// into a fresh cache; other clones of this cache keep the
+    /// branded entries.
+    #[must_use]
+    pub fn erase(self) -> PipelineCache<'static> {
+        let inner = self.inner.lock_unpoisoned();
+        let entries = inner
+            .entries
+            .iter()
+            .map(|(key, entry)| {
+                let pipeline = match &entry.pipeline {
+                    CachedPipeline::Compute(pipeline) => {
+                        CachedPipeline::Compute(pipeline.clone().erase())
+                    }
+                    #[cfg(feature = "graphics")]
+                    CachedPipeline::Render(pipeline) => {
+                        CachedPipeline::Render(pipeline.clone().erase())
+                    }
+                };
+                (
+                    key.clone(),
+                    Entry {
+                        pipeline,
+                        last_used: entry.last_used,
+                    },
+                )
+            })
+            .collect();
+        PipelineCache {
+            runtime: self.runtime.clone(),
+            inner: Arc::new(Mutex::new(Inner {
+                capacity: inner.capacity,
+                entries,
+                tick: inner.tick,
+                hits: inner.hits,
+                misses: inner.misses,
+            })),
+            _brand: Brand::new(),
         }
     }
 
@@ -231,7 +275,10 @@ impl PipelineCache {
     ///
     /// # Errors
     /// Pipeline creation fails.
-    pub fn get_or_create_compute(&self, desc: &ComputePipelineDesc<'_>) -> Result<ComputePipeline> {
+    pub fn get_or_create_compute(
+        &self,
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d>> {
         let ComputePipelineDesc { label: _, shader } = *desc;
         let key = PipelineKey::Compute(ShaderKey::from_module(shader));
         {
@@ -257,7 +304,10 @@ impl PipelineCache {
     /// # Errors
     /// Stage linking or pipeline creation fails.
     #[cfg(feature = "graphics")]
-    pub fn get_or_create_render(&self, desc: &RenderPipelineDesc<'_>) -> Result<RenderPipeline> {
+    pub fn get_or_create_render(
+        &self,
+        desc: &RenderPipelineDesc<'_, 'd>,
+    ) -> Result<RenderPipeline<'d>> {
         let RenderPipelineDesc {
             vertex,
             fragment,
@@ -319,16 +369,16 @@ mod tests {
     use super::*;
     use crate::api::{Device, ShaderDesc};
 
-    fn fixture() -> Device {
+    fn fixture() -> Device<'static> {
         Device::new((*crate::test_support::mock_runtime()).clone())
             .expect("mock device")
             .0
     }
 
     fn compute_shader(
-        device: &Device,
+        device: &Device<'static>,
         variant: u32,
-    ) -> crate::api::ShaderModule<crate::api::ComputeStage> {
+    ) -> crate::api::ShaderModule<'static, crate::api::ComputeStage> {
         device
             .create_compute_shader(&ShaderDesc {
                 label: None,

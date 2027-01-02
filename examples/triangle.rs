@@ -31,11 +31,11 @@ const BACKGROUND: Color = Color {
 };
 
 struct Gpu {
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    vertex_buffer: Buffer,
-    pipeline: RenderPipeline,
+    vertex_buffer: Buffer<'static>,
+    pipeline: RenderPipeline<'static>,
 }
 
 struct App {

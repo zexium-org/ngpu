@@ -85,8 +85,7 @@ pub(in crate::backend::metal) fn create(
     }
     let bindless_storage_slots = reserved;
 
-    let handle = state.resources.next_surface_handle;
-    state.resources.next_surface_handle += 1;
+    let handle = SurfaceHandle::alloc(&mut state.resources.next_surface_handle);
 
     state.resources.surfaces.insert(
         handle,

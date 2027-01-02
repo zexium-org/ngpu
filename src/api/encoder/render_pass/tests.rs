@@ -14,11 +14,11 @@ use crate::types::{
 };
 
 pub(super) struct Fixture {
-    pub(super) device: Device,
-    pub(super) queue: Queue,
-    pub(super) target: RenderTarget,
-    pub(super) render_pipeline: RenderPipeline,
-    pub(super) compute_pipeline: ComputePipeline,
+    pub(super) device: Device<'static>,
+    pub(super) queue: Queue<'static>,
+    pub(super) target: RenderTarget<'static>,
+    pub(super) render_pipeline: RenderPipeline<'static>,
+    pub(super) compute_pipeline: ComputePipeline<'static>,
 }
 
 pub(super) fn make_fixture() -> Result<Fixture> {
@@ -75,7 +75,7 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
     })
 }
 
-pub(super) fn texture(device: &Device) -> Result<Texture> {
+pub(super) fn texture(device: &Device<'static>) -> Result<Texture<'static>> {
     device.create_texture(&TextureDesc {
         label: None,
         extent: Extent2D::new(
@@ -94,9 +94,9 @@ impl Fixture {
     /// Record a one-draw pass, optionally declaring/binding sampled use.
     pub(super) fn record_draw(
         &self,
-        encoder: &mut CommandEncoder,
-        declared: Option<&Texture>,
-        bound: Option<&Texture>,
+        encoder: &mut CommandEncoder<'static>,
+        declared: Option<&Texture<'static>>,
+        bound: Option<&Texture<'static>>,
     ) {
         let colors = [ColorAttachment {
             target: &self.target,
@@ -131,9 +131,9 @@ impl Fixture {
 
     pub(super) fn record_dispatch(
         &self,
-        encoder: &mut CommandEncoder,
-        declared: Option<(&Texture, TextureUse)>,
-        bound: Option<&Texture>,
+        encoder: &mut CommandEncoder<'static>,
+        declared: Option<(&Texture<'static>, TextureUse)>,
+        bound: Option<&Texture<'static>>,
     ) {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(&self.compute_pipeline);

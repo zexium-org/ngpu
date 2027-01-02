@@ -61,7 +61,7 @@ pub struct SlotExhausted {
     pub category: SlotCategory,
     /// Slots the failed creation needed in `category`.
     pub needed: u32,
-    pub retry_after: Vec<SubmissionIndex>,
+    pub retry_after: Vec<SubmissionIndex<'static>>,
 }
 
 /// Internal exhaustion marker carried through backend `anyhow` chains.
@@ -74,7 +74,7 @@ pub struct SlotExhausted {
 pub struct SlotExhaustion {
     pub category: SlotCategory,
     pub needed: u32,
-    pub blockers: Vec<(u64, u64)>,
+    pub blockers: Vec<(crate::handles::ContextHandle, u64)>,
 }
 
 impl SlotExhaustion {
@@ -359,7 +359,7 @@ mod tests {
         let wrapped = anyhow::Error::new(SlotExhaustion {
             category: SlotCategory::RenderTarget,
             needed: 3,
-            blockers: vec![(7, 9)],
+            blockers: vec![(crate::handles::ContextHandle::from_raw(7), 9)],
         })
         .context("creating render target");
         let error = NgpuError::from_backend(wrapped);

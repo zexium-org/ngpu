@@ -1,5 +1,6 @@
 //! Monotonic GPU timeline values for completion tracking.
 
+use crate::api::brand::Brand;
 use crate::backend::ContextHandle;
 
 pub type TimelineValue = u64;
@@ -8,14 +9,30 @@ pub type TimelineValue = u64;
 /// frontend context that issued it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[must_use = "keep the index to wait for completion, or discard it explicitly"]
-pub struct SubmissionIndex {
+pub struct SubmissionIndex<'d> {
     value: TimelineValue,
     context_id: u64,
+    _brand: Brand<'d>,
 }
 
-impl SubmissionIndex {
+impl SubmissionIndex<'_> {
     pub(crate) const fn new(context_id: u64, value: TimelineValue) -> Self {
-        Self { value, context_id }
+        Self {
+            value,
+            context_id,
+            _brand: Brand::new(),
+        }
+    }
+
+    /// Erase the device brand: the `'static` form, checked at
+    /// runtime wherever it is used. Re-enter branded code with
+    /// [`SubmissionIndex::try_brand`].
+    pub const fn erase(self) -> SubmissionIndex<'static> {
+        SubmissionIndex::new(self.context_id, self.value)
+    }
+
+    pub(crate) const fn rebrand<'e>(self) -> SubmissionIndex<'e> {
+        SubmissionIndex::new(self.context_id, self.value)
     }
 
     pub(crate) const fn value(self) -> TimelineValue {
@@ -50,7 +67,7 @@ pub struct SmallContextMap<T: Copy + Default> {
 impl<T: Copy + Default> SmallContextMap<T> {
     pub fn new() -> Self {
         Self {
-            inline: std::array::from_fn(|_| (0, T::default())),
+            inline: std::array::from_fn(|_| (ContextHandle::from_raw(1), T::default())),
             inline_len: 0,
             spill: Vec::new(),
         }

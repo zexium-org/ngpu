@@ -89,8 +89,7 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.tables_mut().next_sampler_handle;
-        self.tables_mut().next_sampler_handle += 1;
+        let handle = SamplerHandle::alloc(&mut self.tables_mut().next_sampler_handle);
 
         let bindless_index = self.tables_mut().next_bindless_index;
         self.tables_mut().next_bindless_index += 1;
@@ -127,8 +126,7 @@ impl MockBackend {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
         }
-        let handle = self.tables_mut().next_accel_handle;
-        self.tables_mut().next_accel_handle += 1;
+        let handle = AccelerationStructureHandle::alloc(&mut self.tables_mut().next_accel_handle);
         let bindless = self.tables_mut().next_bindless_index;
         self.tables_mut().next_bindless_index += 1;
         self.tables_mut().accels.insert(handle, bindless);
@@ -234,8 +232,8 @@ impl MockBackend {
             anyhow::bail!("Invalid device handle");
         }
 
-        let handle = self.tables_mut().next_compute_pipeline_handle;
-        self.tables_mut().next_compute_pipeline_handle += 1;
+        let handle =
+            ComputePipelineHandle::alloc(&mut self.tables_mut().next_compute_pipeline_handle);
 
         self.tables_mut().compute_pipelines.insert(
             handle,

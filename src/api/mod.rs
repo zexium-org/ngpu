@@ -4,6 +4,7 @@
 //! [`BindlessId`]s bind via `set_bindings`, which validates kind, device,
 //! and surface lease generation; [`BindlessId::get`] is the raw escape.
 
+pub mod brand;
 mod capacity;
 mod device;
 mod encoder;
@@ -73,6 +74,9 @@ pub use crate::texture::TextureCopyFootprint;
 pub use crate::types::*;
 pub use crate::validation_env::Validation;
 
+pub use brand::{
+    AccelCap, ExternalTextureCap, MeshShadersCap, RayQueryCap, RayTracingPipelinesCap,
+};
 pub use capacity::{
     BufferPool, BufferPoolStats, CapacityBuffer, CapacityBufferDesc, GrowthPolicy, PooledBuffer,
 };
@@ -113,7 +117,7 @@ pub use resource::{
 };
 pub use signature::{AnySignature, PipelineSignature};
 #[cfg(feature = "graphics")]
-pub use surface::{Surface, SurfaceFrame};
+pub use surface::{Surface, SurfaceFrame, SurfaceTexture};
 
 #[cfg(feature = "graphics")]
 pub use raw_window_handle;

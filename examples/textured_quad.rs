@@ -90,15 +90,15 @@ const QUAD_VERTICES: [Vertex2DUv; 6] = [
 ];
 
 struct Gpu {
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    pipeline: RenderPipeline,
-    vertex_buffer: Buffer,
-    texture_id: BindlessId,
-    sampler_id: BindlessId,
-    _texture: Texture,
-    _sampler: Sampler,
+    pipeline: RenderPipeline<'static>,
+    vertex_buffer: Buffer<'static>,
+    texture_id: BindlessId<'static>,
+    sampler_id: BindlessId<'static>,
+    _texture: Texture<'static>,
+    _sampler: Sampler<'static>,
 }
 
 struct App {
@@ -203,7 +203,7 @@ impl App {
         let sampler_id = sampler
             .bindless_id()
             .ok_or_else(|| NgpuError::Validation("sampler has no binding".to_owned()))?
-            .erase();
+            .erase_kind();
 
         self.gpu = Some(Gpu {
             device,

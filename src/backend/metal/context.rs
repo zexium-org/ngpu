@@ -90,8 +90,7 @@ pub(super) fn create(state: &mut MetalState, device: DeviceHandle) -> Result<Con
     let timeline_waiter = TimelineWaiter::new_with_signals(std::sync::Arc::clone(&signal_queue));
     let residency = super::residency::ContextResidencySlot::connect(&ld.residency);
 
-    let id = state.contexts.next_id;
-    state.contexts.next_id = state.contexts.next_id.saturating_add(1);
+    let id = ContextHandle::alloc(&mut state.contexts.next_id);
     ld.context_waiters
         .lock_unpoisoned()
         .insert(id, timeline_waiter.clone());

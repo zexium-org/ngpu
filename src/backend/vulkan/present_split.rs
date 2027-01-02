@@ -15,7 +15,7 @@ pub(super) fn prepare_present_work(
     frame_compute_timeline_value: u64,
 ) -> Result<Box<dyn crate::backend::PresentGpuWork>> {
     let surface_handle = frame.surface;
-    let image_index = u32::try_from(frame.image)?;
+    let image_index = u32::try_from(frame.image.raw() - 1)?;
     let present_slot = frame.present_slot as usize;
 
     let s = state
@@ -136,7 +136,7 @@ pub(super) fn finish_present(
     let surface_handle = finish.frame.surface;
     let present_slot = finish.frame.present_slot as usize;
     let ctx = finish.frame.context;
-    let image_index = u32::try_from(finish.frame.image)?;
+    let image_index = u32::try_from(finish.frame.image.raw() - 1)?;
 
     if let Some(signal_timeline) = finish.signal_timeline {
         let device_handle = state
@@ -478,7 +478,7 @@ impl VulkanPresentGpuWork {
         );
         if expected_during_resize {
             tracing::debug!(
-                self.surface_handle,
+                surface_handle = %self.surface_handle,
                 present_slot = self.present_slot,
                 image_index = self.image_index,
                 result = ?result,
@@ -486,7 +486,7 @@ impl VulkanPresentGpuWork {
             );
         } else {
             tracing::warn!(
-                self.surface_handle,
+                surface_handle = %self.surface_handle,
                 present_slot = self.present_slot,
                 image_index = self.image_index,
                 result = ?result,

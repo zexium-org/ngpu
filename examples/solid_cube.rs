@@ -153,12 +153,12 @@ fn build_frame(cube: &[Face], time: f32) -> ngpu::api::Result<(Vec<Vertex2D>, Ve
 }
 
 struct Gpu {
-    device: Device,
-    queue: Queue,
+    device: Device<'static>,
+    queue: Queue<'static>,
     output: Output<'static>,
-    pipeline: RenderPipeline,
-    vertex_buffer: Buffer,
-    index_buffer: Buffer,
+    pipeline: RenderPipeline<'static>,
+    vertex_buffer: Buffer<'static>,
+    index_buffer: Buffer<'static>,
 }
 
 struct App {

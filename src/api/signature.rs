@@ -1,13 +1,13 @@
 //! Pipeline binding signatures (stage 8).
 //!
 //! A signature is a tuple of typed [`BindlessId`]s, e.g.
-//! `(BindlessId<ScatteredCategory, ReadWriteAccess>,
-//! BindlessId<BroadcastCategory, ReadAccess>)`. Creation checks the
+//! `(BindlessId<'static, ScatteredCategory, ReadWriteAccess>,
+//! BindlessId<'static, BroadcastCategory, ReadAccess>)`. Creation checks the
 //! signature once against the shader's declared slots and bakes the
-//! proof into [`ComputePipeline<Sig>`](super::ComputePipeline);
+//! proof into [`ComputePipeline<'static, Sig>`](super::ComputePipeline);
 //! typed `set_bindings` then records without category/access
-//! branches. Device identity and surface-lease expiry remain
-//! runtime facts and are still validated. `AnySignature` is the
+//! branches. Device identity is proven by the brand `'d`;
+//! surface-lease expiry remains a runtime fact, still validated. `AnySignature` is the
 //! erased form: slots are validated at record time as before.
 
 use super::resource::{AccessMarker, BindlessId, CategoryMarker};
@@ -23,7 +23,7 @@ pub struct AnySignature;
 impl sealed::Sealed for AnySignature {}
 
 /// A tuple of typed bindless ids matching a shader's slots in order.
-pub trait PipelineSignature: sealed::Sealed {
+pub trait PipelineSignature<'d>: sealed::Sealed {
     /// True when creation proved the slots (typed signatures).
     const PROVEN: bool;
     /// Declared `(category, access)` per slot; `None` only for the
@@ -32,24 +32,24 @@ pub trait PipelineSignature: sealed::Sealed {
     /// The binding tuple accepted by typed `set_bindings`.
     type Bindings;
     /// Erase a binding tuple for recording.
-    fn erase(bindings: Self::Bindings) -> Vec<BindlessId>;
+    fn erase_kind(bindings: Self::Bindings) -> Vec<BindlessId<'d>>;
 }
 
-impl PipelineSignature for AnySignature {
+impl<'d> PipelineSignature<'d> for AnySignature {
     const PROVEN: bool = false;
     const SLOTS: &'static [Option<(ResourceCategory, ResourceAccess)>] = &[];
-    type Bindings = Vec<BindlessId>;
-    fn erase(bindings: Self::Bindings) -> Vec<BindlessId> {
+    type Bindings = Vec<BindlessId<'d>>;
+    fn erase_kind(bindings: Self::Bindings) -> Vec<BindlessId<'d>> {
         bindings
     }
 }
 
 macro_rules! signature_tuple {
     ($($c:ident $a:ident $v:ident),+) => {
-        impl<$($c: CategoryMarker, $a: AccessMarker),+> sealed::Sealed
-            for ($(BindlessId<$c, $a>,)+) {}
-        impl<$($c: CategoryMarker, $a: AccessMarker),+> PipelineSignature
-            for ($(BindlessId<$c, $a>,)+)
+        impl<'d, $($c: CategoryMarker, $a: AccessMarker),+> sealed::Sealed
+            for ($(BindlessId<'d, $c, $a>,)+) {}
+        impl<'d, $($c: CategoryMarker, $a: AccessMarker),+> PipelineSignature<'d>
+            for ($(BindlessId<'d, $c, $a>,)+)
         {
             const PROVEN: bool = true;
     const SLOTS: &'static [Option<(ResourceCategory, ResourceAccess)>] = &[
@@ -59,9 +59,9 @@ macro_rules! signature_tuple {
                 }),+
             ];
             type Bindings = Self;
-            fn erase(bindings: Self::Bindings) -> Vec<BindlessId> {
+            fn erase_kind(bindings: Self::Bindings) -> Vec<BindlessId<'d>> {
                 let ($($v,)+) = bindings;
-                vec![$($v.erase()),+]
+                vec![$($v.erase_kind()),+]
             }
         }
     };

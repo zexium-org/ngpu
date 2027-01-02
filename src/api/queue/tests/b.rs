@@ -30,13 +30,16 @@ fn dispatch() -> GraphCommand {
     })
 }
 
-fn render_segment(attachments: Vec<u64>) -> GraphCommand {
+fn render_segment(attachments: Vec<crate::handles::TextureHandle>) -> GraphCommand {
     render_segment_depth(attachments, None)
 }
 
-fn render_segment_depth(attachments: Vec<u64>, depth_attachment: Option<Usage>) -> GraphCommand {
+fn render_segment_depth(
+    attachments: Vec<crate::handles::TextureHandle>,
+    depth_attachment: Option<Usage>,
+) -> GraphCommand {
     GraphCommand::Render {
-        target: 1,
+        target: crate::handles::RenderTargetHandle::from_raw(1),
         colors: Vec::new(),
         attachments,
         depth_attachment,
@@ -57,11 +60,11 @@ fn barriers(commands: &[GraphCommand]) -> Vec<ResourceBarrier> {
 
 #[test]
 fn derive_render_attachment_then_compute_sampled_read() -> Result<()> {
-    let attachment = BarrierResource::Texture(10);
+    let attachment = BarrierResource::Texture(crate::handles::TextureHandle::from_raw(10));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
-            render_segment(vec![10]),
+            render_segment(vec![crate::handles::TextureHandle::from_raw(10)]),
             declared(attachment, Usage::COMPUTE_SAMPLED_READ),
             dispatch(),
         ],
@@ -90,14 +93,14 @@ fn derive_render_attachment_then_compute_sampled_read() -> Result<()> {
 
 #[test]
 fn derive_compute_write_then_render_declared_read() -> Result<()> {
-    let texture = BarrierResource::Texture(11);
+    let texture = BarrierResource::Texture(crate::handles::TextureHandle::from_raw(11));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
             declared(texture, Usage::COMPUTE_STORAGE_WRITE),
             dispatch(),
             declared(texture, RENDER_SAMPLED_READ),
-            render_segment(vec![10]),
+            render_segment(vec![crate::handles::TextureHandle::from_raw(10)]),
         ],
         &mut tracker,
     )?;
@@ -134,12 +137,12 @@ fn derive_compute_write_then_render_declared_read() -> Result<()> {
 
 #[test]
 fn derive_render_read_then_compute_read_needs_no_barrier() -> Result<()> {
-    let texture = BarrierResource::Texture(11);
+    let texture = BarrierResource::Texture(crate::handles::TextureHandle::from_raw(11));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
             declared(texture, RENDER_SAMPLED_READ),
-            render_segment(vec![10]),
+            render_segment(vec![crate::handles::TextureHandle::from_raw(10)]),
             declared(texture, Usage::COMPUTE_SAMPLED_READ),
             dispatch(),
         ],
@@ -152,12 +155,12 @@ fn derive_render_read_then_compute_read_needs_no_barrier() -> Result<()> {
 #[test]
 fn derive_render_declared_write_then_compute_read() -> Result<()> {
     // Declared write persists across the render segment.
-    let buffer = BarrierResource::Buffer(20);
+    let buffer = BarrierResource::Buffer(crate::handles::BufferHandle::from_raw(20));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
             declared(buffer, RENDER_STORAGE_WRITE),
-            render_segment(vec![10]),
+            render_segment(vec![crate::handles::TextureHandle::from_raw(10)]),
             declared(buffer, Usage::COMPUTE_STORAGE_READ),
             dispatch(),
         ],
@@ -184,11 +187,14 @@ fn derive_render_declared_write_then_compute_read() -> Result<()> {
 #[test]
 fn derive_depth_write_then_compute_sampled_read() -> Result<()> {
     // Depth write -> compute sampled-read barrier before the marker.
-    let depth = BarrierResource::DepthAttachment(1);
+    let depth = BarrierResource::DepthAttachment(crate::handles::RenderTargetHandle::from_raw(1));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
-            render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_WRITE)),
+            render_segment_depth(
+                vec![crate::handles::TextureHandle::from_raw(10)],
+                Some(Usage::DEPTH_ATTACHMENT_WRITE),
+            ),
             declared(depth, Usage::COMPUTE_SAMPLED_READ),
             dispatch(),
         ],
@@ -217,13 +223,16 @@ fn derive_depth_write_then_compute_sampled_read() -> Result<()> {
 #[test]
 fn derive_depth_write_then_render_sampled_read() -> Result<()> {
     // Depth write -> next pass declared read: barrier before pass begin.
-    let depth = BarrierResource::DepthAttachment(1);
+    let depth = BarrierResource::DepthAttachment(crate::handles::RenderTargetHandle::from_raw(1));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
-            render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_WRITE)),
+            render_segment_depth(
+                vec![crate::handles::TextureHandle::from_raw(10)],
+                Some(Usage::DEPTH_ATTACHMENT_WRITE),
+            ),
             declared(depth, RENDER_SAMPLED_READ),
-            render_segment(vec![11]),
+            render_segment(vec![crate::handles::TextureHandle::from_raw(11)]),
         ],
         &mut tracker,
     )?;
@@ -250,11 +259,14 @@ fn derive_depth_write_then_render_sampled_read() -> Result<()> {
 #[test]
 fn derive_depth_read_then_sampled_read_needs_no_barrier() -> Result<()> {
     // Depth read -> sampled read needs no barrier; declared write does.
-    let depth = BarrierResource::DepthAttachment(1);
+    let depth = BarrierResource::DepthAttachment(crate::handles::RenderTargetHandle::from_raw(1));
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
-            render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_READ)),
+            render_segment_depth(
+                vec![crate::handles::TextureHandle::from_raw(10)],
+                Some(Usage::DEPTH_ATTACHMENT_READ),
+            ),
             declared(depth, Usage::COMPUTE_SAMPLED_READ),
             dispatch(),
         ],
@@ -265,7 +277,10 @@ fn derive_depth_read_then_sampled_read_needs_no_barrier() -> Result<()> {
     let mut tracker = UsageTracker::new();
     let derived = derive_barriers(
         vec![
-            render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_READ)),
+            render_segment_depth(
+                vec![crate::handles::TextureHandle::from_raw(10)],
+                Some(Usage::DEPTH_ATTACHMENT_READ),
+            ),
             declared(depth, Usage::COMPUTE_STORAGE_WRITE),
             dispatch(),
         ],
@@ -285,13 +300,16 @@ fn derive_depth_read_then_sampled_read_needs_no_barrier() -> Result<()> {
 #[test]
 fn derive_feedback_loop_declaration_is_rejected() {
     // Declaring own depth/color attachments sampled is rejected.
-    let depth = BarrierResource::DepthAttachment(1);
+    let depth = BarrierResource::DepthAttachment(crate::handles::RenderTargetHandle::from_raw(1));
     let mut tracker = UsageTracker::new();
     assert!(
         derive_barriers(
             vec![
                 declared(depth, RENDER_SAMPLED_READ),
-                render_segment_depth(vec![10], Some(Usage::DEPTH_ATTACHMENT_WRITE)),
+                render_segment_depth(
+                    vec![crate::handles::TextureHandle::from_raw(10)],
+                    Some(Usage::DEPTH_ATTACHMENT_WRITE)
+                ),
             ],
             &mut tracker,
         )
@@ -301,8 +319,11 @@ fn derive_feedback_loop_declaration_is_rejected() {
     assert!(
         derive_barriers(
             vec![
-                declared(BarrierResource::Texture(10), RENDER_SAMPLED_READ),
-                render_segment(vec![10]),
+                declared(
+                    BarrierResource::Texture(crate::handles::TextureHandle::from_raw(10)),
+                    RENDER_SAMPLED_READ
+                ),
+                render_segment(vec![crate::handles::TextureHandle::from_raw(10)]),
             ],
             &mut tracker,
         )
@@ -313,8 +334,11 @@ fn derive_feedback_loop_declaration_is_rejected() {
     assert!(
         derive_barriers(
             vec![
-                declared(BarrierResource::Texture(10), Usage::COLOR_ATTACHMENT_WRITE),
-                render_segment(vec![10]),
+                declared(
+                    BarrierResource::Texture(crate::handles::TextureHandle::from_raw(10)),
+                    Usage::COLOR_ATTACHMENT_WRITE
+                ),
+                render_segment(vec![crate::handles::TextureHandle::from_raw(10)]),
             ],
             &mut tracker,
         )

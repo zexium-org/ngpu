@@ -1,8 +1,11 @@
 //! Frame-linear allocator core: lock-free bump cursor, ring of frame slots.
 //!
 //! A slot recycles only when its [`UseStamp`] is [`UseState::Idle`]; the open
-//! [`RingFrame`]'s guard keeps it [`UseState::Pending`] while alive.
-//! Lock order: `FrameRing::state`, then `RingSlot::stamp`.
+//! [`RingFrame`]'s guard keeps it [`UseState::Pending`] while alive, so a
+//! live frame's cursor is never reset by wrap-around. Single-active-frame
+//! is the caller's type-level constraint (`FrameArena::begin` takes
+//! `&mut self` and the scope holds that borrow); the ring itself only
+//! needs `&mut self` to advance the rotation.
 
 use crate::backend::shared::align_up;
 use crate::sync::MutexExt;
@@ -112,16 +115,8 @@ struct RingSlot<S> {
     stamp: Mutex<Arc<UseStamp>>,
 }
 
-#[derive(Debug)]
-struct RingState {
-    sequence: u64,
-    open: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
-    /// A frame is already open on this ring.
-    AlreadyOpen,
     /// The next slot is referenced by a recording that is neither submitted nor dropped.
     Pending,
     /// The next slot is referenced by GPU work up to this timeline value.
@@ -130,20 +125,21 @@ pub enum RingError {
     Empty,
 }
 
-/// Open slot view; its [`StampGuard`] keeps the slot [`UseState::Pending`],
-/// so wrap-around cannot reset the cursor under a live frame.
-pub struct RingFrame<'r, S> {
-    pub(crate) resource: &'r S,
-    pub(crate) cursor: &'r ArenaCursor,
+/// Open slot; its [`StampGuard`] keeps the slot [`UseState::Pending`],
+/// so wrap-around cannot reset the cursor under a live frame. Owned
+/// (no borrow of the ring) so the caller can hold it next to a
+/// `&mut` borrow of the owning arena.
+pub struct RingFrame {
+    pub(crate) index: usize,
     pub(crate) stamp: Arc<UseStamp>,
     pub(crate) guard: StampGuard,
 }
 
-/// Ring of frame slots; one frame is open at a time.
+/// Ring of frame slots, rotated in order.
 pub struct FrameRing<S> {
     slots: Box<[RingSlot<S>]>,
     slot_count: u64,
-    state: Mutex<RingState>,
+    sequence: u64,
 }
 
 impl<S> FrameRing<S> {
@@ -161,21 +157,14 @@ impl<S> FrameRing<S> {
         Some(Self {
             slots,
             slot_count,
-            state: Mutex::new(RingState {
-                sequence: 0,
-                open: false,
-            }),
+            sequence: 0,
         })
     }
 
     /// Open next slot; on [`RingError::Busy`], wait for the value and retry.
-    pub(crate) fn begin(&self, completed: TimelineValue) -> Result<RingFrame<'_, S>, RingError> {
-        let mut state = self.state.lock_unpoisoned();
-        if state.open {
-            return Err(RingError::AlreadyOpen);
-        }
+    pub(crate) fn begin(&mut self, completed: TimelineValue) -> Result<RingFrame, RingError> {
         let index =
-            usize::try_from(state.sequence % self.slot_count).map_err(|_| RingError::Empty)?;
+            usize::try_from(self.sequence % self.slot_count).map_err(|_| RingError::Empty)?;
         let slot = self.slots.get(index).ok_or(RingError::Empty)?;
         let mut slot_stamp = slot.stamp.lock_unpoisoned();
         match slot_stamp.state(completed) {
@@ -186,24 +175,24 @@ impl<S> FrameRing<S> {
         let stamp = UseStamp::new();
         *slot_stamp = Arc::clone(&stamp);
         drop(slot_stamp);
-        // Acquire after the idle check, while `state` is held: block reuse of
-        // the slot, never its own opening.
+        // Acquire after the idle check: block reuse of the slot, never
+        // its own opening.
         let guard = stamp.acquire();
         slot.cursor.reset();
-        state.sequence = state.sequence.saturating_add(1);
-        state.open = true;
-        drop(state);
+        self.sequence = self.sequence.saturating_add(1);
         Ok(RingFrame {
-            resource: &slot.resource,
-            cursor: &slot.cursor,
+            index,
             stamp,
             guard,
         })
     }
 
-    /// Closes the open frame.
-    pub(crate) fn close(&self) {
-        self.state.lock_unpoisoned().open = false;
+    /// Resource and cursor of slot `index` (from [`RingFrame::index`]);
+    /// `None` for an index this ring did not hand out.
+    pub(crate) fn slot(&self, index: usize) -> Option<(&S, &ArenaCursor)> {
+        self.slots
+            .get(index)
+            .map(|slot| (&slot.resource, &slot.cursor))
     }
 
     /// Largest unmet demand over all slots, for sizing a replacement arena.
@@ -302,49 +291,72 @@ mod tests {
     }
 
     #[test]
-    fn only_one_frame_is_open() {
-        let ring = FrameRing::new(vec![0_u8, 1], 16).unwrap();
-        let _frame = ring.begin(0).unwrap();
-        assert_eq!(ring.begin(0).err(), Some(RingError::AlreadyOpen));
-        ring.close();
-        assert_eq!(*ring.begin(0).unwrap().resource, 1);
-    }
-
-    #[test]
     fn slots_rotate_and_cursor_resets() {
-        let ring = FrameRing::new(vec![0_u8, 1], 16).unwrap();
+        let mut ring = FrameRing::new(vec![0_u8, 1], 16).unwrap();
         let first = ring.begin(0).unwrap();
-        first.cursor.alloc(8, ArenaAlign::A4).unwrap();
-        ring.close();
+        ring.slot(first.index)
+            .unwrap()
+            .1
+            .alloc(8, ArenaAlign::A4)
+            .unwrap();
         drop(first);
         ring.begin(0).unwrap();
-        ring.close();
         let again = ring.begin(0).unwrap();
-        assert_eq!(*again.resource, 0);
-        assert_eq!(again.cursor.alloc(4, ArenaAlign::A4).unwrap().offset, 0);
+        assert_eq!(*ring.slot(again.index).unwrap().0, 0);
+        assert_eq!(
+            ring.slot(again.index)
+                .unwrap()
+                .1
+                .alloc(4, ArenaAlign::A4)
+                .unwrap()
+                .offset,
+            0
+        );
     }
 
     #[test]
-    fn live_frame_blocks_slot_reuse_after_close() {
-        let ring = FrameRing::new(vec![0_u8], 16).unwrap();
+    fn live_frame_blocks_slot_reuse() {
+        let mut ring = FrameRing::new(vec![0_u8], 16).unwrap();
         let frame = ring.begin(0).unwrap();
-        assert_eq!(frame.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 0);
-        ring.close();
+        assert_eq!(
+            ring.slot(frame.index)
+                .unwrap()
+                .1
+                .alloc(8, ArenaAlign::A4)
+                .unwrap()
+                .offset,
+            0
+        );
         // Live frame must not have its cursor reset by wrap-around.
         assert_eq!(ring.begin(0).err(), Some(RingError::Pending));
-        assert_eq!(frame.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 8);
+        assert_eq!(
+            ring.slot(frame.index)
+                .unwrap()
+                .1
+                .alloc(8, ArenaAlign::A4)
+                .unwrap()
+                .offset,
+            8
+        );
         drop(frame);
         let reused = ring.begin(0).unwrap();
-        assert_eq!(reused.cursor.alloc(8, ArenaAlign::A4).unwrap().offset, 0);
+        assert_eq!(
+            ring.slot(reused.index)
+                .unwrap()
+                .1
+                .alloc(8, ArenaAlign::A4)
+                .unwrap()
+                .offset,
+            0
+        );
     }
 
     #[test]
     fn recycling_waits_for_pending_recording_then_timeline() {
-        let ring = FrameRing::new(vec![0_u8], 16).unwrap();
+        let mut ring = FrameRing::new(vec![0_u8], 16).unwrap();
         let frame = ring.begin(0).unwrap();
         let guard = frame.stamp.acquire();
         drop(frame);
-        ring.close();
         assert_eq!(ring.begin(100).err(), Some(RingError::Pending));
         guard.mark(5);
         drop(guard);
@@ -354,9 +366,15 @@ mod tests {
 
     #[test]
     fn high_water_reports_largest_unmet_demand() {
-        let ring = FrameRing::new(vec![0_u8], 16).unwrap();
+        let mut ring = FrameRing::new(vec![0_u8], 16).unwrap();
         let frame = ring.begin(0).unwrap();
-        assert!(frame.cursor.alloc(64, ArenaAlign::A4).is_err());
+        assert!(
+            ring.slot(frame.index)
+                .unwrap()
+                .1
+                .alloc(64, ArenaAlign::A4)
+                .is_err()
+        );
         assert_eq!(ring.high_water(), 64);
     }
 }

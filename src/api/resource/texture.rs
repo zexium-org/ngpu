@@ -1,4 +1,5 @@
-use super::super::Result;
+use super::super::brand::{Brand, ExternalTextureCap};
+use super::super::{Device, Result};
 use super::common::{BindlessId, Owned, TextureLease, backend_of};
 use super::kind::{
     AnyTextureKind, DirectInterpolatedKind, DirectKind, InterpolatedKind, ReadAccess,
@@ -6,14 +7,15 @@ use super::kind::{
 };
 use crate::backend::{BarrierResource, GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
-use crate::runtime::{Runtime, RuntimeFeatures, SlotPolicy};
+use crate::handles::TextureHandle;
+use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{
     Extent2D, ExternalTextureDesc, MipLevels, ResourceAccess, ResourceCategory, TextureFlags,
     TextureFormat, TextureKind, TextureKindDesc,
 };
 use crate::use_stamp::{StampGuard, UseStamp};
 use std::marker::PhantomData;
-use std::sync::{Arc, RwLockReadGuard};
+use std::sync::Arc;
 
 pub struct TextureDesc<'a> {
     pub label: Option<&'a str>,
@@ -44,7 +46,12 @@ struct TextureSlots {
 }
 
 impl TextureSlots {
-    fn query(backend: &dyn GpuBackend, handle: u64, kind: TextureKind, mip_levels: u32) -> Self {
+    fn query(
+        backend: &dyn GpuBackend,
+        handle: TextureHandle,
+        kind: TextureKind,
+        mip_levels: u32,
+    ) -> Self {
         let has_storage = matches!(kind, TextureKind::Direct | TextureKind::DirectInterpolated);
         let storage = if has_storage {
             (0..mip_levels)
@@ -75,7 +82,7 @@ impl From<&TextureDataLayout> for TextureRegion {
 }
 
 struct TextureShared {
-    owned: Owned,
+    owned: Owned<TextureHandle>,
     width: u32,
     height: u32,
     mip_levels: u32,
@@ -85,8 +92,6 @@ struct TextureShared {
     slots: TextureSlots,
     /// Owner of a borrowed texture (render target/surface), kept alive.
     _parent: Option<super::super::encoder::Keepalive>,
-    /// Expirable lifetime, surface images only.
-    lease: Option<Arc<TextureLease>>,
     /// Reuse-tracking use record, pool-managed textures only.
     stamp: Option<Arc<UseStamp>>,
 }
@@ -94,27 +99,50 @@ struct TextureShared {
 /// GPU texture; clones share one resource. `K` proves the kind:
 /// only legal `bindless_id` forms exist on typed textures.
 #[derive(Clone)]
-pub struct Texture<K: TextureKindMarker = AnyTextureKind> {
+pub struct Texture<'d, K: TextureKindMarker = AnyTextureKind> {
     shared: Arc<TextureShared>,
     _marker: PhantomData<K>,
+    _brand: Brand<'d>,
 }
 
-impl<K: TextureKindMarker> Texture<K> {
+impl<'d, K: TextureKindMarker> Texture<'d, K> {
     const fn from_shared(shared: Arc<TextureShared>) -> Self {
         Self {
             shared,
             _marker: PhantomData,
+            _brand: Brand::new(),
         }
     }
 
-    /// Erase kind proof for heterogeneous collections.
+    /// Erase kind proof for heterogeneous collections, keeping
+    /// the device brand.
     #[must_use]
-    pub fn erase(self) -> Texture {
+    pub fn erase_kind(self) -> Texture<'d> {
+        Texture::from_shared(self.shared)
+    }
+
+    /// Erase the device brand (and kind proof): the `'static`
+    /// form, checked at runtime wherever it is used. Re-enter
+    /// branded code with [`Texture::try_brand`].
+    #[must_use]
+    pub fn erase(self) -> Texture<'static> {
         Texture::from_shared(self.shared)
     }
 }
 
-impl Texture {
+impl<K: TextureKindMarker> Texture<'static, K> {
+    /// Re-enter branded code: one runtime identity check against
+    /// `device`, then the texture carries that device's brand.
+    ///
+    /// # Errors
+    /// The texture was created on a different device.
+    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<Texture<'d, K>> {
+        self.check_runtime(device.runtime())?;
+        Ok(Texture::from_shared(self.shared))
+    }
+}
+
+impl<'d> Texture<'d> {
     pub(in super::super) fn create(runtime: &Runtime, desc: &TextureDesc<'_>) -> Result<Self> {
         Self::create_with(runtime, desc, None, SlotPolicy::Wait)
     }
@@ -222,7 +250,6 @@ impl Texture {
             flags: desc.flags,
             slots,
             _parent: None,
-            lease: None,
             stamp,
         })))
     }
@@ -232,25 +259,20 @@ impl Texture {
     /// with the caller.
     pub(in super::super) fn import_planes<const PLANES: usize>(
         runtime: &Runtime,
+        cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, PLANES>,
     ) -> Result<[Self; PLANES]> {
-        Self::import_planes_with_policy(runtime, desc, SlotPolicy::Wait)
+        Self::import_planes_with_policy(runtime, cap, desc, SlotPolicy::Wait)
     }
 
     pub(in super::super) fn import_planes_with_policy<const PLANES: usize>(
         runtime: &Runtime,
+        // Capability proven by the token; no feature check here.
+        cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, PLANES>,
         policy: SlotPolicy,
     ) -> Result<[Self; PLANES]> {
-        if !runtime
-            .capabilities()
-            .features
-            .contains(RuntimeFeatures::EXTERNAL_TEXTURE)
-        {
-            return Err(NgpuError::Validation(
-                "external texture import requires RuntimeFeatures::EXTERNAL_TEXTURE".to_owned(),
-            ));
-        }
+        cap.check(runtime)?;
         // The plane count is a const generic; only the portable
         // upper bound remains a runtime check, because PLANES is
         // caller-chosen.
@@ -266,7 +288,7 @@ impl Texture {
             |_| planes.max(1),
             || backend_of(runtime).import_external_texture(runtime.inner.handle, &desc.as_import()),
         )?;
-        let owned = |handle: u64| {
+        let owned = |handle: TextureHandle| {
             Owned::new(
                 runtime,
                 handle,
@@ -297,7 +319,6 @@ impl Texture {
                     flags: TextureFlags::empty(),
                     slots: TextureSlots::query(&**backend, handle, TextureKind::Interpolated, 1),
                     _parent: None,
-                    lease: None,
                     stamp: None,
                 }))
             })
@@ -316,15 +337,44 @@ impl Texture {
     #[cfg(feature = "graphics")]
     pub(in super::super) fn borrowed(
         runtime: &Runtime,
-        handle: u64,
+        handle: TextureHandle,
+        extent_format: (u32, u32, TextureFormat),
+        (kind, flags): (TextureKind, TextureFlags),
+        parent: Option<super::super::encoder::Keepalive>,
+    ) -> Self {
+        Self::borrowed_kind(runtime, handle, extent_format, (kind, flags), parent)
+    }
+
+    /// Non-owning Direct texture (surface compute-scratch image):
+    /// the kind is fixed here, so the `DirectKind` proof needs no
+    /// runtime re-check at the call site.
+    #[cfg(feature = "graphics")]
+    pub(in super::super) fn borrowed_direct(
+        runtime: &Runtime,
+        handle: TextureHandle,
+        extent_format: (u32, u32, TextureFormat),
+        parent: Option<super::super::encoder::Keepalive>,
+    ) -> Texture<'d, DirectKind> {
+        Self::borrowed_kind(
+            runtime,
+            handle,
+            extent_format,
+            (TextureKind::Direct, TextureFlags::empty()),
+            parent,
+        )
+    }
+
+    #[cfg(feature = "graphics")]
+    fn borrowed_kind<K: TextureKindMarker>(
+        runtime: &Runtime,
+        handle: TextureHandle,
         (width, height, format): (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
         parent: Option<super::super::encoder::Keepalive>,
-        lease: Option<Arc<TextureLease>>,
-    ) -> Self {
+    ) -> Texture<'d, K> {
         let backend = backend_of(runtime);
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
-        Self::from_shared(Arc::new(TextureShared {
+        Texture::from_shared(Arc::new(TextureShared {
             owned: Owned::new(runtime, handle, |_backend, _handle| {}, None),
             width,
             height,
@@ -334,39 +384,23 @@ impl Texture {
             flags,
             slots,
             _parent: parent,
-            lease,
             stamp: None,
         }))
     }
 }
 
-impl<K: TextureKindMarker> Texture<K> {
-    pub(in super::super) fn raw(&self) -> u64 {
+impl<'d, K: TextureKindMarker> Texture<'d, K> {
+    pub(in super::super) fn raw(&self) -> TextureHandle {
         self.shared.owned.handle
     }
 
     pub(in super::super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
-        self.shared.owned.check_runtime(runtime, "texture")?;
-        self.shared
-            .lease
-            .as_ref()
-            .map_or_else(|| Ok(()), |lease| lease.check())
-    }
-
-    pub(in super::super) fn lease(&self) -> Option<Arc<TextureLease>> {
-        self.shared.lease.clone()
+        self.shared.owned.check_runtime(runtime, "texture")
     }
 
     /// Guard marking this recording as using a pool-managed texture.
     pub(in super::super) fn stamp_guard(&self) -> Option<StampGuard> {
         self.shared.stamp.as_ref().map(UseStamp::acquire)
-    }
-
-    pub(in super::super) fn lock_lease(&self) -> Result<Option<RwLockReadGuard<'_, bool>>> {
-        self.shared
-            .lease
-            .as_ref()
-            .map_or_else(|| Ok(None), |lease| lease.lock_valid().map(Some))
     }
 
     pub(in super::super) fn keepalive(&self) -> super::super::encoder::Keepalive {
@@ -450,13 +484,20 @@ impl<K: TextureKindMarker> Texture<K> {
     /// `DirectInterpolated`, `Read` is sampler SRV, `Write`/`ReadWrite` UAV.
     /// SRV covers all mips (ignores `mip_level`); UAV is per-level.
     #[must_use]
-    pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId> {
-        if self
-            .shared
-            .lease
-            .as_ref()
-            .is_some_and(|lease| !lease.is_valid())
-        {
+    pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId<'d>> {
+        self.bindless_id_leased(access, mip_level, None)
+    }
+
+    /// [`Self::bindless_id`] carrying an expirable lease (surface
+    /// images): the issued id expires with the lease even though
+    /// the texture itself is not cloneable out of its frame.
+    pub(in super::super) fn bindless_id_leased(
+        &self,
+        access: ResourceAccess,
+        mip_level: u32,
+        lease: Option<&Arc<TextureLease>>,
+    ) -> Option<BindlessId<'d>> {
+        if lease.is_some_and(|lease| !lease.is_valid()) {
             return None;
         }
         let storage = || {
@@ -483,51 +524,51 @@ impl<K: TextureKindMarker> Texture<K> {
                 category,
                 access,
                 index,
-                self.shared.lease.as_ref(),
+                lease,
                 Some(BarrierResource::Texture(self.raw())),
             )
         })
     }
 }
 
-impl Texture {
+impl<'d> Texture<'d> {
     /// Prove interpolated kind once.
     #[must_use]
-    pub fn into_interpolated(self) -> Option<Texture<InterpolatedKind>> {
+    pub fn into_interpolated(self) -> Option<Texture<'d, InterpolatedKind>> {
         (self.kind() == TextureKind::Interpolated).then(|| Texture::from_shared(self.shared))
     }
 
     /// Prove direct kind once.
     #[must_use]
-    pub fn into_direct(self) -> Option<Texture<DirectKind>> {
+    pub fn into_direct(self) -> Option<Texture<'d, DirectKind>> {
         (self.kind() == TextureKind::Direct).then(|| Texture::from_shared(self.shared))
     }
 
     /// Prove direct+interpolated kind once.
     #[must_use]
-    pub fn into_direct_interpolated(self) -> Option<Texture<DirectInterpolatedKind>> {
+    pub fn into_direct_interpolated(self) -> Option<Texture<'d, DirectInterpolatedKind>> {
         (self.kind() == TextureKind::DirectInterpolated).then(|| Texture::from_shared(self.shared))
     }
 }
 
-impl Texture<InterpolatedKind> {
+impl<'d> Texture<'d, InterpolatedKind> {
     /// Sampled SRV id covering all mips. `None` only for an
-    /// expired lease or unassigned slot. No write form exists.
+    /// unassigned slot. No write form exists.
     #[must_use]
-    pub fn read_id(&self) -> Option<BindlessId<TextureCategory, ReadAccess>> {
+    pub fn read_id(&self) -> Option<BindlessId<'d, TextureCategory, ReadAccess>> {
         self.bindless_id(ResourceAccess::Read, 0)
             .map(super::common::BindlessId::retype)
     }
 }
 
-impl Texture<DirectKind> {
+impl<'d> Texture<'d, DirectKind> {
     /// Storage UAV id for `mip_level`; `None` only for an
-    /// out-of-range level, expired lease, or unassigned slot.
+    /// out-of-range level or unassigned slot.
     #[must_use]
     pub fn write_id(
         &self,
         mip_level: u32,
-    ) -> Option<BindlessId<StorageImageCategory, WriteAccess>> {
+    ) -> Option<BindlessId<'d, StorageImageCategory, WriteAccess>> {
         self.bindless_id(ResourceAccess::Write, mip_level)
             .map(super::common::BindlessId::retype)
     }
@@ -537,16 +578,16 @@ impl Texture<DirectKind> {
     pub fn read_write_id(
         &self,
         mip_level: u32,
-    ) -> Option<BindlessId<StorageImageCategory, ReadWriteAccess>> {
+    ) -> Option<BindlessId<'d, StorageImageCategory, ReadWriteAccess>> {
         self.bindless_id(ResourceAccess::ReadWrite, mip_level)
             .map(super::common::BindlessId::retype)
     }
 }
 
-impl Texture<DirectInterpolatedKind> {
+impl<'d> Texture<'d, DirectInterpolatedKind> {
     /// Sampled SRV id covering all mips.
     #[must_use]
-    pub fn read_id(&self) -> Option<BindlessId<TextureCategory, ReadAccess>> {
+    pub fn read_id(&self) -> Option<BindlessId<'d, TextureCategory, ReadAccess>> {
         self.bindless_id(ResourceAccess::Read, 0)
             .map(super::common::BindlessId::retype)
     }
@@ -556,7 +597,7 @@ impl Texture<DirectInterpolatedKind> {
     pub fn write_id(
         &self,
         mip_level: u32,
-    ) -> Option<BindlessId<StorageImageCategory, WriteAccess>> {
+    ) -> Option<BindlessId<'d, StorageImageCategory, WriteAccess>> {
         self.bindless_id(ResourceAccess::Write, mip_level)
             .map(super::common::BindlessId::retype)
     }
@@ -566,7 +607,7 @@ impl Texture<DirectInterpolatedKind> {
     pub fn read_write_id(
         &self,
         mip_level: u32,
-    ) -> Option<BindlessId<StorageImageCategory, ReadWriteAccess>> {
+    ) -> Option<BindlessId<'d, StorageImageCategory, ReadWriteAccess>> {
         self.bindless_id(ResourceAccess::ReadWrite, mip_level)
             .map(super::common::BindlessId::retype)
     }

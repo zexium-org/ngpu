@@ -9,7 +9,6 @@ use super::{
 
 macro_rules! handle_table {
     ($table:ident, $shared:ident, $handle:ty, $value:ty) => {
-        #[derive(Default)]
         pub struct $table {
             pub entries: HashMap<$handle, $value>,
             pub next_handle: $handle,
@@ -19,14 +18,12 @@ macro_rules! handle_table {
             pub fn new() -> Self {
                 Self {
                     entries: HashMap::new(),
-                    next_handle: 1,
+                    next_handle: <$handle>::from_raw(1),
                 }
             }
 
             pub const fn alloc_handle(&mut self) -> $handle {
-                let h = self.next_handle;
-                self.next_handle += 1;
-                h
+                <$handle>::alloc(&mut self.next_handle)
             }
         }
 

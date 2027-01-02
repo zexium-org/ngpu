@@ -108,7 +108,7 @@ impl GpuBackendGraphicsMut for Dx12Backend {
                 surface: surface_handle,
                 image,
                 context: ctx,
-                frame_slot: u32::try_from(image)?,
+                frame_slot: u32::try_from(image.raw() - 1)?,
                 present_slot,
             },
             tex,

@@ -13,7 +13,7 @@ use super::partition::resolve_compute_partition_split;
 #[cfg(any(test, feature = "mock"))]
 use super::registry::ShaderLibraryRegistry;
 use super::submit_lock::{ResourceSubmitLock, SubmitLockEntry, SubmitResourceGuards};
-use crate::backend::BarrierResource;
+use crate::backend::{BarrierResource, ContextHandle};
 use crate::barrier::UsageTracker;
 use crate::error::{NgpuError, Result, SlotCategory, SlotExhausted, SlotExhaustion};
 use crate::shader_library::ShaderLibrary;
@@ -51,9 +51,9 @@ pub fn run_with_slot_policy<T>(
     policy: SlotPolicy,
     needed: impl Fn(SlotCategory) -> u32,
     mut attempt: impl FnMut() -> anyhow::Result<T>,
-    scan_blockers: impl Fn() -> Vec<(u64, u64)>,
-    wait_blockers: impl Fn(&[(u64, u64)]) -> Result<()>,
-    retry_after: impl Fn(&[(u64, u64)]) -> Vec<SubmissionIndex>,
+    scan_blockers: impl Fn() -> Vec<(ContextHandle, u64)>,
+    wait_blockers: impl Fn(&[(ContextHandle, u64)]) -> Result<()>,
+    retry_after: impl Fn(&[(ContextHandle, u64)]) -> Vec<SubmissionIndex<'static>>,
 ) -> Result<T> {
     loop {
         let error = match attempt() {
@@ -306,7 +306,10 @@ impl Runtime {
     /// contexts (no frontend id) are omitted: they cannot be named
     /// by a `SubmissionIndex`, and the waiting forms still wait on
     /// the full blocker list.
-    pub(crate) fn slot_retry_after(&self, blockers: &[(u64, u64)]) -> Vec<SubmissionIndex> {
+    pub(crate) fn slot_retry_after(
+        &self,
+        blockers: &[(ContextHandle, u64)],
+    ) -> Vec<SubmissionIndex<'static>> {
         let contexts = self.inner.frontend_contexts.lock_unpoisoned();
         let mut merged: HashMap<u64, u64> = HashMap::new();
         for &(handle, seq) in blockers {
@@ -333,8 +336,8 @@ impl Runtime {
     /// clones its blocking handle out under the backend lock and
     /// blocks without it, then finishes (draining deletions) under
     /// the lock, mirroring `Context::wait_until`.
-    pub(crate) fn wait_slot_blockers(&self, blockers: &[(u64, u64)]) -> Result<()> {
-        let mut merged: HashMap<u64, u64> = HashMap::new();
+    pub(crate) fn wait_slot_blockers(&self, blockers: &[(ContextHandle, u64)]) -> Result<()> {
+        let mut merged: HashMap<ContextHandle, u64> = HashMap::new();
         for &(ctx, seq) in blockers {
             if seq == 0 {
                 continue;

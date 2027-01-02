@@ -106,8 +106,7 @@ pub(in super::super) fn create(
         )?;
     }
 
-    let handle = state.resources.next_compute_pipeline_handle;
-    state.resources.next_compute_pipeline_handle += 1;
+    let handle = ComputePipelineHandle::alloc(&mut state.resources.next_compute_pipeline_handle);
 
     let (cats, strides) = state
         .resources

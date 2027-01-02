@@ -185,9 +185,9 @@ impl BarrierResource {
     #[must_use]
     pub const fn sort_key(self) -> (u8, u64) {
         match self {
-            Self::Buffer(handle) => (0, handle),
-            Self::Texture(handle) => (1, handle),
-            Self::DepthAttachment(handle) => (2, handle),
+            Self::Buffer(handle) => (0, handle.raw()),
+            Self::Texture(handle) => (1, handle.raw()),
+            Self::DepthAttachment(handle) => (2, handle.raw()),
         }
     }
 }
@@ -305,7 +305,7 @@ mod coalesce_tests {
 
     fn barrier(resource: u64, before: Usage, after: Usage) -> ResourceBarrier {
         ResourceBarrier {
-            resource: BarrierResource::Buffer(resource),
+            resource: BarrierResource::Buffer(crate::handles::BufferHandle::from_raw(resource)),
             before,
             after,
         }
