@@ -2,8 +2,8 @@ use super::super::Result;
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{AccelCategory, ReadAccess, SamplerCategory};
 use crate::runtime::{Runtime, SlotPolicy};
-use crate::types::{ResourceAccess, ResourceCategory};
-use std::sync::Arc;
+use crate::types::{AddressMode, CompareFunction, FilterMode, ResourceAccess, ResourceCategory};
+use std::sync::{Arc, Weak};
 
 pub struct ShaderDesc<'a> {
     pub label: Option<&'a str>,
@@ -17,6 +17,66 @@ struct SamplerShared {
     id: Option<u32>,
 }
 
+/// Interning key over every [`crate::types::SamplerDesc`] field;
+/// floats key on their bits so equality is exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in super::super) struct SamplerKey {
+    address_mode_u: AddressMode,
+    address_mode_v: AddressMode,
+    address_mode_w: AddressMode,
+    mag_filter: FilterMode,
+    min_filter: FilterMode,
+    mipmap_filter: FilterMode,
+    anisotropy_bits: u32,
+    compare: Option<CompareFunction>,
+    lod_min_bits: u32,
+    lod_max_bits: u32,
+}
+
+impl SamplerKey {
+    /// Destructuring makes a new descriptor field a compile error
+    /// here instead of a silent interning collision.
+    pub(in super::super) const fn from_desc(desc: &crate::types::SamplerDesc) -> Self {
+        let crate::types::SamplerDesc {
+            address_mode_u,
+            address_mode_v,
+            address_mode_w,
+            mag_filter,
+            min_filter,
+            mipmap_filter,
+            anisotropy,
+            compare,
+            lod,
+        } = *desc;
+        Self {
+            address_mode_u,
+            address_mode_v,
+            address_mode_w,
+            mag_filter,
+            min_filter,
+            mipmap_filter,
+            anisotropy_bits: anisotropy.get().to_bits(),
+            compare,
+            lod_min_bits: lod.min().to_bits(),
+            lod_max_bits: lod.max().to_bits(),
+        }
+    }
+}
+
+/// Weak sampler reference for the device interning cache: the
+/// sampler is recreated once every strong clone is dropped.
+pub(in super::super) struct WeakSampler(Weak<SamplerShared>);
+
+impl WeakSampler {
+    pub(in super::super) fn upgrade(&self) -> Option<Sampler> {
+        self.0.upgrade().map(|shared| Sampler { shared })
+    }
+
+    pub(in super::super) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
 /// GPU sampler; clones share one resource.
 #[derive(Clone)]
 pub struct Sampler {
@@ -24,13 +84,6 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    pub(in super::super) fn create(
-        runtime: &Runtime,
-        desc: &crate::types::SamplerDesc,
-    ) -> Result<Self> {
-        Self::create_with_policy(runtime, desc, SlotPolicy::Wait)
-    }
-
     pub(in super::super) fn create_with_policy(
         runtime: &Runtime,
         desc: &crate::types::SamplerDesc,
@@ -54,6 +107,10 @@ impl Sampler {
                 id,
             }),
         })
+    }
+
+    pub(in super::super) fn downgrade(&self) -> WeakSampler {
+        WeakSampler(Arc::downgrade(&self.shared))
     }
 
     #[must_use]

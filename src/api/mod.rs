@@ -4,10 +4,13 @@
 //! [`BindlessId`]s bind via `set_bindings`, which validates kind, device,
 //! and surface lease generation; [`BindlessId::get`] is the raw escape.
 
+mod capacity;
 mod device;
 mod encoder;
+mod encoder_pool;
 mod frame;
 mod pipeline;
+mod pipeline_cache;
 mod pool;
 mod queue;
 mod range;
@@ -70,6 +73,9 @@ pub use crate::texture::TextureCopyFootprint;
 pub use crate::types::*;
 pub use crate::validation_env::Validation;
 
+pub use capacity::{
+    BufferPool, BufferPoolStats, CapacityBuffer, CapacityBufferDesc, GrowthPolicy, PooledBuffer,
+};
 pub use device::{Device, UploadBatch};
 pub use encoder::{
     AccelBuild, BlasGeometry, Bound, BoundPipeline, BufferUse, CommandBuffer, CommandEncoder,
@@ -78,6 +84,9 @@ pub use encoder::{
 };
 #[cfg(feature = "graphics")]
 pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};
+pub use encoder_pool::{
+    BindingSet, EncoderPool, EncoderPoolBudget, EncoderPoolStats, PooledEncoder,
+};
 pub use frame::{ArenaUsage, FrameArena, FrameArenaDesc, FrameScope, FrameSlice};
 #[cfg(feature = "graphics")]
 pub use pipeline::{
@@ -86,6 +95,7 @@ pub use pipeline::{
     RenderTargetN,
 };
 pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
+pub use pipeline_cache::{PipelineCache, PipelineCacheStats};
 pub use pool::{PooledTexture, TexturePool, TexturePoolStats};
 pub use queue::{
     InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex,

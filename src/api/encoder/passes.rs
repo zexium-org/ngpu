@@ -1,3 +1,4 @@
+use super::super::encoder_pool::BindingSet;
 use super::super::pipeline::{ComputePipeline, ExpectedCategories, RayTracingPipeline};
 use super::super::resource::{BindlessId, Buffer};
 use super::{CommandEncoder, ResourceUse, Stage};
@@ -93,6 +94,15 @@ impl<Sig: super::super::PipelineSignature> ComputePass<'_, Bound<Sig>> {
     pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
         self.encoder
             .bind(resources, words.as_slice(), &self.expected);
+    }
+
+    /// Apply a persistent [`BindingSet`]: its present slots in slot
+    /// order plus its push words, exactly as [`Self::set_bindings`]
+    /// with those resources and words. Neither updating the set nor
+    /// applying it reallocates; an empty set records nothing.
+    pub fn set_binding_set<const N: usize>(&mut self, set: &BindingSet<N>) {
+        self.encoder
+            .bind(set.resources(), set.words(), &self.expected);
     }
 
     /// Set bindings matching the pipeline signature proven at
@@ -228,6 +238,15 @@ impl RayTracingPass<'_, BoundPipeline> {
     pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
         self.encoder
             .bind(resources, words.as_slice(), &self.expected);
+    }
+
+    /// Apply a persistent [`BindingSet`]: its present slots in slot
+    /// order plus its push words, exactly as [`Self::set_bindings`]
+    /// with those resources and words. Neither updating the set nor
+    /// applying it reallocates; an empty set records nothing.
+    pub fn set_binding_set<const N: usize>(&mut self, set: &BindingSet<N>) {
+        self.encoder
+            .bind(set.resources(), set.words(), &self.expected);
     }
 
     /// `TraceRays` with ray counts (not workgroups). Each dimension is

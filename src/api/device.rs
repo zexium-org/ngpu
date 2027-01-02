@@ -3,17 +3,20 @@
 use super::Result;
 use super::encoder::{CommandBuffer, CommandEncoder};
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
+use super::pipeline_cache::PipelineCache;
 use super::queue::Queue;
 use super::resource::{
-    BroadcastKind, Buffer, BufferDesc, BufferInitDesc, InterpolatedKind, Sampler, ScatteredKind,
-    ShaderDesc, Texture, TextureDataLayout, TextureDesc, backend_of,
+    BroadcastKind, Buffer, BufferDesc, BufferInitDesc, InterpolatedKind, Sampler, SamplerKey,
+    ScatteredKind, ShaderDesc, Texture, TextureDataLayout, TextureDesc, WeakSampler, backend_of,
 };
 use crate::accel::{AccelerationStructure, Blas, Tlas, Unbuilt};
 use crate::error::NgpuError;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::shader::ShaderModule;
+use crate::sync::MutexExt;
 use crate::types::{ExternalTextureDesc, SamplerDesc};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Logical device; clones share one runtime.
 ///
@@ -39,6 +42,12 @@ pub struct Device {
     runtime: Runtime,
     /// Lazily created, shared across clones.
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
+    /// Interned samplers by descriptor, weakly held: an entry
+    /// lives only while some clone of its sampler does.
+    samplers: Arc<Mutex<HashMap<SamplerKey, WeakSampler>>>,
+    /// Descriptor-keyed pipeline cache, shared across clones;
+    /// retains nothing until the caller sets its capacity.
+    pipeline_cache: PipelineCache,
 }
 
 impl Device {
@@ -50,8 +59,10 @@ impl Device {
         let context = runtime.create_context()?;
         Ok((
             Self {
+                pipeline_cache: PipelineCache::new(runtime.clone()),
                 runtime,
                 mip_pipeline: Arc::new(OnceLock::new()),
+                samplers: Arc::new(Mutex::new(HashMap::new())),
             },
             Queue::new(context),
         ))
@@ -236,22 +247,57 @@ impl Device {
         Texture::import_planes(&self.runtime, desc)
     }
 
-    /// Create a sampler.
+    /// Create a sampler, interned by descriptor: while any clone
+    /// of an equal-descriptor sampler is alive, this returns that
+    /// same sampler (same bindless slot) instead of allocating a
+    /// new one. Once every clone drops, the next call recreates.
     ///
     /// # Errors
     /// Backend creation fails.
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
-        Sampler::create(&self.runtime, desc)
+        self.create_sampler_with_policy(desc, SlotPolicy::Wait)
     }
 
     /// Create a sampler without blocking on slot exhaustion; see
-    /// [`Device`].
+    /// [`Device`]. An interned hit needs no new slot and succeeds
+    /// even when slots are exhausted.
     ///
     /// # Errors
     /// Slots are exhausted ([`crate::api::NgpuError::SlotExhausted`]) or
     /// backend creation fails.
     pub fn try_create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
-        Sampler::create_with_policy(&self.runtime, desc, SlotPolicy::Try)
+        self.create_sampler_with_policy(desc, SlotPolicy::Try)
+    }
+
+    fn create_sampler_with_policy(
+        &self,
+        desc: &SamplerDesc,
+        policy: SlotPolicy,
+    ) -> Result<Sampler> {
+        let key = SamplerKey::from_desc(desc);
+        let interned = self
+            .samplers
+            .lock_unpoisoned()
+            .get(&key)
+            .and_then(WeakSampler::upgrade);
+        if let Some(sampler) = interned {
+            return Ok(sampler);
+        }
+        // Create outside the lock: the waiting form may block on
+        // slot retirement, and other creators must not queue
+        // behind it. A racing creator of the same descriptor wins
+        // the insert below; the loser's sampler drops unused.
+        let created = Sampler::create_with_policy(&self.runtime, desc, policy)?;
+        let mut samplers = self.samplers.lock_unpoisoned();
+        let interned = samplers.get(&key).and_then(WeakSampler::upgrade);
+        if let Some(sampler) = interned {
+            drop(samplers);
+            return Ok(sampler);
+        }
+        samplers.retain(|_, weak| weak.is_alive());
+        samplers.insert(key, created.downgrade());
+        drop(samplers);
+        Ok(created)
     }
 
     /// Create a shader from Slang source.
@@ -385,6 +431,41 @@ impl Device {
         desc: &ComputePipelineDesc<'_>,
     ) -> Result<ComputePipeline<Sig>> {
         ComputePipeline::create_typed(&self.runtime, desc)
+    }
+
+    /// The device pipeline cache, shared across clones. It
+    /// retains nothing until the caller sets a capacity:
+    /// `device.pipeline_cache().set_capacity(n)`.
+    #[must_use]
+    pub fn pipeline_cache(&self) -> PipelineCache {
+        self.pipeline_cache.clone()
+    }
+
+    /// Create a compute pipeline through the device
+    /// [`PipelineCache`]; equal descriptors (label excluded)
+    /// return the retained pipeline.
+    ///
+    /// # Errors
+    /// Pipeline creation fails.
+    pub fn create_compute_pipeline_cached(
+        &self,
+        desc: &ComputePipelineDesc<'_>,
+    ) -> Result<ComputePipeline> {
+        self.pipeline_cache.get_or_create_compute(desc)
+    }
+
+    /// Create a render pipeline through the device
+    /// [`PipelineCache`]; equal descriptors return the retained
+    /// pipeline.
+    ///
+    /// # Errors
+    /// Stage linking or pipeline creation fails.
+    #[cfg(feature = "graphics")]
+    pub fn create_render_pipeline_cached(
+        &self,
+        desc: &super::pipeline::RenderPipelineDesc<'_>,
+    ) -> Result<super::pipeline::RenderPipeline> {
+        self.pipeline_cache.get_or_create_render(desc)
     }
 
     /// Create a render pipeline.
@@ -644,5 +725,70 @@ impl UploadBatch {
     /// Returns the first invalid recording detected, if any.
     pub fn finish(self) -> Result<CommandBuffer> {
         self.encoder.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AddressMode, FilterMode};
+
+    fn fixture() -> Device {
+        Device::new((*crate::test_support::mock_runtime()).clone())
+            .expect("mock device")
+            .0
+    }
+
+    #[test]
+    fn equal_descriptor_samplers_share_one_slot() {
+        let device = fixture();
+        let desc = SamplerDesc {
+            mag_filter: FilterMode::Linear,
+            ..SamplerDesc::default()
+        };
+        let first = device.create_sampler(&desc).unwrap();
+        // A device clone shares the interning cache.
+        let cloned = device.clone();
+        drop(device);
+        let second = cloned.try_create_sampler(&desc).unwrap();
+        assert_eq!(second.bindless_id(), first.bindless_id());
+        assert!(first.bindless_id().is_some());
+    }
+
+    #[test]
+    fn different_descriptor_gets_its_own_slot() {
+        let device = fixture();
+        let first = device.create_sampler(&SamplerDesc::default()).unwrap();
+        let other = device
+            .create_sampler(&SamplerDesc {
+                address_mode_u: AddressMode::Repeat,
+                ..SamplerDesc::default()
+            })
+            .unwrap();
+        assert_ne!(other.bindless_id(), first.bindless_id());
+        // Float fields key on bits: a different LOD bound is a
+        // different sampler even with all modes equal.
+        let lod = device
+            .create_sampler(&SamplerDesc {
+                lod: crate::types::LodRange::new(0.0, 4.0).unwrap(),
+                ..SamplerDesc::default()
+            })
+            .unwrap();
+        assert_ne!(lod.bindless_id(), first.bindless_id());
+    }
+
+    #[test]
+    fn sampler_is_recreated_after_every_clone_drops() {
+        let device = fixture();
+        let desc = SamplerDesc::default();
+        let first_id = device.create_sampler(&desc).unwrap().bindless_id();
+        // The weak entry must not keep the sampler alive: after
+        // the drop above, recreation allocates again (a fresh
+        // slot or a reused one, but a live sampler either way),
+        // and interning resumes from the new instance.
+        let recreated = device.create_sampler(&desc).unwrap();
+        let again = device.create_sampler(&desc).unwrap();
+        assert_eq!(again.bindless_id(), recreated.bindless_id());
+        assert!(first_id.is_some());
     }
 }

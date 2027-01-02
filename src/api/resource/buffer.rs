@@ -10,6 +10,7 @@ use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{
     BufferKind, BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess, ResourceCategory,
 };
+use crate::use_stamp::{StampGuard, UseStamp};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -41,6 +42,8 @@ struct BufferShared {
     uav: Option<u32>,
     srv: Option<u32>,
     cbv: Option<u32>,
+    /// Reuse-tracking use record, pool-managed buffers only.
+    stamp: Option<Arc<UseStamp>>,
 }
 
 /// GPU buffer; clones share one resource. `K` proves the kind:
@@ -68,12 +71,30 @@ impl<K: BufferKindMarker> Buffer<K> {
 
 impl Buffer {
     pub(in super::super) fn create(runtime: &Runtime, desc: &BufferDesc<'_>) -> Result<Self> {
-        Self::create_with_policy(runtime, desc, SlotPolicy::Wait)
+        Self::create_with(runtime, desc, None, SlotPolicy::Wait)
     }
 
     pub(in super::super) fn create_with_policy(
         runtime: &Runtime,
         desc: &BufferDesc<'_>,
+        policy: SlotPolicy,
+    ) -> Result<Self> {
+        Self::create_with(runtime, desc, None, policy)
+    }
+
+    /// Pool creation; `stamp` tracks recording/submission use.
+    pub(in super::super) fn create_stamped(
+        runtime: &Runtime,
+        desc: &BufferDesc<'_>,
+        stamp: Arc<UseStamp>,
+    ) -> Result<Self> {
+        Self::create_with(runtime, desc, Some(stamp), SlotPolicy::Wait)
+    }
+
+    fn create_with(
+        runtime: &Runtime,
+        desc: &BufferDesc<'_>,
+        stamp: Option<Arc<UseStamp>>,
         policy: SlotPolicy,
     ) -> Result<Self> {
         tracing::trace!(label = ?desc.label, size = desc.size.get(), "creating buffer");
@@ -121,6 +142,7 @@ impl Buffer {
             uav,
             srv,
             cbv,
+            stamp,
         })))
     }
 }
@@ -132,6 +154,11 @@ impl<K: BufferKindMarker> Buffer<K> {
 
     pub(in super::super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
         self.shared.owned.check_runtime(runtime, "buffer")
+    }
+
+    /// Guard marking this recording as using a pool-managed buffer.
+    pub(in super::super) fn stamp_guard(&self) -> Option<StampGuard> {
+        self.shared.stamp.as_ref().map(UseStamp::acquire)
     }
 
     pub(in super::super) fn keepalive(&self) -> super::super::encoder::Keepalive {

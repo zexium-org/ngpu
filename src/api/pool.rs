@@ -1,10 +1,12 @@
-//! Exact-key texture pool.
+//! Texture pool: exact-key reuse plus size-class reuse.
 //!
 //! Reuse happens only after every recording referencing the texture is submitted or
-//! dropped and the GPU finished that submission; total use is capped by one byte
-//! budget.
+//! dropped and the GPU finished that submission. Retained memory is
+//! capped by a caller-specified [`RetainedBudget`] (bytes and/or
+//! count); eviction is least-recently-released first, idle entries
+//! before in-flight ones, settling by submission epoch.
 
-use super::{Device, Queue, Result, Texture, TextureDesc};
+use super::{Device, Queue, Result, RetainedBudget, Texture, TextureDesc};
 use crate::error::NgpuError;
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
 use crate::sync::MutexExt;
@@ -56,6 +58,10 @@ pub struct TexturePoolStats {
     pub live_bytes: u64,
     /// Estimated bytes pooled, awaiting or ready for reuse.
     pub pooled_bytes: u64,
+    /// Textures checked out.
+    pub live_count: usize,
+    /// Textures pooled, awaiting or ready for reuse.
+    pub pooled_count: usize,
 }
 
 /// Texture pool; pair with exactly one [`Queue`] (completion depends on its order).
@@ -69,10 +75,28 @@ impl TexturePool {
     /// Create a pool capping checked-out plus retained bytes at `budget_bytes`.
     #[must_use]
     pub fn new(device: &Device, queue: &Queue, budget_bytes: u64) -> Self {
+        Self::with_budget(
+            device,
+            queue,
+            RetainedBudget {
+                max_bytes: Some(budget_bytes),
+                max_count: None,
+            },
+        )
+    }
+
+    /// Create a pool with an explicit retained-memory budget:
+    /// checked-out plus pooled textures stay within `max_bytes`
+    /// and `max_count` (`None` leaves that dimension uncapped).
+    #[must_use]
+    pub fn with_budget(device: &Device, queue: &Queue, budget: RetainedBudget) -> Self {
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            core: Arc::new(Mutex::new(TexturePoolCore::new(budget_bytes))),
+            core: Arc::new(Mutex::new(TexturePoolCore::with_limits(
+                budget.max_bytes.unwrap_or(u64::MAX),
+                budget.max_count,
+            ))),
         }
     }
 
@@ -108,12 +132,70 @@ impl TexturePool {
         }
     }
 
+    /// Check out a texture at least as large as `desc` (same format,
+    /// kind, and flags; extent and mip count at least the requested
+    /// ones), reusing the smallest sufficient pooled texture.
+    ///
+    /// On a miss the created texture's extent is rounded up to the
+    /// next power of two per axis (its size class), so a later
+    /// request that only changed size within the class reuses it
+    /// instead of recreating. The actual extent is
+    /// `texture().width()`/`height()` and may exceed the request;
+    /// contents are undefined.
+    ///
+    /// # Errors
+    /// Descriptor invalid, budget exceeded, or creation fails.
+    pub fn acquire_at_least(&self, desc: &TextureDesc<'_>) -> Result<PooledTexture> {
+        let requested = PoolKey::try_from(desc)?;
+        let completed = self.queue.context().gpu_progress();
+        let hit = self.core.lock_unpoisoned().take_best(completed, |key| {
+            key.format() == requested.format()
+                && key.kind() == requested.kind()
+                && key.flags() == requested.flags()
+                && key.width() >= requested.width()
+                && key.height() >= requested.height()
+                && key.mip_levels() >= requested.mip_levels()
+        });
+        if let Some((key, entry)) = hit {
+            return Ok(self.checkout(key, entry.item, entry.bytes, entry.stamp));
+        }
+        let class = |size: u32| size.checked_next_power_of_two().unwrap_or(size);
+        let (width, height) = (class(requested.width()), class(requested.height()));
+        let nonzero =
+            |size: u32| std::num::NonZeroU32::new(size).unwrap_or(std::num::NonZeroU32::MIN);
+        let rounded = TextureDesc {
+            label: desc.label,
+            extent: crate::types::Extent2D::new(nonzero(width), nonzero(height)),
+            kind: desc.kind,
+            flags: desc.flags,
+            mip_levels: crate::types::MipLevels::Count(nonzero(requested.mip_levels())),
+        };
+        let key = PoolKey::try_from(&rounded)?;
+        let bytes = key.estimated_bytes();
+        let evicted = self
+            .core
+            .lock_unpoisoned()
+            .reserve(bytes, completed)
+            .map_err(exhausted)?;
+        drop(evicted);
+        let stamp = UseStamp::new();
+        match Texture::create_stamped(self.device.runtime(), &rounded, Arc::clone(&stamp)) {
+            Ok(texture) => Ok(self.checkout(key, texture, bytes, stamp)),
+            Err(error) => {
+                self.core.lock_unpoisoned().cancel(bytes);
+                Err(error)
+            }
+        }
+    }
+
     #[must_use]
     pub fn stats(&self) -> TexturePoolStats {
         let core = self.core.lock_unpoisoned();
         TexturePoolStats {
             live_bytes: core.live_bytes(),
             pooled_bytes: core.pooled_bytes(),
+            live_count: core.live_count(),
+            pooled_count: core.pooled_count(),
         }
     }
 
@@ -302,7 +384,9 @@ mod tests {
             pool.stats(),
             TexturePoolStats {
                 live_bytes: 0,
-                pooled_bytes: 0
+                pooled_bytes: 0,
+                live_count: 0,
+                pooled_count: 0
             }
         );
     }
@@ -322,6 +406,50 @@ mod tests {
         explicit.mip_levels = MipLevels::Count(crate::types::nonzero_u32::<4>());
         let reused = pool.acquire(&explicit).unwrap();
         assert_eq!(reused.texture().raw(), raw);
+    }
+
+    #[test]
+    fn size_change_within_class_is_absorbed() {
+        let (device, queue) = fixture();
+        let pool = TexturePool::new(&device, &queue, 1 << 20);
+        // 12 rounds up to the 16 size class at creation.
+        let first = pool.acquire_at_least(&desc(12)).unwrap();
+        assert_eq!(first.texture().width(), 16);
+        let raw = first.texture().raw();
+        drop(first);
+        // A size-only change within the class reuses, no recreation.
+        let second = pool.acquire_at_least(&desc(9)).unwrap();
+        assert_eq!(second.texture().raw(), raw);
+        drop(second);
+        // Beyond the class creates the next class.
+        let third = pool.acquire_at_least(&desc(17)).unwrap();
+        assert_eq!(third.texture().width(), 32);
+        assert_ne!(third.texture().raw(), raw);
+    }
+
+    #[test]
+    fn count_budget_caps_retained_textures() {
+        let (device, queue) = fixture();
+        let pool = TexturePool::with_budget(
+            &device,
+            &queue,
+            RetainedBudget {
+                max_bytes: None,
+                max_count: Some(1),
+            },
+        );
+        let held = pool.acquire(&desc(8)).unwrap();
+        assert!(
+            pool.acquire(&desc(16)).is_err(),
+            "one live texture caps count"
+        );
+        drop(held);
+        // Pooled entry is evicted to make room for a different size.
+        let other = pool.acquire(&desc(16)).unwrap();
+        assert_eq!(pool.stats().live_count, 1);
+        assert_eq!(pool.stats().pooled_count, 0);
+        drop(other);
+        assert_eq!(pool.stats().pooled_count, 1);
     }
 
     #[test]

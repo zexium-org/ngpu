@@ -109,6 +109,9 @@ pub struct CommandEncoder {
     keepalive: Vec<Keepalive>,
     leases: Vec<Arc<TextureLease>>,
     stamps: Vec<StampGuard>,
+    /// Stamp identities already in `stamps`, for O(1) dedup when a
+    /// recording references many pooled resources.
+    stamp_seen: std::collections::HashSet<usize>,
     error: Option<NgpuError>,
     mip_pipeline: Arc<OnceLock<ComputePipeline>>,
     /// Declared uses consumed by the next dispatch/trace.
@@ -142,6 +145,46 @@ fn declare_miss_message(resource: BarrierResource, operation: &str) -> String {
         "bound {kind} {handle} was not declared via declare_uses for this {operation}; \
          barriers are derived only for declared resources"
     )
+}
+
+/// Recording-vector sizes of a [`CommandEncoder`]: lengths when read as
+/// usage, capacities when read as reservation. The encoder pool records
+/// peak usage at `finish` and reserves it on the next acquire, so a
+/// steady-state frame records without reallocating these vectors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct EncoderCapacity {
+    pub(super) commands: usize,
+    pub(super) keepalive: usize,
+    pub(super) leases: usize,
+    pub(super) stamps: usize,
+    pub(super) declared_uses: usize,
+    pub(super) bound_resources: usize,
+}
+
+impl EncoderCapacity {
+    /// Element-wise maximum: the reservation covering both recordings.
+    pub(super) fn peak(self, other: Self) -> Self {
+        Self {
+            commands: self.commands.max(other.commands),
+            keepalive: self.keepalive.max(other.keepalive),
+            leases: self.leases.max(other.leases),
+            stamps: self.stamps.max(other.stamps),
+            declared_uses: self.declared_uses.max(other.declared_uses),
+            bound_resources: self.bound_resources.max(other.bound_resources),
+        }
+    }
+
+    /// Clamp every field to `max_entries` (the pool's retained budget).
+    pub(super) fn capped(self, max_entries: usize) -> Self {
+        Self {
+            commands: self.commands.min(max_entries),
+            keepalive: self.keepalive.min(max_entries),
+            leases: self.leases.min(max_entries),
+            stamps: self.stamps.min(max_entries),
+            declared_uses: self.declared_uses.min(max_entries),
+            bound_resources: self.bound_resources.min(max_entries),
+        }
+    }
 }
 
 /// Recorded commands ready to submit.
