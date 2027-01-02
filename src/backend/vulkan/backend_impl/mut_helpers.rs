@@ -148,6 +148,64 @@ impl VulkanBackend {
         );
     }
 
+    pub(super) fn set_buffer_debug_name_impl(
+        &self,
+        handle: super::super::BufferHandle,
+        name: &str,
+    ) {
+        if !self.state.enable_validation {
+            return;
+        }
+        let Some((device_handle, buffer)) = self
+            .state
+            .resources
+            .buffers
+            .read_unpoisoned()
+            .entries
+            .get(&handle)
+            .map(|bs| (bs.device_handle, bs.buffer))
+        else {
+            return;
+        };
+        let Some(ld) = self.state.devices.logical.get(&device_handle) else {
+            return;
+        };
+        super::super::debug_utils::set_object_name(
+            &self.state.instance,
+            ld,
+            crate::backend::vulkan::sys::VkObjectType::OBJECT_TYPE_BUFFER,
+            buffer.raw(),
+            name,
+        );
+    }
+
+    pub(super) fn set_sampler_debug_name_impl(&self, handle: SamplerHandle, name: &str) {
+        if !self.state.enable_validation {
+            return;
+        }
+        let Some((device_handle, sampler)) = self
+            .state
+            .resources
+            .samplers
+            .read_unpoisoned()
+            .entries
+            .get(&handle)
+            .map(|ss| (ss.device_handle, ss.sampler))
+        else {
+            return;
+        };
+        let Some(ld) = self.state.devices.logical.get(&device_handle) else {
+            return;
+        };
+        super::super::debug_utils::set_object_name(
+            &self.state.instance,
+            ld,
+            crate::backend::vulkan::sys::VkObjectType::OBJECT_TYPE_SAMPLER,
+            sampler.raw(),
+            name,
+        );
+    }
+
     pub(super) fn texture_bindless_index_impl(
         &self,
         texture_handle: TextureHandle,
@@ -166,7 +224,7 @@ impl VulkanBackend {
     pub(super) fn create_sampler_impl(
         &self,
         device_handle: DeviceHandle,
-        desc: &crate::types::SamplerDesc,
+        desc: &crate::types::SamplerDesc<'_>,
     ) -> Result<SamplerHandle> {
         sampler::create(
             &self.state.devices.logical,

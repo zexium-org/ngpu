@@ -1,15 +1,30 @@
 //! Common types used throughout Ngpu.
+//!
+//! Placement rule: one submodule per subject, named for the
+//! subject, never for the file a type happened to be added in —
+//! `adapter` (backend/device identity), `external` (imported
+//! images and fences), `pipeline_state` (blend/depth/sampler
+//! state), `render` (formats, extents, pass ops), `resource`
+//! (buffer/texture kinds, usage, push words), `shader`
+//! (compilation options), `surface` (swapchain), `vertex`
+//! (vertex layouts and topology). A type that fits none of these
+//! gets a new subject module; it does not go into the nearest
+//! file. Everything is re-exported flat here, and the public
+//! path is `api::...` (see `api` module docs).
 
+mod adapter;
 mod external;
 mod pipeline_state;
 mod render;
 mod resource;
+mod shader;
 #[cfg(feature = "graphics")]
 mod surface;
 #[cfg(test)]
 mod tests;
 mod vertex;
 
+pub use adapter::{BackendType, DeviceType};
 pub use external::{
     DmaBufPlane, ExternalFence, ExternalFenceHandle, ExternalHandle, ExternalPlane,
     ExternalTextureDesc, NativeHandle,
@@ -33,11 +48,12 @@ pub use resource::{
     ResourceCategory, ResourceHandle, TextureKind, TextureKindDesc, WorkgroupCount,
     WorkgroupCountTooLarge, nonzero_u32, nonzero_u64, stride_of,
 };
+pub use shader::OptimizationLevel;
 #[cfg(feature = "graphics")]
 pub use surface::{
-    PresentMode, SurfaceAlphaMode, SurfaceCapabilities, SurfaceConfig, SurfaceFormatPreference,
+    PresentMode, SurfaceAlphaMode, SurfaceCapabilities, SurfaceDesc, SurfaceFormatPreference,
 };
 pub use vertex::{
-    BackendType, DeviceType, IndexFormat, OptimizationLevel, PrimitiveTopology, Vertex2D,
-    Vertex2DUv, VertexAttribute, VertexBufferLayout, VertexFormat,
+    IndexFormat, PrimitiveTopology, Vertex2D, Vertex2DUv, VertexAttribute, VertexBufferLayout,
+    VertexFormat,
 };

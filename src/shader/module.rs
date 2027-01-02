@@ -22,6 +22,16 @@ pub struct ShaderModuleInner {
     effective_source: OnceLock<Arc<str>>,
 }
 
+/// Shader creation descriptor.
+pub struct ShaderDesc<'a> {
+    /// Optional debug label for the shader module in backend tooling.
+    pub label: Option<&'a str>,
+    /// Slang source text of the module.
+    pub source: &'a str,
+    /// Rust-defined GPU types injected into the source.
+    pub gpu_types: &'a [GpuType<'a>],
+}
+
 mod stage_sealed {
     pub trait Sealed {}
 }
@@ -35,6 +45,27 @@ pub trait ShaderStage: stage_sealed::Sealed {
     const ENTRY: &'static str;
     /// Stage name for validation messages.
     const NAME: &'static str;
+
+    /// Prove `source` provides this stage. `Unstaged` proves
+    /// nothing and always succeeds, so
+    /// `Device::create_shader_as::<Unstaged>` is the erased form
+    /// of the one shader-creation entry point.
+    ///
+    /// # Errors
+    /// The source declares neither the stage attribute nor its
+    /// entry-point name.
+    fn prove(source: &str) -> Result<()> {
+        if source.contains(Self::ATTRIBUTE) || source.contains(Self::ENTRY) {
+            Ok(())
+        } else {
+            Err(crate::error::NgpuError::Validation(format!(
+                "shader module declares no {} entry point ([{}] / {})",
+                Self::NAME,
+                Self::ATTRIBUTE,
+                Self::ENTRY
+            )))
+        }
+    }
 }
 
 macro_rules! shader_stage {
@@ -71,18 +102,26 @@ shader_stage!(
 
 /// Stage not yet proven.
 ///
-/// The module may hold several entry points. Narrow it with [`ShaderModule::view`] before pipeline creation;
+/// The module may hold several entry points. Narrow it with [`ShaderModule::stage`] before pipeline creation;
 /// pipeline descriptors only accept staged modules, so swapping
 /// vertex and fragment modules is a compile error.
 pub struct Unstaged;
 impl stage_sealed::Sealed for Unstaged {}
+impl ShaderStage for Unstaged {
+    const ATTRIBUTE: &'static str = "";
+    const ENTRY: &'static str = "";
+    const NAME: &'static str = "unstaged";
+    fn prove(_source: &str) -> Result<()> {
+        Ok(())
+    }
+}
 
 /// Compiled shader module proven to provide stage `S`.
 ///
 /// The proof is baked once, when the module is staged: the source
 /// must declare the stage attribute or entry point. Entry-point
 /// linking itself remains a runtime check at pipeline creation.
-pub struct ShaderModule<'d, S = Unstaged> {
+pub struct ShaderModule<'d, S> {
     inner: Arc<ShaderModuleInner>,
     marker: PhantomData<S>,
     _brand: Brand<'d>,
@@ -100,7 +139,7 @@ impl<'d, S> ShaderModule<'d, S> {
     /// Variant with merged defines (extra keys win); original unchanged.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Recompilation of the variant fails.
     pub fn variant(&self, extra_defines: &[(&str, &str)]) -> Result<Self> {
         let module = ShaderModule::<'d, Unstaged>::from_provenance(
             &self.inner.device,
@@ -112,6 +151,17 @@ impl<'d, S> ShaderModule<'d, S> {
             marker: PhantomData,
             _brand: Brand::new(),
         })
+    }
+
+    /// Erase the stage proof, keeping the compiled module.
+    /// Narrow again with [`ShaderModule::stage`].
+    #[must_use]
+    pub fn erase_stage(self) -> ShaderModule<'d, Unstaged> {
+        ShaderModule {
+            inner: self.inner,
+            marker: PhantomData,
+            _brand: Brand::new(),
+        }
     }
 
     pub(crate) fn handle(&self) -> ShaderHandle {
@@ -173,16 +223,8 @@ impl<'d> ShaderModule<'d, Unstaged> {
     /// # Errors
     /// The source declares neither the stage attribute nor its
     /// entry-point name.
-    pub fn view<S: ShaderStage>(&self) -> Result<ShaderModule<'d, S>> {
-        let source = self.source();
-        if !source.contains(S::ATTRIBUTE) && !source.contains(S::ENTRY) {
-            return Err(crate::error::NgpuError::Validation(format!(
-                "shader module declares no {} entry point ([{}] / {})",
-                S::NAME,
-                S::ATTRIBUTE,
-                S::ENTRY
-            )));
-        }
+    pub fn stage<S: ShaderStage>(&self) -> Result<ShaderModule<'d, S>> {
+        S::prove(self.source())?;
         Ok(ShaderModule {
             inner: Arc::clone(&self.inner),
             marker: PhantomData,
@@ -195,7 +237,7 @@ impl ShaderModule<'_, Unstaged> {
     /// Compile Slang source; registered libraries are importable.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Compilation fails.
     #[cfg(test)]
     pub(crate) fn from_slang(device: &Runtime, source: &str) -> Result<Self> {
         Self::from_slang_with_options(device, source, &[], &[], OptimizationLevel::default(), &[])
@@ -221,7 +263,7 @@ impl ShaderModule<'_, Unstaged> {
     /// Create a shader module after injecting Slang declarations generated from Rust GPU types.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Compilation fails.
     pub(crate) fn from_slang_with_gpu_types(
         device: &Runtime,
         source: &str,
@@ -241,7 +283,7 @@ impl ShaderModule<'_, Unstaged> {
     /// Create a shader module with search paths and preprocessor defines.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Compilation fails.
     #[cfg(test)]
     pub(crate) fn from_slang_with_paths_and_defines(
         device: &Runtime,
@@ -263,7 +305,7 @@ impl ShaderModule<'_, Unstaged> {
     /// enables them. `OptimizationLevel::None` works around driver bugs.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Compilation fails.
     #[cfg(test)]
     pub(crate) fn from_slang_with_options(
         device: &Runtime,
@@ -288,7 +330,7 @@ impl ShaderModule<'_, Unstaged> {
     /// declarations (types already in source/library).
     ///
     /// # Errors
-    /// Operation fails.
+    /// Compilation fails.
     pub fn validate_existing_gpu_types(
         device: &Runtime,
         source: &str,
@@ -336,7 +378,7 @@ impl ShaderModule<'_, Unstaged> {
     }
 
     /// # Errors
-    /// Operation fails.
+    /// Compilation fails.
     pub(crate) fn from_slang_with_gpu_types_and_options(
         device: &Runtime,
         source: &str,

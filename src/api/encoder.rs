@@ -4,7 +4,9 @@
 
 use super::brand::Brand;
 use super::pipeline::ComputePipeline;
+use super::resource::{AnyBufferKind, AnyTextureKind, BufferKindMarker, TextureKindMarker};
 use super::resource::{Buffer, Texture};
+use super::signature::AnySignature;
 use crate::backend::{BarrierResource, DeclaredUse, GraphCommand};
 pub use crate::barrier::{Access, Stage, Usage};
 pub use crate::barrier::{BufferUse, TextureUse};
@@ -24,10 +26,10 @@ mod render_pass;
 #[cfg(test)]
 mod tests;
 
-pub use accel::{AccelBuild, BlasGeometry};
+pub use accel::BlasGeometry;
 pub use passes::{
-    Bound, BoundPipeline, ComputePass, FrameComputePass, FrameRayTracingPass, Mesh, NoPipeline,
-    Raster, RayTracingPass,
+    BoundDraw, BoundSignature, ComputePass, ComputePassDesc, FrameComputePass, FrameRayTracingPass,
+    Mesh, NoPipeline, Raster, RayTracingPass, RayTracingPassDesc,
 };
 #[cfg(feature = "graphics")]
 pub use render_pass::{ColorAttachment, FrameRenderPass, RenderPass, RenderPassDesc};
@@ -38,16 +40,30 @@ pub type Keepalive = Arc<dyn Any + Send + Sync>;
 /// Explicit resource barrier. Surface images use
 /// `FrameCommandEncoder::barrier_surface`, whose frame borrow
 /// proves the recording cannot outlive the frame unsubmitted.
-pub enum ResourceBarrier<'a, 'd> {
+///
+/// `K`/`L` are the buffer/texture kinds of the referenced
+/// resources. They default to the erased kinds so a barrier list
+/// naming only one resource kind still has a nameable type; the
+/// default is never a proof, it only fills the unused parameter.
+pub enum ResourceBarrier<
+    'd,
+    'a,
+    K: BufferKindMarker = AnyBufferKind,
+    L: TextureKindMarker = AnyTextureKind,
+> {
+    /// Barrier on a buffer.
     Buffer {
-        buffer: &'a Buffer<'d>,
+        /// The buffer.
+        buffer: &'a Buffer<'d, K>,
         /// Use before the barrier.
         before: BufferUse,
         /// Use after the barrier.
         after: BufferUse,
     },
+    /// Barrier on a texture.
     Texture {
-        texture: &'a Texture<'d>,
+        /// The texture.
+        texture: &'a Texture<'d, L>,
         /// Use before the barrier.
         before: TextureUse,
         /// Use after the barrier.
@@ -71,27 +87,48 @@ pub enum ResourceBarrier<'a, 'd> {
 /// style), as do samplers and acceleration structures, which cannot be
 /// declared. Off, the check costs one flag test per bind/dispatch and
 /// tracks nothing.
-pub enum ResourceUse<'a, 'd> {
+/// Kind parameters default to the erased kinds for the same
+/// reason as [`ResourceBarrier`]: a use list naming only one
+/// resource kind still has a nameable type.
+pub enum ResourceUse<
+    'd,
+    'a,
+    K: BufferKindMarker = AnyBufferKind,
+    L: TextureKindMarker = AnyTextureKind,
+> {
+    /// Declared use of a buffer.
     Buffer {
-        buffer: &'a Buffer<'d>,
+        /// The buffer.
+        buffer: &'a Buffer<'d, K>,
         /// Declared direction and kind; stage comes from the pass.
         usage: BufferUse,
     },
+    /// Declared use of a texture.
     Texture {
-        texture: &'a Texture<'d>,
+        /// The texture.
+        texture: &'a Texture<'d, L>,
         /// Declared direction and kind; stage comes from the pass.
         usage: TextureUse,
     },
 }
 
-impl<'a, 'd> ResourceUse<'a, 'd> {
+// The constructors pin the unused kind parameter to the erased
+// kind, so a single-kind use list infers without annotation. A
+// mixed buffer+texture list with both kinds typed is written with
+// the enum variants directly (or one side erased); the pin is a
+// nameability device, not a proof.
+impl<'d, 'a, K: BufferKindMarker> ResourceUse<'d, 'a, K, AnyTextureKind> {
+    /// Declared buffer use.
     #[must_use]
-    pub const fn buffer(buffer: &'a Buffer<'d>, usage: BufferUse) -> Self {
+    pub const fn buffer(buffer: &'a Buffer<'d, K>, usage: BufferUse) -> Self {
         Self::Buffer { buffer, usage }
     }
+}
 
+impl<'d, 'a, L: TextureKindMarker> ResourceUse<'d, 'a, AnyBufferKind, L> {
+    /// Declared texture use.
     #[must_use]
-    pub const fn texture(texture: &'a Texture<'d>, usage: TextureUse) -> Self {
+    pub const fn texture(texture: &'a Texture<'d, L>, usage: TextureUse) -> Self {
         Self::Texture { texture, usage }
     }
 }
@@ -99,11 +136,17 @@ impl<'a, 'd> ResourceUse<'a, 'd> {
 /// Rectangle for texture-to-texture copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureCopyRegion {
+    /// Source x.
     pub src_x: u32,
+    /// Source y.
     pub src_y: u32,
+    /// Destination x.
     pub dst_x: u32,
+    /// Destination y.
     pub dst_y: u32,
+    /// Copy width.
     pub width: u32,
+    /// Copy height.
     pub height: u32,
 }
 
@@ -128,7 +171,7 @@ pub struct FrameCommandEncoder<'d, 'f> {
     /// recording references many pooled resources.
     stamp_seen: std::collections::HashSet<usize>,
     error: Option<NgpuError>,
-    mip_pipeline: Arc<OnceLock<ComputePipeline<'d>>>,
+    mip_pipeline: Arc<OnceLock<ComputePipeline<'d, AnySignature>>>,
     /// Declared uses consumed by the next dispatch/trace.
     declared_uses: Vec<DeclaredUse>,
     /// `Validation::DECLARE` at creation; gates all bound-resource tracking.

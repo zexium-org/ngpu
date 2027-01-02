@@ -1,9 +1,10 @@
 use super::super::*;
 use super::{Queue, SubmissionIndex};
 use crate::api::{
-    BufferDesc, BufferKindDesc, BufferUsage, BufferUse, ComputePipeline, ComputePipelineDesc,
-    Device, Extent2D, MemoryPlacement, MipLevels, ResourceUse, ShaderDesc, StorageFormat,
-    TextureDesc, TextureKindDesc, TextureUse,
+    AnySignature, BufferDesc, BufferUsage, BufferUse, CommandEncoderDesc, ComputePassDesc,
+    ComputePipeline, ComputePipelineDesc, ComputeStage, Device, DirectKind, Extent2D,
+    MemoryPlacement, MipLevels, RenderFormat, ResourceUse, ScatteredKind, ShaderDesc, SlotPolicy,
+    StorageFormat, TextureDesc, TextureKindMarker, TextureUse,
 };
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, ResourceBarrier};
 use crate::barrier::{Usage, UsageTracker};
@@ -11,39 +12,46 @@ use crate::types::TextureFlags;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) fn buffer<'d>(device: &Device<'d>) -> Result<Buffer<'d>> {
-    device.create_buffer(&BufferDesc {
-        label: None,
-        size: crate::types::nonzero_u64::<64>(),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(crate::types::nonzero_u32::<4>()),
-            placement: MemoryPlacement::DeviceLocal,
+pub(super) fn buffer<'d>(device: &Device<'d>) -> Result<Buffer<'d, ScatteredKind>> {
+    device.create_buffer(
+        SlotPolicy::Wait,
+        &BufferDesc {
+            label: None,
+            size: crate::types::nonzero_u64::<64>(),
+            kind: ScatteredKind {
+                element_stride: Some(crate::types::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         },
-        usage: BufferUsage::empty(),
-    })
+    )
 }
 
-pub(super) fn pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
-    let shader = device.create_compute_shader(&ShaderDesc {
+pub(super) fn pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d, AnySignature>> {
+    let shader = device.create_shader_as::<ComputeStage>(&ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
         gpu_types: &[],
     })?;
-    device.create_compute_pipeline(&ComputePipelineDesc {
-        label: None,
-        shader: &shader,
-    })
+    device.create_compute_pipeline(
+        (),
+        None,
+        &ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        },
+    )
 }
 
 pub(super) fn submit_declared_buffer<'d>(
     device: &Device<'d>,
     queue: &Queue<'d>,
-    buffer: &Buffer<'d>,
+    buffer: &Buffer<'d, ScatteredKind>,
     usage: BufferUse,
 ) -> Result<()> {
-    let mut encoder = device.create_command_encoder(None);
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(&pipeline(device)?);
         pass.declare_uses(&[ResourceUse::buffer(buffer, usage)]);
         pass.dispatch_workgroups(
@@ -56,24 +64,24 @@ pub(super) fn submit_declared_buffer<'d>(
     Ok(())
 }
 
-pub(super) fn submit_declared_texture<'d>(
+pub(super) fn submit_declared_texture<'d, K: TextureKindMarker>(
     device: &Device<'d>,
     queue: &Queue<'d>,
-    texture: &Texture<'d>,
+    texture: &Texture<'d, K>,
     usage: TextureUse,
 ) -> Result<()> {
     let _ = queue.submit([record_declared_texture(device, texture, usage)?])?;
     Ok(())
 }
 
-pub(super) fn record_declared_texture<'d>(
+pub(super) fn record_declared_texture<'d, K: TextureKindMarker>(
     device: &Device<'d>,
-    texture: &Texture<'d>,
+    texture: &Texture<'d, K>,
     usage: TextureUse,
 ) -> Result<CommandBuffer<'d>> {
-    let mut encoder = device.create_command_encoder(None);
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(&pipeline(device)?);
         pass.declare_uses(&[ResourceUse::texture(texture, usage)]);
         pass.dispatch_workgroups(
@@ -85,19 +93,22 @@ pub(super) fn record_declared_texture<'d>(
     encoder.finish()
 }
 
-pub(super) fn test_texture<'d>(device: &Device<'d>) -> Result<Texture<'d>> {
-    device.create_texture(&TextureDesc {
-        label: None,
-        extent: Extent2D::new(
-            crate::types::nonzero_u32::<4>(),
-            crate::types::nonzero_u32::<4>(),
-        ),
-        kind: TextureKindDesc::Direct {
-            format: StorageFormat::Rgba8Unorm,
+pub(super) fn test_texture<'d>(device: &Device<'d>) -> Result<Texture<'d, DirectKind>> {
+    device.create_texture(
+        SlotPolicy::Wait,
+        &TextureDesc {
+            label: None,
+            extent: Extent2D::new(
+                crate::types::nonzero_u32::<4>(),
+                crate::types::nonzero_u32::<4>(),
+            ),
+            kind: DirectKind {
+                format: StorageFormat::Rgba8Unorm,
+            },
+            flags: TextureFlags::empty(),
+            mip_levels: MipLevels::ONE,
         },
-        flags: TextureFlags::empty(),
-        mip_levels: MipLevels::ONE,
-    })
+    )
 }
 
 mod a;

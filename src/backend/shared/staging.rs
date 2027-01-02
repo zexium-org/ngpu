@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::collections::VecDeque;
 
 /// Retained-memory budget shared by every staging/heap pool of one
-/// device, resolved from `RuntimeDescriptor::retained_memory_budget`
+/// device, resolved from `RuntimeDesc::retained_memory_budget`
 /// (see `DeviceCreateParams::retained_budget`). Each pool trims
 /// against the full budget independently; a single device-wide
 /// accounting across pools is not implemented, so the device total

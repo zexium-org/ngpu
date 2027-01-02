@@ -2,6 +2,7 @@ use super::cuda_layout::{cuda_texture_element, hlsl_scalar_from_uint_word, resol
 use super::entry_transform::scalar_specialization_macro;
 use super::native::StageRemaps;
 use super::types::{EntryDef, Param, ParamItem, ParamKind, SvKind};
+use super::wrapper::{write_numthreads_attribute, write_stage_attribute};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -44,17 +45,6 @@ impl WrapperParts {
         } else {
             self.call_args.push(global);
         }
-    }
-}
-
-pub(super) fn write_stage_attribute(out: &mut String, entry: &EntryDef) {
-    out.push_str(entry.stage.shader_attr());
-    out.push('\n');
-}
-
-pub(super) fn write_numthreads_attribute(out: &mut String, entry: &EntryDef) {
-    if let Some((x, y, z)) = entry.numthreads {
-        let _ = writeln!(out, "[numthreads({x}, {y}, {z})]");
     }
 }
 

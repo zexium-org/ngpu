@@ -6,7 +6,7 @@ use super::frame::{SurfaceFrame, SurfaceTexture};
 use super::inner::{SurfaceInner, SurfaceState};
 use crate::error::{NgpuError, SurfaceError};
 use crate::sync::MutexExt;
-use crate::types::{PresentMode, SurfaceCapabilities, SurfaceConfig};
+use crate::types::{PresentMode, SurfaceCapabilities, SurfaceDesc};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
@@ -22,30 +22,30 @@ use std::sync::{Arc, Mutex};
 ///
 /// ```no_run
 /// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-/// use ngpu::api::{Device, Queue, Surface, SurfaceConfig};
-/// fn keep<'w, 'd, W: HasWindowHandle + HasDisplayHandle>(
-///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceConfig,
-/// ) -> Surface<'w, 'd> {
+/// use ngpu::api::{Device, Queue, Surface, SurfaceDesc};
+/// fn keep<'d, 'w, W: HasWindowHandle + HasDisplayHandle>(
+///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceDesc<'_>,
+/// ) -> Surface<'d, 'w> {
 ///     Surface::new(device, queue, window, config).expect("surface")
 /// }
 /// ```
 ///
 /// ```compile_fail
 /// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-/// use ngpu::api::{Device, Queue, Surface, SurfaceConfig};
-/// fn escape<'w, 'd, W: HasWindowHandle + HasDisplayHandle>(
-///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceConfig,
-/// ) -> Surface<'static, 'd> {
+/// use ngpu::api::{Device, Queue, Surface, SurfaceDesc};
+/// fn escape<'d, 'w, W: HasWindowHandle + HasDisplayHandle>(
+///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceDesc<'_>,
+/// ) -> Surface<'d, 'static> {
 ///     Surface::new(device, queue, window, config).expect("surface")
 /// }
 /// ```
-pub struct Surface<'w, 'd> {
+pub struct Surface<'d, 'w> {
     inner: Arc<SurfaceInner>,
     _window: PhantomData<&'w ()>,
     _brand: Brand<'d>,
 }
 
-impl<'w, 'd> Surface<'w, 'd> {
+impl<'d, 'w> Surface<'d, 'w> {
     /// Create a surface for `window`; submit and wait on the same `queue`.
     ///
     /// Where the platform does not fix an extent (Vulkan
@@ -60,7 +60,7 @@ impl<'w, 'd> Surface<'w, 'd> {
         device: &Device<'d>,
         queue: &Queue<'d>,
         window: &'w W,
-        config: &SurfaceConfig,
+        config: &SurfaceDesc<'_>,
     ) -> Result<Self>
     where
         W: HasWindowHandle + HasDisplayHandle,
@@ -72,6 +72,9 @@ impl<'w, 'd> Surface<'w, 'd> {
             backend.create_surface(runtime.inner.handle, window, window, config)
         }
         .map_err(crate::error::NgpuError::from_backend)?;
+        if let Some(label) = config.label {
+            backend_of(&runtime).set_surface_debug_name(handle, label);
+        }
         // A window created at zero area starts occluded, matching
         // zero-area resize, until a nonzero resize restores it.
         let (width, height) = backend_of(&runtime).surface_size(handle);
@@ -116,7 +119,7 @@ impl<'w, 'd> Surface<'w, 'd> {
     /// Recoverable failures are [`NgpuError::Surface`]: retry after `resize`
     /// on [`SurfaceError::Outdated`], recreate on [`SurfaceError::Lost`], skip
     /// the frame on [`SurfaceError::Timeout`] / [`SurfaceError::Occluded`].
-    pub fn begin_frame(&mut self) -> Result<SurfaceFrame<'w, '_, 'd>> {
+    pub fn begin_frame(&mut self) -> Result<SurfaceFrame<'d, 'w, '_>> {
         let mut state = self.inner.lifecycle.lock_unpoisoned();
         if state.occluded {
             return Err(SurfaceError::Occluded.into());
@@ -133,7 +136,7 @@ impl<'w, 'd> Surface<'w, 'd> {
         let format = backend.surface_format(self.inner.handle);
         state.active_texture = Some(texture_handle);
         drop(state);
-        let texture = Texture::borrowed_direct(
+        let texture = Texture::<'d, super::super::resource::InterpolatedKind>::borrowed_direct(
             &self.inner.runtime,
             texture_handle,
             (width, height, format),

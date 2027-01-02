@@ -8,9 +8,13 @@ use super::DepthFormat;
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct Color {
+    /// Red component, nominally `0.0..=1.0` (HDR values may exceed).
     pub r: f32,
+    /// Green component, nominally `0.0..=1.0`.
     pub g: f32,
+    /// Blue component, nominally `0.0..=1.0`.
     pub b: f32,
+    /// Alpha component; `1.0` is opaque.
     pub a: f32,
 }
 
@@ -34,6 +38,7 @@ impl<T> LoadOp<T> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Attachment store operation at pass end.
 pub enum StoreOp {
     /// Keep the rendered contents.
     #[default]
@@ -148,13 +153,18 @@ impl ScissorRect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Load/store operations for one color attachment of a pass.
 pub struct ColorPassOps {
+    /// Attachment index within the target's color formats.
     pub index: u32,
+    /// What happens to prior contents at pass begin.
     pub load: LoadOp<Color>,
+    /// Whether rendered contents survive the pass.
     pub store: StoreOp,
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Render target shape: extent, attachment formats, depth, and MSAA.
 pub struct RenderTargetSpec<'a> {
     /// Width in pixels.
     pub width: u32,
@@ -169,16 +179,22 @@ pub struct RenderTargetSpec<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+/// MSAA samples per pixel for a render target.
 pub enum SampleCount {
     #[default]
+    /// No multisampling.
     X1,
+    /// 2 samples per pixel.
     X2,
+    /// 4 samples per pixel.
     X4,
+    /// 8 samples per pixel.
     X8,
 }
 
 impl SampleCount {
     #[must_use]
+    /// Samples per pixel as a number (`1`, `2`, `4`, or `8`).
     pub const fn get(self) -> u32 {
         match self {
             Self::X1 => 1,
@@ -202,10 +218,15 @@ impl SampleCount {
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    /// Set of supported MSAA sample counts, as reported per format.
     pub struct SampleCounts: u8 {
+        /// 1 sample (no MSAA) is supported.
         const X1 = 1 << 0;
+        /// 2 samples per pixel supported.
         const X2 = 1 << 1;
+        /// 4 samples per pixel supported.
         const X4 = 1 << 2;
+        /// 8 samples per pixel supported.
         const X8 = 1 << 3;
     }
 }
@@ -251,36 +272,42 @@ impl SampleSupport {
 }
 
 impl Color {
+    /// Opaque black `(0, 0, 0, 1)`.
     pub const BLACK: Self = Self {
         r: 0.0,
         g: 0.0,
         b: 0.0,
         a: 1.0,
     };
+    /// Opaque white `(1, 1, 1, 1)`.
     pub const WHITE: Self = Self {
         r: 1.0,
         g: 1.0,
         b: 1.0,
         a: 1.0,
     };
+    /// Opaque red `(1, 0, 0, 1)`.
     pub const RED: Self = Self {
         r: 1.0,
         g: 0.0,
         b: 0.0,
         a: 1.0,
     };
+    /// Opaque green `(0, 1, 0, 1)`.
     pub const GREEN: Self = Self {
         r: 0.0,
         g: 1.0,
         b: 0.0,
         a: 1.0,
     };
+    /// Opaque blue `(0, 0, 1, 1)`.
     pub const BLUE: Self = Self {
         r: 0.0,
         g: 0.0,
         b: 1.0,
         a: 1.0,
     };
+    /// Opaque cornflower blue, the classic clear color.
     pub const CORNFLOWER_BLUE: Self = Self {
         r: 0.392,
         g: 0.584,
@@ -289,6 +316,7 @@ impl Color {
     };
 
     #[must_use]
+    /// Opaque color from 8-bit sRGB-encoded components, scaled to `0.0..=1.0`.
     pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self {
             r: r as f32 / 255.0,
@@ -299,6 +327,7 @@ impl Color {
     }
 
     #[must_use]
+    /// Color from 8-bit components including alpha, scaled to `0.0..=1.0`.
     pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self {
             r: r as f32 / 255.0,
@@ -309,6 +338,7 @@ impl Color {
     }
 
     #[must_use]
+    /// 8-bit components, clamped to `0.0..=1.0` and rounded.
     pub fn to_rgba8(&self) -> [u8; 4] {
         [
             unorm8(self.r),
@@ -320,16 +350,26 @@ impl Color {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Texel format: channel count, bit depth, and encoding (unorm, sRGB, or float).
 pub enum TextureFormat {
+    /// One 8-bit unsigned-normalized channel.
     R8Unorm,
+    /// Two 8-bit unsigned-normalized channels.
     Rg8Unorm,
+    /// Four 8-bit channels, sRGB-encoded; sampling decodes to linear.
     Rgba8UnormSrgb,
     #[default]
+    /// Four 8-bit unsigned-normalized channels, no color conversion.
     Rgba8Unorm,
+    /// Four 8-bit channels in BGRA order, sRGB-encoded.
     Bgra8UnormSrgb,
+    /// Four 8-bit channels in BGRA order, no color conversion.
     Bgra8Unorm,
+    /// Four 16-bit float channels (HDR).
     Rgba16Float,
+    /// Four 32-bit float channels.
     Rgba32Float,
+    /// One 32-bit float channel.
     R32Float,
     /// 16-bit unorm; P010 Y plane view of an external image.
     R16Unorm,
@@ -339,6 +379,7 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     #[must_use]
+    /// Bytes one texel occupies in a tightly packed row.
     pub const fn bytes_per_pixel(&self) -> u32 {
         match self {
             Self::R8Unorm => 1,
@@ -364,16 +405,19 @@ pub struct Extent2D {
 
 impl Extent2D {
     #[must_use]
+    /// Extent from non-zero width and height in pixels.
     pub const fn new(width: std::num::NonZeroU32, height: std::num::NonZeroU32) -> Self {
         Self { width, height }
     }
 
     #[must_use]
+    /// Width in pixels (non-zero).
     pub const fn width(self) -> std::num::NonZeroU32 {
         self.width
     }
 
     #[must_use]
+    /// Height in pixels (non-zero).
     pub const fn height(self) -> std::num::NonZeroU32 {
         self.height
     }
@@ -397,13 +441,14 @@ impl MipLevels {
 }
 
 macro_rules! format_subset {
-    ($name:ident, $doc:literal, $default:ident, $($variant:ident),+ $(,)?) => {
+    ($name:ident, $doc:literal, $default:ident = $default_doc:literal, $($variant:ident = $variant_doc:literal),+ $(,)?) => {
         #[doc = $doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
         pub enum $name {
+            #[doc = $default_doc]
             #[default]
             $default,
-            $($variant),+
+            $(#[doc = $variant_doc] $variant),+
         }
 
         impl $name {
@@ -442,43 +487,43 @@ macro_rules! format_subset {
 format_subset!(
     SampledFormat,
     "Formats usable as a sampled (filtered) texture: every format.",
-    Rgba8Unorm,
-    R8Unorm,
-    Rg8Unorm,
-    Rgba8UnormSrgb,
-    Bgra8UnormSrgb,
-    Bgra8Unorm,
-    Rgba16Float,
-    Rgba32Float,
-    R32Float,
-    R16Unorm,
-    Rg16Unorm
+    Rgba8Unorm = "Four 8-bit unsigned-normalized channels, no color conversion.",
+    R8Unorm = "One 8-bit unsigned-normalized channel.",
+    Rg8Unorm = "Two 8-bit unsigned-normalized channels.",
+    Rgba8UnormSrgb = "Four 8-bit channels, sRGB-encoded.",
+    Bgra8UnormSrgb = "Four 8-bit channels in BGRA order, sRGB-encoded.",
+    Bgra8Unorm = "Four 8-bit channels in BGRA order, no color conversion.",
+    Rgba16Float = "Four 16-bit float channels (HDR).",
+    Rgba32Float = "Four 32-bit float channels.",
+    R32Float = "One 32-bit float channel.",
+    R16Unorm = "One 16-bit unsigned-normalized channel (P010 Y plane).",
+    Rg16Unorm = "Two 16-bit unsigned-normalized channels (P010 UV plane)."
 );
 
 format_subset!(
     StorageFormat,
     "Formats usable as a storage (UAV) texture. sRGB formats are excluded: they have no typed storage view on any backend.",
-    Rgba8Unorm,
-    R8Unorm,
-    Rg8Unorm,
-    Bgra8Unorm,
-    Rgba16Float,
-    Rgba32Float,
-    R32Float,
-    R16Unorm,
-    Rg16Unorm
+    Rgba8Unorm = "Four 8-bit unsigned-normalized channels, no color conversion.",
+    R8Unorm = "One 8-bit unsigned-normalized channel.",
+    Rg8Unorm = "Two 8-bit unsigned-normalized channels.",
+    Bgra8Unorm = "Four 8-bit channels in BGRA order, no color conversion.",
+    Rgba16Float = "Four 16-bit float channels (HDR).",
+    Rgba32Float = "Four 32-bit float channels.",
+    R32Float = "One 32-bit float channel.",
+    R16Unorm = "One 16-bit unsigned-normalized channel (P010 Y plane).",
+    Rg16Unorm = "Two 16-bit unsigned-normalized channels (P010 UV plane)."
 );
 
 format_subset!(
     RenderFormat,
     "Formats usable as a color attachment, matching the supported render-target format list in runtime capabilities.",
-    Rgba8Unorm,
-    Rgba8UnormSrgb,
-    Bgra8Unorm,
-    Bgra8UnormSrgb,
-    Rgba16Float,
-    Rgba32Float,
-    R32Float
+    Rgba8Unorm = "Four 8-bit unsigned-normalized channels, no color conversion.",
+    Rgba8UnormSrgb = "Four 8-bit channels, sRGB-encoded.",
+    Bgra8Unorm = "Four 8-bit channels in BGRA order, no color conversion.",
+    Bgra8UnormSrgb = "Four 8-bit channels in BGRA order, sRGB-encoded.",
+    Rgba16Float = "Four 16-bit float channels (HDR).",
+    Rgba32Float = "Four 32-bit float channels.",
+    R32Float = "One 32-bit float channel."
 );
 
 /// Row alignment of depth copied into a buffer. Portable contract

@@ -106,12 +106,14 @@ pub struct StructLayout {
     pub size: usize,
     /// Alignment in bytes (Slang-reported for the uniform category).
     pub alignment: usize,
+    /// Struct fields in declaration order.
     pub fields: Vec<StructFieldLayout>,
 }
 
 /// One field in a [`StructLayout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructFieldLayout {
+    /// Field name.
     pub name: String,
     /// Byte offset from the start of the struct.
     pub offset: usize,
@@ -212,8 +214,11 @@ impl StructLayout {
 /// Checks only run when `NGPU_VALIDATE_LAYOUTS=1` is set.
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutCheck<'a> {
+    /// Slang type name.
     pub type_name: &'a str,
+    /// Rust struct size in bytes.
     pub rust_size: usize,
+    /// Rust fields as (name, offset, size).
     pub rust_fields: &'a [(&'a str, usize, usize)],
 }
 

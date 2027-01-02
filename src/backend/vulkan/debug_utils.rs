@@ -142,6 +142,35 @@ pub(super) fn combine_validation<T>(
     }
 }
 
+/// Name one Vulkan object via `VK_EXT_debug_utils`. Caller guards
+/// with validation being active (the extension is only enabled
+/// then); failures are diagnostic-only and swallowed.
+pub(super) fn set_object_name(
+    instance: &sys::Instance,
+    logical_device: &super::types::LogicalDevice,
+    object_type: sys::VkObjectType,
+    object_handle: u64,
+    name: &str,
+) {
+    if object_handle == 0 {
+        return;
+    }
+    let Ok(debug_utils) = sys::ext::DebugUtils::new(instance, Some(&logical_device.device)) else {
+        return;
+    };
+    let Ok(name_cstr) = std::ffi::CString::new(name) else {
+        return;
+    };
+    let name_info = sys::vk_struct!(sys::VkDebugUtilsObjectNameInfoEXT {
+        objectType: object_type,
+        objectHandle: object_handle,
+        pObjectName: name_cstr.as_ptr()
+    });
+    unsafe {
+        let _ = debug_utils.set_debug_utils_object_name(&name_info);
+    }
+}
+
 pub(super) fn destroy_messenger(
     debug_utils: Option<&sys::ext::DebugUtils>,
     messenger: sys::DebugUtilsMessenger,

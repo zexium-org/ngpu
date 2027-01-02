@@ -2,8 +2,8 @@ use super::super::Result;
 use super::super::brand::Brand;
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{
-    AnyBufferKind, BroadcastCategory, BroadcastKind, BufferKindMarker, ReadAccess, ReadWriteAccess,
-    ScatteredCategory, ScatteredKind, WriteAccess,
+    AnyAccess, AnyBufferKind, AnyCategory, BroadcastCategory, BroadcastKind, BufferKindMarker,
+    ReadAccess, ReadWriteAccess, ScatteredCategory, ScatteredKind, WriteAccess,
 };
 use crate::backend::BarrierResource;
 use crate::error::NgpuError;
@@ -16,23 +16,112 @@ use crate::use_stamp::{StampGuard, UseStamp};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-pub struct BufferDesc<'a> {
+/// Buffer creation descriptor, typed by kind marker `K`.
+///
+/// Creating from it yields `Buffer<'d, K>`, so the kind proof
+/// needs no runtime re-check. `K = AnyBufferKind` is the explicit
+/// erased form, whose `kind` is the runtime [`BufferKindDesc`].
+pub struct BufferDesc<'a, K: BufferKindMarker> {
+    /// Optional debug label, applied to the backend buffer object
+    /// (Vulkan debug-utils name, DX12 `SetName`, Metal `label`) so
+    /// validation messages and GPU captures identify it.
     pub label: Option<&'a str>,
     /// Bytes.
     pub size: std::num::NonZeroU64,
-    /// Kind, element stride, and placement; invalid combinations
-    /// (CPU placement on a broadcast buffer, placement flag mixes)
+    /// Kind fields for `K` (stride/placement for scattered,
+    /// placement for broadcast); invalid combinations (CPU
+    /// placement on a broadcast buffer, placement flag mixes)
     /// cannot be expressed.
-    pub kind: BufferKindDesc,
+    pub kind: K,
+    /// Usage flags.
     pub usage: BufferUsage,
 }
 
+impl<K: BufferKindMarker> BufferDesc<'_, K> {
+    /// Erase the kind proof, keeping every field.
+    #[must_use]
+    pub fn erase_kind(&self) -> BufferDesc<'_, AnyBufferKind> {
+        BufferDesc {
+            label: self.label,
+            size: self.size,
+            kind: AnyBufferKind(self.kind.erased()),
+            usage: self.usage,
+        }
+    }
+}
+
+impl BufferDesc<'_, ScatteredKind> {
+    /// Descriptor for `count` elements of `T`; size and element
+    /// stride derive from `T`, so they cannot disagree. Set
+    /// `label` on the returned descriptor if needed.
+    ///
+    /// # Errors
+    /// Size overflows or the element stride is out of range.
+    pub fn of<T: crate::buffer::StructuredBufferElement>(
+        count: std::num::NonZeroU64,
+        placement: MemoryPlacement,
+        usage: BufferUsage,
+    ) -> Result<Self> {
+        let stride = u64::try_from(T::gpu_element_stride())
+            .map_err(|e| NgpuError::Validation(e.to_string()))?;
+        let size = count
+            .get()
+            .checked_mul(stride)
+            .and_then(std::num::NonZeroU64::new)
+            .ok_or_else(|| NgpuError::Validation("buffer size overflow".to_owned()))?;
+        let element_stride = u32::try_from(T::gpu_element_stride())
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .ok_or_else(|| NgpuError::Validation("element stride out of range".to_owned()))?;
+        Ok(Self {
+            label: None,
+            size,
+            kind: ScatteredKind {
+                element_stride: Some(element_stride),
+                placement,
+            },
+            usage,
+        })
+    }
+}
+
+impl BufferDesc<'_, BroadcastKind> {
+    /// Descriptor for a broadcast (uniform) buffer holding one
+    /// `T`; size derives from `T`. Set `label` on the returned
+    /// descriptor if needed.
+    ///
+    /// # Errors
+    /// The element stride is zero or out of range.
+    pub fn of<T: crate::buffer::StructuredBufferElement>(
+        placement: crate::types::BroadcastPlacement,
+        usage: BufferUsage,
+    ) -> Result<Self> {
+        let size = std::num::NonZeroU64::new(
+            u64::try_from(T::gpu_element_stride())
+                .map_err(|e| NgpuError::Validation(e.to_string()))?,
+        )
+        .ok_or_else(|| NgpuError::Validation("element stride is zero".to_owned()))?;
+        Ok(Self {
+            label: None,
+            size,
+            kind: BroadcastKind { placement },
+            usage,
+        })
+    }
+}
+
+/// Buffer creation with initial contents, typed by kind marker
+/// `K` like [`BufferDesc`].
 #[derive(Debug, Clone)]
-pub struct BufferInitDesc<'a> {
+pub struct BufferInitDesc<'a, K: BufferKindMarker> {
+    /// Optional debug label, applied to the backend buffer object
+    /// like [`BufferDesc::label`].
     pub label: Option<&'a str>,
     /// Initial contents (nonempty); size is the contents length.
     pub contents: &'a [u8],
-    pub kind: BufferKindDesc,
+    /// Kind fields for `K`.
+    pub kind: K,
+    /// Usage flags.
     pub usage: BufferUsage,
 }
 
@@ -50,11 +139,16 @@ struct BufferShared {
 
 /// GPU buffer; clones share one resource. `K` proves the kind:
 /// only legal `bindless_id` forms exist on typed buffers.
-#[derive(Clone)]
-pub struct Buffer<'d, K: BufferKindMarker = AnyBufferKind> {
+pub struct Buffer<'d, K: BufferKindMarker> {
     shared: Arc<BufferShared>,
     _marker: PhantomData<K>,
     _brand: Brand<'d>,
+}
+
+impl<K: BufferKindMarker> Clone for Buffer<'_, K> {
+    fn clone(&self) -> Self {
+        Self::from_shared(Arc::clone(&self.shared))
+    }
 }
 
 impl<'d, K: BufferKindMarker> Buffer<'d, K> {
@@ -69,38 +163,41 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
     /// Erase kind proof for heterogeneous collections, keeping
     /// the device brand.
     #[must_use]
-    pub fn erase_kind(self) -> Buffer<'d> {
+    pub fn erase_kind(self) -> Buffer<'d, AnyBufferKind> {
+        Buffer::from_shared(self.shared)
+    }
+
+    /// Re-type to marker `L` without a runtime check. Callers
+    /// inside the API use this only where the kind was already
+    /// established by the descriptor that created the buffer
+    /// (pool checkout keyed on the erased kind descriptor).
+    pub(in super::super) fn cast_kind<L: BufferKindMarker>(self) -> Buffer<'d, L> {
         Buffer::from_shared(self.shared)
     }
 }
 
-impl<K: BufferKindMarker> Buffer<'static, K> {}
-
-impl Buffer<'_> {
-    pub(in super::super) fn create(runtime: &Runtime, desc: &BufferDesc<'_>) -> Result<Self> {
-        Self::create_with(runtime, desc, None, SlotPolicy::Wait)
-    }
-
+impl<K: BufferKindMarker> Buffer<'_, K> {
     pub(in super::super) fn create_with_policy(
         runtime: &Runtime,
-        desc: &BufferDesc<'_>,
+        desc: &BufferDesc<'_, K>,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        Self::create_with(runtime, desc, None, policy)
+        Self::create_with(runtime, &desc.erase_kind(), None, policy)
     }
 
     /// Pool creation; `stamp` tracks recording/submission use.
     pub(in super::super) fn create_stamped(
         runtime: &Runtime,
-        desc: &BufferDesc<'_>,
+        desc: &BufferDesc<'_, K>,
+        policy: SlotPolicy,
         stamp: Arc<UseStamp>,
     ) -> Result<Self> {
-        Self::create_with(runtime, desc, Some(stamp), SlotPolicy::Wait)
+        Self::create_with(runtime, &desc.erase_kind(), Some(stamp), policy)
     }
 
     fn create_with(
         runtime: &Runtime,
-        desc: &BufferDesc<'_>,
+        desc: &BufferDesc<'_, AnyBufferKind>,
         stamp: Option<Arc<UseStamp>>,
         policy: SlotPolicy,
     ) -> Result<Self> {
@@ -108,7 +205,7 @@ impl Buffer<'_> {
         let backend = backend_of(runtime);
         // DX12 scattered buffers hold UAV+SRV descriptors in the
         // unified heap; every other category takes one slot.
-        let scattered = desc.kind.kind() == BufferKind::Scattered;
+        let scattered = desc.kind.0.kind() == BufferKind::Scattered;
         let handle = runtime.create_with_slot_policy(
             policy,
             |category| {
@@ -122,13 +219,16 @@ impl Buffer<'_> {
                 backend.create_buffer(
                     runtime.inner.handle,
                     desc.size.get(),
-                    desc.kind.kind(),
-                    desc.kind.element_stride().map(std::num::NonZeroU32::get),
-                    desc.kind.flags(desc.usage),
+                    desc.kind.0.kind(),
+                    desc.kind.0.element_stride().map(std::num::NonZeroU32::get),
+                    desc.kind.0.flags(desc.usage),
                 )
             },
         )?;
-        let (uav, srv, cbv) = match desc.kind.kind() {
+        if let Some(label) = desc.label {
+            backend.set_buffer_debug_name(handle, label);
+        }
+        let (uav, srv, cbv) = match desc.kind.0.kind() {
             BufferKind::Broadcast => (None, None, backend.buffer_bindless_index(handle)),
             BufferKind::Scattered => (
                 backend.buffer_bindless_index(handle),
@@ -144,7 +244,7 @@ impl Buffer<'_> {
                 Some(BarrierResource::Buffer(handle)),
             ),
             size: desc.size.get(),
-            kind: desc.kind,
+            kind: desc.kind.0,
             usage: desc.usage,
             uav,
             srv,
@@ -185,6 +285,7 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
     }
 
     #[must_use]
+    /// Runtime kind of this buffer.
     pub fn kind(&self) -> BufferKind {
         self.shared.kind.kind()
     }
@@ -213,7 +314,10 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
     /// Bindless id for `access`; `None` for invalid combinations.
     /// `Read` is SRV (`Broadcast` CBV); `Write`/`ReadWrite` are UAV.
     #[must_use]
-    pub fn bindless_id(&self, access: ResourceAccess) -> Option<BindlessId<'d>> {
+    pub fn bindless_id(
+        &self,
+        access: ResourceAccess,
+    ) -> Option<BindlessId<'d, AnyCategory, AnyAccess>> {
         let (category, index) = match (self.shared.kind.kind(), access) {
             (BufferKind::Broadcast, ResourceAccess::Read) => {
                 (ResourceCategory::Broadcast, self.shared.cbv)
@@ -240,17 +344,19 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
     }
 }
 
-impl<'d> Buffer<'d> {
+impl<'d> Buffer<'d, ScatteredKind> {
     /// Prove scattered kind once; `None` for broadcast buffers.
     #[must_use]
-    pub fn into_scattered(self) -> Option<Buffer<'d, ScatteredKind>> {
-        (self.kind() == BufferKind::Scattered).then(|| Buffer::from_shared(self.shared))
+    pub fn try_from_erased(buffer: Buffer<'d, AnyBufferKind>) -> Option<Self> {
+        (buffer.kind() == BufferKind::Scattered).then(|| Buffer::from_shared(buffer.shared))
     }
+}
 
+impl<'d> Buffer<'d, BroadcastKind> {
     /// Prove broadcast kind once; `None` for scattered buffers.
     #[must_use]
-    pub fn into_broadcast(self) -> Option<Buffer<'d, BroadcastKind>> {
-        (self.kind() == BufferKind::Broadcast).then(|| Buffer::from_shared(self.shared))
+    pub fn try_from_erased(buffer: Buffer<'d, AnyBufferKind>) -> Option<Self> {
+        (buffer.kind() == BufferKind::Broadcast).then(|| Buffer::from_shared(buffer.shared))
     }
 }
 

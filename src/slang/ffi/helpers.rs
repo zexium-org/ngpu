@@ -11,11 +11,6 @@ use std::os::raw::c_char;
 // User-defined attribute reflection
 // ============================================================================
 
-// ISlangBlob interface methods (COM-style vtable)
-pub type FnBlobGetBufferPointer = unsafe extern "C" fn(blob: *mut ISlangBlob) -> *const c_void;
-pub type FnBlobGetBufferSize = unsafe extern "C" fn(blob: *mut ISlangBlob) -> usize;
-pub type FnBlobRelease = unsafe extern "C" fn(blob: *mut ISlangBlob) -> u32;
-
 /// `ISlangBlob` vtable layout (COM-style)
 #[repr(C)]
 pub struct ISlangBlobVtable {

@@ -8,13 +8,13 @@ use anyhow::Context;
 /// Pipeline kind/stride snapshot taken at `Set*Pipeline`, so draw-kind
 /// and vertex-range checks do not re-lookup the pipeline per command.
 #[derive(Clone, Copy)]
-struct BoundPipeline {
+struct BoundPipelineSnapshot {
     is_mesh: bool,
     has_task: bool,
     vertex_stride: u32,
 }
 
-impl BoundPipeline {
+impl BoundPipelineSnapshot {
     const fn of(pipeline: &types::PipelineState) -> Self {
         Self {
             is_mesh: pipeline.is_mesh,
@@ -31,7 +31,7 @@ struct Recorder<'a> {
     buffers: &'a std::collections::HashMap<BufferHandle, types::BufferState>,
     frame_table_slot: u32,
     depth_format: Option<crate::types::DepthFormat>,
-    bound: Option<BoundPipeline>,
+    bound: Option<BoundPipelineSnapshot>,
     vertex_buffer: Option<(BufferHandle, u64)>,
     index_buffer: Option<(BufferHandle, u64, crate::types::IndexFormat)>,
 }
@@ -78,7 +78,7 @@ impl Recorder<'_> {
                 );
             }
         }
-        self.bound = Some(BoundPipeline::of(pipeline));
+        self.bound = Some(BoundPipelineSnapshot::of(pipeline));
         *current_pipeline = Some(handle);
         Ok(())
     }
@@ -177,7 +177,7 @@ impl Recorder<'_> {
 
     /// Non-mesh pipeline bound, or the draw is rejected before any
     /// count check: a mesh pipeline has no vertex stage to draw with.
-    fn graphics_pipeline(&self, what: &str) -> anyhow::Result<BoundPipeline> {
+    fn graphics_pipeline(&self, what: &str) -> anyhow::Result<BoundPipelineSnapshot> {
         let bound = self
             .bound
             .with_context(|| format!("{what} before SetPipeline"))?;
@@ -374,7 +374,7 @@ pub(super) fn record(
     // start unbound per pass, matching the Metal recorder.
     let bound = current_pipeline
         .and_then(|handle| pipelines.get(&handle))
-        .map(BoundPipeline::of);
+        .map(BoundPipelineSnapshot::of);
     let mut rec = Recorder {
         cmd,
         ld: logical_device,

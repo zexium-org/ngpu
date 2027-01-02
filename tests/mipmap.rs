@@ -5,7 +5,8 @@ use ngpu::api::Result;
 use ngpu::api::TextureFlags;
 use ngpu::api::readback::ReadbackRing;
 use ngpu::api::{
-    Extent2D, Maintain, MipLevels, StorageFormat, TextureDataLayout, TextureDesc, TextureKindDesc,
+    CommandEncoderDesc, DirectKind, Extent2D, Maintain, MipLevels, SlotPolicy, StorageFormat,
+    TextureDataLayout, TextureDesc,
 };
 
 const SIZE: u32 = 8;
@@ -59,18 +60,21 @@ fn generated_levels_match_box_filter() -> Result<()> {
             return Ok(());
         }
         let (device, queue) = (&gpu.device, &gpu.queue);
-        let texture = device.create_texture(&TextureDesc {
-            label: Some("mipmap_test"),
-            extent: Extent2D::new(
-                ngpu::api::nonzero_u32::<SIZE>(),
-                ngpu::api::nonzero_u32::<SIZE>(),
-            ),
-            kind: TextureKindDesc::Direct {
-                format: StorageFormat::Rgba8Unorm,
+        let texture = device.create_texture(
+            SlotPolicy::Wait,
+            &TextureDesc {
+                label: Some("mipmap_test"),
+                extent: Extent2D::new(
+                    ngpu::api::nonzero_u32::<SIZE>(),
+                    ngpu::api::nonzero_u32::<SIZE>(),
+                ),
+                kind: DirectKind {
+                    format: StorageFormat::Rgba8Unorm,
+                },
+                flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
+                mip_levels: MipLevels::Full,
             },
-            flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
-            mip_levels: MipLevels::Full,
-        })?;
+        )?;
         if texture.mip_levels() != 4 {
             return Err(ngpu::api::NgpuError::Validation(format!(
                 "expected 4 levels, got {}",
@@ -78,7 +82,7 @@ fn generated_levels_match_box_filter() -> Result<()> {
             )));
         }
         queue.write_texture_sync(
-            &texture,
+            &texture.clone().erase_kind(),
             &base_pixels(),
             &TextureDataLayout {
                 mip_level: 0,
@@ -88,7 +92,9 @@ fn generated_levels_match_box_filter() -> Result<()> {
                 height: SIZE,
             },
         )?;
-        let mut encoder = device.create_command_encoder(Some("generate_mipmaps"));
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("generate_mipmaps"),
+        });
         encoder.generate_mipmaps(&texture);
         queue.poll(Maintain::WaitForSubmission(
             queue.submit([encoder.finish()?])?,
@@ -100,12 +106,14 @@ fn generated_levels_match_box_filter() -> Result<()> {
             let mut ring = ReadbackRing::for_mip(
                 device,
                 queue,
-                &texture,
+                &texture.clone().erase_kind(),
                 level,
                 std::num::NonZeroUsize::new(3).expect("non-zero"),
             )?;
-            let mut copy = device.create_command_encoder(Some("readback"));
-            let ticket = ring.record_copy(&mut copy, &texture)?;
+            let mut copy = device.create_command_encoder(&CommandEncoderDesc {
+                label: Some("readback"),
+            });
+            let ticket = ring.record_copy(&mut copy, &texture.clone().erase_kind())?;
             let index = queue.submit([copy.finish()?])?;
             let ticket = ring.commit(ticket, index)?;
             queue.poll(Maintain::WaitForSubmission(index))?;

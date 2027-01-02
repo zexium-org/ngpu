@@ -1,4 +1,5 @@
-use super::native::{StageRemaps, transform_virtual_main, transform_virtual_main_with_remaps};
+use super::native::transform_virtual_main;
+#[cfg(test)]
 use crate::checked::CheckedSpan;
 use std::borrow::Cow;
 
@@ -8,6 +9,7 @@ use std::borrow::Cow;
 /// Skips Ngpu-generated `_ngpu_*` symbols. Each matching function body is duplicated
 /// with `DirectSpatial<float4>` → `DirectSpatial<float4, uint8_t4>` in the signature and body
 /// parameter types (body uses the same identifiers; only the signature types change).
+#[cfg(test)]
 pub(super) fn inject_direct_spatial_float4_packed_overloads(
     source: &mut String,
     packed: &str,
@@ -77,6 +79,7 @@ pub(super) fn inject_direct_spatial_float4_packed_overloads(
 
 /// Best-effort: walk left from `pos` to a line that looks like a function declarator,
 /// then scan braces to the matching close.
+#[cfg(test)]
 fn find_enclosing_function_span(source: &str, pos: usize) -> Option<(usize, usize)> {
     let bytes = source.as_bytes();
     // Walk left to the start of the statement / previous closing brace.
@@ -119,6 +122,7 @@ fn find_enclosing_function_span(source: &str, pos: usize) -> Option<(usize, usiz
     None
 }
 
+#[cfg(test)]
 pub(super) fn match_brace(source: &str, open_brace: usize) -> Option<usize> {
     let bytes = source.as_bytes();
     if bytes.get(open_brace) != Some(&b'{') {
@@ -142,6 +146,7 @@ pub(super) fn match_brace(source: &str, open_brace: usize) -> Option<usize> {
     None
 }
 
+#[cfg(test)]
 fn fn_param_list_contains_offset(source: &str, fn_start: usize, offset: usize) -> bool {
     let bytes = source.as_bytes();
     let Some(paren_rel) = source.get(fn_start..).and_then(|tail| tail.find('(')) else {
@@ -192,23 +197,6 @@ pub fn effective_slang_source_for_compile(source: &str) -> Cow<'_, str> {
     let has_mesh = source.contains("[ngpu_mesh]") || source.contains("[ngpu_amplification]");
     if has_compute || has_graphics_stage || has_rt || has_mesh {
         Cow::Owned(transform_virtual_main(source))
-    } else {
-        Cow::Borrowed(source)
-    }
-}
-
-/// Like [`effective_slang_source_for_compile`], applying per-stage slot remaps.
-#[must_use]
-pub fn effective_slang_source_for_compile_with_remaps<'a>(
-    source: &'a str,
-    remaps: Option<&StageRemaps>,
-) -> Cow<'a, str> {
-    if remaps.is_none() {
-        return effective_slang_source_for_compile(source);
-    }
-    let has_ngpu = source.contains("[ngpu_");
-    if has_ngpu {
-        Cow::Owned(transform_virtual_main_with_remaps(source, remaps))
     } else {
         Cow::Borrowed(source)
     }

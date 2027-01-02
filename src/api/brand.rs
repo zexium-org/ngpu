@@ -55,7 +55,7 @@ impl std::fmt::Debug for Brand<'_> {
     }
 }
 
-/// Capability token: proof, minted once by a `Device::require_*`
+/// Capability token: proof, minted once by a `Device::capability_*`
 /// query, that the branded device supports a feature. Generation
 /// APIs require the token, so feature support is never re-checked
 /// at creation; the brand makes a token from another device
@@ -79,32 +79,32 @@ macro_rules! capability {
 capability!(
     /// Proof the device supports inline ray queries
     /// (`RuntimeFeatures::RAY_QUERY`), from
-    /// [`super::Device::require_ray_query`]. Branded: a token from
+    /// [`super::Device::capability_ray_query`]. Branded: a token from
     /// one device cannot authorize creation on another.
     RayQueryCap
 );
 capability!(
     /// Proof the device supports amplification (task) shaders
     /// (`RuntimeFeatures::AMPLIFICATION_SHADERS`), from
-    /// [`super::Device::require_amplification`].
+    /// [`super::Device::capability_amplification`].
     AmplificationCap
 );
 capability!(
     /// Proof the device supports ray-tracing pipelines
     /// (`RuntimeFeatures::RAY_TRACING_PIPELINES`), from
-    /// [`super::Device::require_ray_tracing_pipelines`].
+    /// [`super::Device::capability_ray_tracing_pipelines`].
     RayTracingPipelinesCap
 );
 capability!(
     /// Proof the device supports mesh shaders
     /// (`RuntimeFeatures::MESH_SHADERS`), from
-    /// [`super::Device::require_mesh_shaders`].
+    /// [`super::Device::capability_mesh_shaders`].
     MeshShadersCap
 );
 capability!(
     /// Proof the device supports external texture import
     /// (`RuntimeFeatures::EXTERNAL_TEXTURE`), from
-    /// [`super::Device::require_external_texture`].
+    /// [`super::Device::capability_external_texture`].
     ExternalTextureCap
 );
 capability!(
@@ -112,7 +112,7 @@ capability!(
     ///
     /// Ray query, ray-tracing pipelines, or both
     /// (`RAY_QUERY | RAY_TRACING_PIPELINES`), from
-    /// [`super::Device::require_accel`], or composed from either
+    /// [`super::Device::capability_accel`], or composed from either
     /// single-capability token via `From`.
     AccelCap
 );
@@ -127,4 +127,29 @@ impl<'d> From<RayTracingPipelinesCap<'d>> for AccelCap<'d> {
     fn from(_cap: RayTracingPipelinesCap<'d>) -> Self {
         Self::new()
     }
+}
+
+mod ray_query_sealed {
+    pub trait Sealed {}
+}
+
+/// Optional ray-query proof for compute-pipeline creation.
+///
+/// Either `()` (no ray query; a shader declaring an
+/// acceleration-structure slot is rejected) or a [`RayQueryCap`]
+/// (ray query allowed). The choice is a type, so creation has one
+/// entry point and the capability cannot be forgotten or forged.
+pub trait RayQueryProof<'d>: ray_query_sealed::Sealed {
+    /// Whether acceleration-structure slots are allowed.
+    const ALLOWED: bool;
+}
+
+impl ray_query_sealed::Sealed for () {}
+impl RayQueryProof<'_> for () {
+    const ALLOWED: bool = false;
+}
+
+impl ray_query_sealed::Sealed for RayQueryCap<'_> {}
+impl<'d> RayQueryProof<'d> for RayQueryCap<'d> {
+    const ALLOWED: bool = true;
 }

@@ -1,4 +1,4 @@
-use super::helpers::{resolve_present_mode, wait_for_gpu};
+use super::helpers::{name_backbuffers, resolve_present_mode, wait_for_gpu};
 use super::{
     Context, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, Dx12State, ID3D12Resource, IDXGISwapChain3,
@@ -82,6 +82,9 @@ pub(in crate::backend::dx12) fn resize(
         match collect_backbuffers(&swapchain, buffer_count) {
             Ok(buffers) => {
                 if let Some(surface) = state.resources.surfaces.get_mut(&surface_handle) {
+                    if let Some(label) = surface.debug_name.clone() {
+                        name_backbuffers(&buffers, &label);
+                    }
                     surface.render_targets = buffers;
                 }
             }
@@ -102,6 +105,9 @@ pub(in crate::backend::dx12) fn resize(
             .surfaces
             .get_mut(&surface_handle)
             .context("Invalid surface handle")?;
+        if let Some(label) = surface.debug_name.clone() {
+            name_backbuffers(&buffers, &label);
+        }
         surface.render_targets = buffers;
         surface.width = width;
         surface.height = height;

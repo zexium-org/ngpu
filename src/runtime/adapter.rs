@@ -1,6 +1,6 @@
 use super::capabilities::RuntimeCapabilities;
 use super::device::{DeviceInner, Runtime};
-use super::instance::{AdapterInfo, RuntimeDescriptor};
+use super::instance::{AdapterInfo, RuntimeDesc};
 use super::partition::resolve_compute_partition_split;
 use super::registry::ShaderLibraryRegistry;
 use crate::backend::SharedBackend;
@@ -34,11 +34,13 @@ impl std::fmt::Debug for Adapter {
 
 impl Adapter {
     #[must_use]
+    /// Adapter identity and backend information.
     pub fn get_info(&self) -> AdapterInfo {
         self.inner.info.clone()
     }
 
     #[must_use]
+    /// Capabilities reported by this adapter.
     pub fn capabilities(&self) -> RuntimeCapabilities {
         self.inner.caps.clone()
     }
@@ -46,8 +48,8 @@ impl Adapter {
     /// Create a logical [`Runtime`] on this adapter.
     ///
     /// # Errors
-    /// Operation fails.
-    pub fn request_runtime(&self, desc: &RuntimeDescriptor) -> Result<Runtime> {
+    /// Descriptor values are invalid for this adapter, or logical-device creation fails.
+    pub fn request_runtime(&self, desc: &RuntimeDesc) -> Result<Runtime> {
         let compute_partition_split = resolve_compute_partition_split(
             self.inner.caps.compute_partition_split,
             desc.compute_partition_split,
@@ -117,21 +119,25 @@ impl Adapter {
     }
 
     #[must_use]
+    /// Stable adapter identifier within this instance.
     pub fn id(&self) -> u32 {
         self.inner.info.id
     }
 
     #[must_use]
+    /// Adapter display name.
     pub fn name(&self) -> &str {
         &self.inner.info.name
     }
 
     #[must_use]
+    /// Adapter device class.
     pub fn device_type(&self) -> DeviceType {
         self.inner.info.device_type
     }
 
     #[must_use]
+    /// Adapter vendor name.
     pub fn vendor(&self) -> &str {
         &self.inner.info.vendor
     }

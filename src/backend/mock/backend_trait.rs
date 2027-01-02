@@ -111,6 +111,18 @@ impl GpuBackendMut for MockBackend {
         self.destroy_buffer_impl(buffer);
     }
 
+    fn set_buffer_debug_name(&mut self, handle: BufferHandle, name: &str) {
+        if let Some(buffer) = self.tables_mut().buffers.get_mut(&handle) {
+            buffer.debug_name = Some(name.to_owned());
+        }
+    }
+
+    fn set_sampler_debug_name(&mut self, handle: SamplerHandle, name: &str) {
+        if let Some(sampler) = self.tables_mut().samplers.get_mut(&handle) {
+            sampler.debug_name = Some(name.to_owned());
+        }
+    }
+
     fn write_buffer(&mut self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
         self.write_buffer_impl(buffer, offset, data)
     }
@@ -228,7 +240,7 @@ impl GpuBackendMut for MockBackend {
     fn create_sampler(
         &mut self,
         device: DeviceHandle,
-        desc: &SamplerDesc,
+        desc: &SamplerDesc<'_>,
     ) -> Result<SamplerHandle> {
         self.create_sampler_impl(device, desc)
     }
@@ -291,6 +303,7 @@ impl GpuBackendGraphicsMut for MockBackend {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        _debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         self.create_pipeline_impl(device, vertex_shader, fragment_shader, raster)
     }
@@ -324,9 +337,15 @@ impl GpuBackendGraphicsMut for MockBackend {
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle> {
         self.create_surface_impl(device, window, display, config)
+    }
+    #[cfg(feature = "graphics")]
+    fn set_surface_debug_name(&mut self, surface: SurfaceHandle, name: &str) {
+        if let Some(surface) = self.tables_mut().surfaces.get_mut(&surface) {
+            surface.debug_name = Some(name.to_owned());
+        }
     }
     #[cfg(feature = "graphics")]
     fn destroy_surface(&mut self, surface: SurfaceHandle) {

@@ -3,9 +3,10 @@ mod common;
 use common::with_gpu;
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse,
-    ComputePipeline, ComputePipelineDesc, Device, MemoryPlacement, Queue, ResourceBarrier,
-    ShaderDesc,
+    AnyAccess, AnyCategory, AnySignature, BindlessId, Buffer, BufferDesc, BufferInitDesc,
+    BufferUsage, BufferUse, CommandEncoderDesc, ComputePassDesc, ComputePipeline,
+    ComputePipelineDesc, ComputeStage, Device, MemoryPlacement, Queue, ResourceBarrier,
+    ScatteredKind, ShaderDesc, SlotPolicy,
 };
 use ngpu::api::{NgpuError, Result};
 
@@ -22,21 +23,24 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 }
 ";
 
-fn storage_buffer<'d>(device: &Device<'d>, values: &[u32]) -> Result<Buffer<'d>> {
-    device.create_buffer_init_sync(&BufferInitDesc {
-        label: Some("data"),
-        contents: bytemuck::cast_slice(values),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-            placement: MemoryPlacement::DeviceLocal,
+fn storage_buffer<'d>(device: &Device<'d>, values: &[u32]) -> Result<Buffer<'d, ScatteredKind>> {
+    device.create_buffer_init_sync(
+        SlotPolicy::Wait,
+        &BufferInitDesc {
+            label: Some("data"),
+            contents: bytemuck::cast_slice(values),
+            kind: ScatteredKind {
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC,
         },
-        usage: BufferUsage::COPY_SRC,
-    })
+    )
 }
 
 fn read_words<'d>(
     queue: &Queue<'d>,
-    buffer: &Buffer<'d>,
+    buffer: &Buffer<'d, ScatteredKind>,
     first_word: u64,
     count: usize,
 ) -> Result<Vec<u32>> {
@@ -49,22 +53,28 @@ fn read_words<'d>(
     Ok(words)
 }
 
-fn read_write_binding<'d>(buffer: &Buffer<'d>) -> Result<BindlessId<'d>> {
+fn read_write_binding<'d>(
+    buffer: &Buffer<'d, ScatteredKind>,
+) -> Result<BindlessId<'d, AnyCategory, AnyAccess>> {
     buffer
         .bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
 }
 
-fn doubling_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
-    let shader = device.create_compute_shader(&ShaderDesc {
+fn doubling_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d, AnySignature>> {
+    let shader = device.create_shader_as::<ComputeStage>(&ShaderDesc {
         label: Some("double"),
         source: DOUBLE_SHADER,
         gpu_types: &[],
     })?;
-    device.create_compute_pipeline(&ComputePipelineDesc {
-        label: Some("double"),
-        shader: &shader,
-    })
+    device.create_compute_pipeline(
+        (),
+        None,
+        &ComputePipelineDesc {
+            label: Some("double"),
+            shader: &shader,
+        },
+    )
 }
 
 fn sequence(count: u32) -> Vec<u32> {
@@ -82,9 +92,13 @@ fn dispatch_doubles_every_element() -> Result<()> {
         let buffer = storage_buffer(&gpu.device, &input)?;
         let pipeline = doubling_pipeline(&gpu.device)?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("double"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("double"),
+        });
         {
-            let pass = encoder.begin_compute_pass(Some("double"));
+            let pass = encoder.begin_compute_pass(&ComputePassDesc {
+                label: Some("double"),
+            });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
             pass.dispatch_workgroups(
@@ -112,9 +126,11 @@ fn read_buffer_honors_offset() -> Result<()> {
         let buffer = storage_buffer(&gpu.device, &input)?;
         let pipeline = doubling_pipeline(&gpu.device)?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("double"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("double"),
+        });
         {
-            let pass = encoder.begin_compute_pass(None);
+            let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
             pass.dispatch_workgroups(
@@ -144,16 +160,20 @@ fn barrier_orders_dependent_dispatches() -> Result<()> {
         let pipeline = doubling_pipeline(&gpu.device)?;
         let binding = read_write_binding(&buffer)?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("chain"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("chain"),
+        });
         for round in 0..2 {
             if round > 0 {
-                encoder.barrier(&[ResourceBarrier::Buffer {
+                encoder.barrier::<_, ngpu::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
                     buffer: &buffer,
                     before: BufferUse::COMPUTE_STORAGE_WRITE,
                     after: BufferUse::COMPUTE_STORAGE_WRITE,
                 }]);
             }
-            let pass = encoder.begin_compute_pass(Some("double"));
+            let pass = encoder.begin_compute_pass(&ComputePassDesc {
+                label: Some("double"),
+            });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[binding], ngpu::api::PushWords::EMPTY);
             pass.dispatch_workgroups(
@@ -182,12 +202,18 @@ fn indirect_dispatch_reads_group_counts_from_buffer() -> Result<()> {
         let arguments = storage_buffer(&gpu.device, &[3, 1, 1])?;
         let pipeline = doubling_pipeline(&gpu.device)?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("indirect"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("indirect"),
+        });
         {
-            let pass = encoder.begin_compute_pass(None);
+            let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
-            pass.dispatch_workgroups_indirect(&arguments, 0);
+            pass.dispatch_workgroups_indirect(
+                &ngpu::api::BufferSlice::whole(&arguments)
+                    .try_aligned::<4>()
+                    .unwrap(),
+            );
         }
         let _ = gpu.queue.submit([encoder.finish()?])?;
 
@@ -204,15 +230,18 @@ fn indirect_dispatch_reads_group_counts_from_buffer() -> Result<()> {
 #[test]
 fn write_buffer_then_read_buffer_round_trips() -> Result<()> {
     with_gpu(|gpu, _adapter_name| -> Result<()> {
-        let buffer = gpu.device.create_buffer(&BufferDesc {
-            label: Some("round_trip"),
-            size: ngpu::api::nonzero_u64::<{ 32 * WORD_BYTES }>(),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                placement: MemoryPlacement::DeviceLocal,
+        let buffer = gpu.device.create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: Some("round_trip"),
+                size: ngpu::api::nonzero_u64::<{ 32 * WORD_BYTES }>(),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::COPY_SRC,
             },
-            usage: BufferUsage::COPY_SRC,
-        })?;
+        )?;
         let payload: Vec<u32> = (0..8).map(|word| 0xA5A5_0000 + word).collect();
         gpu.queue
             .write_buffer_sync(&buffer, 8 * WORD_BYTES, bytemuck::cast_slice(&payload))?;
@@ -246,10 +275,17 @@ fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
         )?;
         let pipeline = doubling_pipeline(&gpu.device)?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("clear"));
-        encoder.clear_buffer(&buffer, 4 * WORD_BYTES, Some(8 * WORD_BYTES));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("clear"),
+        });
+        encoder.clear_buffer(
+            &ngpu::api::BufferSlice::new(&buffer, 4 * WORD_BYTES, 8 * WORD_BYTES)
+                .unwrap()
+                .try_aligned::<4>()
+                .unwrap(),
+        );
         {
-            let mut pass = encoder.begin_compute_pass(None);
+            let mut pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
                 &buffer,
                 BufferUse::COMPUTE_STORAGE_WRITE,
@@ -280,27 +316,27 @@ fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
 #[test]
 fn declared_write_to_fresh_buffer_lands() -> Result<()> {
     with_gpu(|gpu, _adapter_name| -> Result<()> {
-        let buffer = gpu.device.create_buffer(&BufferDesc {
+        let buffer = gpu.device.create_buffer(SlotPolicy::Wait, &BufferDesc {
             label: Some("fresh"),
             size: ngpu::api::nonzero_u64::<{ GROUP_SIZE as u64 * WORD_BYTES }>(),
-            kind: BufferKindDesc::Scattered {
+            kind: ScatteredKind {
                 element_stride: Some(ngpu::api::nonzero_u32::<4>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::COPY_SRC,
         })?;
-        let shader = gpu.device.create_compute_shader(&ShaderDesc {
+        let shader = gpu.device.create_shader_as::<ComputeStage>(&ShaderDesc {
             label: Some("fill"),
             source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(64, 1, 1)]\nvoid cs_main(Scattered<uint> data, ThreadId id) { data[id.x] = id.x + 1; }\n",
             gpu_types: &[],
         })?;
-        let pipeline = gpu.device.create_compute_pipeline(&ComputePipelineDesc {
+        let pipeline = gpu.device.create_compute_pipeline::<ngpu::api::AnySignature, _>((), None, &ComputePipelineDesc {
             label: Some("fill"),
             shader: &shader,
         })?;
-        let mut encoder = gpu.device.create_command_encoder(Some("fill"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc { label: Some("fill") });
         {
-            let mut pass = encoder.begin_compute_pass(None);
+            let mut pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
                 &buffer,
                 BufferUse::COMPUTE_STORAGE_WRITE,

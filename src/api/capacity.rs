@@ -7,6 +7,9 @@
 //! [`CapacityBuffer`] keeps spare capacity across resizes, and
 //! [`BufferPool`] hands back the smallest retained buffer that fits.
 
+use super::device::SlotPolicy;
+use super::range::BufferSlice;
+use super::resource::{AnyBufferKind, BufferKindMarker};
 use super::{Buffer, BufferDesc, Device, Queue, Result, RetainedBudget};
 use crate::error::NgpuError;
 use crate::sync::MutexExt;
@@ -45,16 +48,19 @@ impl GrowthPolicy {
     }
 }
 
-/// Creation parameters for a [`CapacityBuffer`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CapacityBufferDesc<'a> {
+/// Creation parameters for a [`CapacityBuffer`], typed by kind
+/// marker `K` like [`BufferDesc`].
+pub struct CapacityBufferDesc<'a, K: BufferKindMarker> {
+    /// Optional label.
     pub label: Option<&'a str>,
     /// Initial logical length in bytes; 0 allocates nothing yet.
     pub len: u64,
-    /// Kind, element stride, and placement; fixed for the buffer's
-    /// life, across reallocations.
-    pub kind: BufferKindDesc,
+    /// Kind fields for `K`; fixed for the buffer's life, across
+    /// reallocations.
+    pub kind: K,
+    /// Usage flags, fixed across reallocations.
     pub usage: BufferUsage,
+    /// How capacity grows past the current allocation.
     pub growth: GrowthPolicy,
 }
 
@@ -65,22 +71,26 @@ pub struct CapacityBufferDesc<'a> {
 /// bindless slot); only growth past capacity reallocates, sized
 /// by the [`GrowthPolicy`]. Shrinking never reallocates or frees
 /// capacity.
-pub struct CapacityBuffer<'d> {
+pub struct CapacityBuffer<'d, K: BufferKindMarker> {
     device: Device<'d>,
     label: Option<String>,
-    kind: BufferKindDesc,
+    kind: K,
     usage: BufferUsage,
     growth: GrowthPolicy,
-    buffer: Option<Buffer<'d>>,
+    buffer: Option<Buffer<'d, K>>,
     len: u64,
 }
 
-impl<'d> CapacityBuffer<'d> {
+impl<'d, K: BufferKindMarker> CapacityBuffer<'d, K> {
     /// Create with `desc.len` logical bytes.
     ///
     /// # Errors
     /// Backend creation fails.
-    pub fn new(device: &Device<'d>, desc: &CapacityBufferDesc<'_>) -> Result<Self> {
+    pub fn new(
+        device: &Device<'d>,
+        policy: SlotPolicy,
+        desc: &CapacityBufferDesc<'_, K>,
+    ) -> Result<Self> {
         let mut this = Self {
             device: device.clone(),
             label: desc.label.map(str::to_owned),
@@ -90,7 +100,7 @@ impl<'d> CapacityBuffer<'d> {
             buffer: None,
             len: 0,
         };
-        this.resize(desc.len)?;
+        this.resize(policy, desc.len)?;
         Ok(this)
     }
 
@@ -116,7 +126,7 @@ impl<'d> CapacityBuffer<'d> {
     /// resize. Its size is the capacity, not the length: use only
     /// the first [`Self::len`] bytes.
     #[must_use]
-    pub const fn buffer(&self) -> Option<&Buffer<'d>> {
+    pub const fn buffer(&self) -> Option<&Buffer<'d, K>> {
         self.buffer.as_ref()
     }
 
@@ -131,9 +141,9 @@ impl<'d> CapacityBuffer<'d> {
     /// # Errors
     /// Backend creation of the larger buffer fails; the old buffer
     /// and length are kept.
-    pub fn resize(&mut self, len: u64) -> Result<()> {
+    pub fn resize(&mut self, policy: SlotPolicy, len: u64) -> Result<()> {
         if len > self.capacity() {
-            self.buffer = Some(self.allocate(len)?);
+            self.buffer = Some(self.allocate(policy, len)?);
         }
         self.len = len;
         Ok(())
@@ -153,7 +163,12 @@ impl<'d> CapacityBuffer<'d> {
     /// # Errors
     /// Usage lacks the copy flags, or creation/submission fails; the
     /// old buffer and length are kept.
-    pub fn resize_preserving(&mut self, queue: &Queue<'d>, len: u64) -> Result<()> {
+    pub fn resize_preserving(
+        &mut self,
+        policy: SlotPolicy,
+        queue: &Queue<'d>,
+        len: u64,
+    ) -> Result<()> {
         if len <= self.capacity() {
             self.len = len;
             return Ok(());
@@ -175,7 +190,7 @@ impl<'d> CapacityBuffer<'d> {
             }
             _ => None,
         };
-        let new = match self.allocate(len) {
+        let new = match self.allocate(policy, len) {
             Ok(new) => new,
             Err(error) => {
                 self.buffer = old;
@@ -183,8 +198,14 @@ impl<'d> CapacityBuffer<'d> {
             }
         };
         if let Some(old) = preserved {
-            let mut encoder = self.device.create_command_encoder(self.label.as_deref());
-            encoder.copy_buffer_to_buffer(&old, 0, &new, 0, copy_bytes);
+            let mut encoder =
+                self.device
+                    .create_command_encoder(&super::device::CommandEncoderDesc {
+                        label: self.label.as_deref(),
+                    });
+            let src = BufferSlice::new(&old, 0, copy_bytes)?;
+            let dst = BufferSlice::new(&new, 0, copy_bytes)?;
+            encoder.copy_buffer(&src, &dst);
             let submitted = encoder
                 .finish()
                 .and_then(|commands| queue.submit([commands]));
@@ -198,17 +219,20 @@ impl<'d> CapacityBuffer<'d> {
         Ok(())
     }
 
-    fn allocate(&self, required: u64) -> Result<Buffer<'d>> {
+    fn allocate(&self, policy: SlotPolicy, required: u64) -> Result<Buffer<'d, K>> {
         let capacity = self.growth.capacity_for(self.capacity(), required);
         let size = std::num::NonZeroU64::new(capacity).ok_or_else(|| {
             NgpuError::Validation("capacity buffer allocation of 0 bytes".to_owned())
         })?;
-        self.device.create_buffer(&BufferDesc {
-            label: self.label.as_deref(),
-            size,
-            kind: self.kind,
-            usage: self.usage,
-        })
+        self.device.create_buffer(
+            policy,
+            &BufferDesc {
+                label: self.label.as_deref(),
+                size,
+                kind: self.kind,
+                usage: self.usage,
+            },
+        )
     }
 }
 
@@ -231,7 +255,7 @@ pub struct BufferPoolStats {
 }
 
 struct Retained<'d> {
-    buffer: Buffer<'d>,
+    buffer: Buffer<'d, AnyBufferKind>,
     stamp: Arc<UseStamp>,
     /// Release order; smaller is less recently used.
     released_at: u64,
@@ -296,7 +320,11 @@ impl<'d> PoolCore<'d> {
     /// Retain a returned buffer, evicting least recently released
     /// entries (idle ones first) until the retained budget holds.
     /// Returns evicted buffers for dropping outside the lock.
-    fn release(&mut self, buffer: Buffer<'d>, stamp: Arc<UseStamp>) -> Vec<Buffer<'d>> {
+    fn release(
+        &mut self,
+        buffer: Buffer<'d, AnyBufferKind>,
+        stamp: Arc<UseStamp>,
+    ) -> Vec<Buffer<'d, AnyBufferKind>> {
         self.live_bytes = self.live_bytes.saturating_sub(buffer.size());
         self.retained_bytes = self.retained_bytes.saturating_add(buffer.size());
         self.retained_count = self.retained_count.saturating_add(1);
@@ -419,22 +447,34 @@ impl<'d> BufferPool<'d> {
     ///
     /// # Errors
     /// Backend creation fails.
-    pub fn acquire(&self, desc: &BufferDesc<'_>) -> Result<PooledBuffer<'d>> {
+    pub fn acquire<K: BufferKindMarker>(
+        &self,
+        policy: SlotPolicy,
+        desc: &BufferDesc<'_, K>,
+    ) -> Result<PooledBuffer<'d, K>> {
         let completed = self.queue.context().gpu_progress();
+        let erased = desc.erase_kind();
         let hit =
             self.core
                 .lock_unpoisoned()
-                .take(desc.size.get(), desc.kind, desc.usage, completed);
+                .take(desc.size.get(), erased.kind.0, desc.usage, completed);
         if let Some(entry) = hit {
             return Ok(PooledBuffer {
-                buffer: entry.buffer,
+                // The pool key includes the erased kind, and the
+                // descriptor that produced it was typed `K`.
+                buffer: entry.buffer.cast_kind(),
                 len: desc.size.get(),
                 stamp: entry.stamp,
                 core: Arc::clone(&self.core),
             });
         }
         let stamp = UseStamp::new();
-        let buffer = Buffer::create_stamped(self.device.runtime(), desc, Arc::clone(&stamp))?;
+        let buffer = Buffer::create_stamped(
+            self.device.runtime(),
+            desc,
+            policy.runtime(),
+            Arc::clone(&stamp),
+        )?;
         let mut core = self.core.lock_unpoisoned();
         core.live_bytes = core.live_bytes.saturating_add(buffer.size());
         core.misses = core.misses.saturating_add(1);
@@ -448,6 +488,7 @@ impl<'d> BufferPool<'d> {
     }
 
     #[must_use]
+    /// Pool statistics snapshot.
     pub fn stats(&self) -> BufferPoolStats {
         let core = self.core.lock_unpoisoned();
         BufferPoolStats {
@@ -467,14 +508,14 @@ impl<'d> BufferPool<'d> {
 /// out [`Self::buffer`] references: after reuse the contents serve
 /// another purpose.
 #[must_use = "bind the buffer to a variable; dropping it returns it to the pool"]
-pub struct PooledBuffer<'d> {
-    buffer: Buffer<'d>,
+pub struct PooledBuffer<'d, K: BufferKindMarker> {
+    buffer: Buffer<'d, K>,
     len: u64,
     stamp: Arc<UseStamp>,
     core: SharedCore<'d>,
 }
 
-impl<'d> PooledBuffer<'d> {
+impl<'d, K: BufferKindMarker> PooledBuffer<'d, K> {
     /// Requested length in bytes.
     #[must_use]
     pub const fn len(&self) -> u64 {
@@ -497,17 +538,18 @@ impl<'d> PooledBuffer<'d> {
     }
 
     #[must_use]
-    pub const fn buffer(&self) -> &Buffer<'d> {
+    /// The underlying buffer.
+    pub const fn buffer(&self) -> &Buffer<'d, K> {
         &self.buffer
     }
 }
 
-impl Drop for PooledBuffer<'_> {
+impl<K: BufferKindMarker> Drop for PooledBuffer<'_, K> {
     fn drop(&mut self) {
         let evicted = self
             .core
             .lock_unpoisoned()
-            .release(self.buffer.clone(), Arc::clone(&self.stamp));
+            .release(self.buffer.clone().erase_kind(), Arc::clone(&self.stamp));
         drop(evicted);
     }
 }
@@ -515,26 +557,35 @@ impl Drop for PooledBuffer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::CommandEncoderDesc;
+    use crate::api::resource::{BroadcastKind, ScatteredKind};
+    use crate::types::{BroadcastPlacement, MemoryPlacement};
 
     fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
         crate::test_support::with_mock_device(f)
     }
 
-    fn desc(len: u64, growth: GrowthPolicy) -> CapacityBufferDesc<'static> {
+    fn desc(len: u64, growth: GrowthPolicy) -> CapacityBufferDesc<'static, ScatteredKind> {
         CapacityBufferDesc {
             label: Some("capacity"),
             len,
-            kind: BufferKindDesc::SCATTERED,
+            kind: ScatteredKind {
+                element_stride: None,
+                placement: MemoryPlacement::DeviceLocal,
+            },
             usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
             growth,
         }
     }
 
-    fn pool_desc(size: u64) -> BufferDesc<'static> {
+    fn pool_desc(size: u64) -> BufferDesc<'static, ScatteredKind> {
         BufferDesc {
             label: Some("pooled"),
             size: std::num::NonZeroU64::new(size).unwrap_or(std::num::NonZeroU64::MIN),
-            kind: BufferKindDesc::SCATTERED,
+            kind: ScatteredKind {
+                element_stride: None,
+                placement: MemoryPlacement::DeviceLocal,
+            },
             usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
         }
     }
@@ -562,20 +613,24 @@ mod tests {
     #[test]
     fn resize_within_capacity_keeps_allocation() {
         fixture(|device, _queue| {
-            let mut buffer =
-                CapacityBuffer::new(&device, &desc(1024, GrowthPolicy::Geometric)).unwrap();
+            let mut buffer = CapacityBuffer::new(
+                &device,
+                SlotPolicy::Wait,
+                &desc(1024, GrowthPolicy::Geometric),
+            )
+            .unwrap();
             let raw = buffer.buffer().unwrap().raw();
-            buffer.resize(512).unwrap();
+            buffer.resize(SlotPolicy::Wait, 512).unwrap();
             assert_eq!((buffer.len(), buffer.capacity()), (512, 1024));
-            buffer.resize(1024).unwrap();
+            buffer.resize(SlotPolicy::Wait, 1024).unwrap();
             assert_eq!(buffer.buffer().unwrap().raw(), raw);
             // Growth past capacity doubles; the doubled capacity then
             // absorbs the next size-only change.
-            buffer.resize(1025).unwrap();
+            buffer.resize(SlotPolicy::Wait, 1025).unwrap();
             assert_eq!((buffer.len(), buffer.capacity()), (1025, 2048));
             let grown_raw = buffer.buffer().unwrap().raw();
             assert_ne!(grown_raw, raw);
-            buffer.resize(2048).unwrap();
+            buffer.resize(SlotPolicy::Wait, 2048).unwrap();
             assert_eq!(buffer.buffer().unwrap().raw(), grown_raw);
         });
     }
@@ -583,12 +638,14 @@ mod tests {
     #[test]
     fn exact_growth_keeps_no_spare_capacity() {
         fixture(|device, _queue| {
-            let mut buffer = CapacityBuffer::new(&device, &desc(0, GrowthPolicy::Exact)).unwrap();
+            let mut buffer =
+                CapacityBuffer::new(&device, SlotPolicy::Wait, &desc(0, GrowthPolicy::Exact))
+                    .unwrap();
             assert!(buffer.buffer().is_none());
             assert_eq!((buffer.len(), buffer.capacity()), (0, 0));
-            buffer.resize(100).unwrap();
+            buffer.resize(SlotPolicy::Wait, 100).unwrap();
             assert_eq!((buffer.len(), buffer.capacity()), (100, 100));
-            buffer.resize(50).unwrap();
+            buffer.resize(SlotPolicy::Wait, 50).unwrap();
             assert_eq!((buffer.len(), buffer.capacity()), (50, 100));
         });
     }
@@ -596,15 +653,23 @@ mod tests {
     #[test]
     fn resize_preserving_copies_across_reallocation() {
         fixture(|device, queue| {
-            let mut buffer =
-                CapacityBuffer::new(&device, &desc(1024, GrowthPolicy::Geometric)).unwrap();
+            let mut buffer = CapacityBuffer::new(
+                &device,
+                SlotPolicy::Wait,
+                &desc(1024, GrowthPolicy::Geometric),
+            )
+            .unwrap();
             let raw = buffer.buffer().unwrap().raw();
-            buffer.resize_preserving(&queue, 4096).unwrap();
+            buffer
+                .resize_preserving(SlotPolicy::Wait, &queue, 4096)
+                .unwrap();
             assert_eq!((buffer.len(), buffer.capacity()), (4096, 4096));
             assert_ne!(buffer.buffer().unwrap().raw(), raw);
             // Within capacity: no reallocation.
             let raw = buffer.buffer().unwrap().raw();
-            buffer.resize_preserving(&queue, 2048).unwrap();
+            buffer
+                .resize_preserving(SlotPolicy::Wait, &queue, 2048)
+                .unwrap();
             assert_eq!(buffer.buffer().unwrap().raw(), raw);
         });
     }
@@ -614,9 +679,13 @@ mod tests {
         fixture(|device, queue| {
             let mut no_copy = desc(1024, GrowthPolicy::Geometric);
             no_copy.usage = BufferUsage::empty();
-            let mut buffer = CapacityBuffer::new(&device, &no_copy).unwrap();
+            let mut buffer = CapacityBuffer::new(&device, SlotPolicy::Wait, &no_copy).unwrap();
             let raw = buffer.buffer().unwrap().raw();
-            assert!(buffer.resize_preserving(&queue, 4096).is_err());
+            assert!(
+                buffer
+                    .resize_preserving(SlotPolicy::Wait, &queue, 4096)
+                    .is_err()
+            );
             assert_eq!((buffer.len(), buffer.capacity()), (1024, 1024));
             assert_eq!(buffer.buffer().unwrap().raw(), raw);
         });
@@ -628,11 +697,11 @@ mod tests {
     fn pool_absorbs_size_only_change() {
         fixture(|device, queue| {
             let pool = BufferPool::new(&device, &queue, unbounded());
-            let first = pool.acquire(&pool_desc(1024)).unwrap();
+            let first = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             let raw = first.buffer().raw();
             assert_eq!((first.len(), first.capacity()), (1024, 1024));
             drop(first);
-            let second = pool.acquire(&pool_desc(512)).unwrap();
+            let second = pool.acquire(SlotPolicy::Wait, &pool_desc(512)).unwrap();
             assert_eq!(second.buffer().raw(), raw);
             assert_eq!((second.len(), second.capacity()), (512, 1024));
             let stats = pool.stats();
@@ -645,15 +714,15 @@ mod tests {
     fn pool_picks_smallest_sufficient_capacity() {
         fixture(|device, queue| {
             let pool = BufferPool::new(&device, &queue, unbounded());
-            let big = pool.acquire(&pool_desc(4096)).unwrap();
+            let big = pool.acquire(SlotPolicy::Wait, &pool_desc(4096)).unwrap();
             let big_raw = big.buffer().raw();
-            let small = pool.acquire(&pool_desc(1024)).unwrap();
+            let small = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             let small_raw = small.buffer().raw();
             drop((big, small));
-            let picked = pool.acquire(&pool_desc(512)).unwrap();
+            let picked = pool.acquire(SlotPolicy::Wait, &pool_desc(512)).unwrap();
             assert_eq!(picked.buffer().raw(), small_raw);
             drop(picked);
-            let picked = pool.acquire(&pool_desc(2048)).unwrap();
+            let picked = pool.acquire(SlotPolicy::Wait, &pool_desc(2048)).unwrap();
             assert_eq!(picked.buffer().raw(), big_raw);
         });
     }
@@ -662,17 +731,27 @@ mod tests {
     fn pool_requires_kind_and_usage_match() {
         fixture(|device, queue| {
             let pool = BufferPool::new(&device, &queue, unbounded());
-            let first = pool.acquire(&pool_desc(1024)).unwrap();
+            let first = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             let raw = first.buffer().raw();
             drop(first);
             let mut other_usage = pool_desc(512);
             other_usage.usage = BufferUsage::COPY_DST;
-            let other = pool.acquire(&other_usage).unwrap();
+            let other = pool.acquire(SlotPolicy::Wait, &other_usage).unwrap();
             assert_ne!(other.buffer().raw(), raw);
             drop(other);
-            let mut other_kind = pool_desc(512);
-            other_kind.kind = BufferKindDesc::BROADCAST;
-            let other = pool.acquire(&other_kind).unwrap();
+            let other = pool
+                .acquire::<crate::api::BroadcastKind>(
+                    SlotPolicy::Wait,
+                    &BufferDesc {
+                        label: Some("pooled"),
+                        size: std::num::NonZeroU64::new(512).unwrap_or(std::num::NonZeroU64::MIN),
+                        kind: BroadcastKind {
+                            placement: BroadcastPlacement::DeviceLocal,
+                        },
+                        usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+                    },
+                )
+                .unwrap();
             assert_ne!(other.buffer().raw(), raw);
         });
     }
@@ -681,16 +760,21 @@ mod tests {
     fn recording_in_progress_blocks_pool_reuse() {
         fixture(|device, queue| {
             let pool = BufferPool::new(&device, &queue, unbounded());
-            let pooled = pool.acquire(&pool_desc(1024)).unwrap();
+            let pooled = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             let raw = pooled.buffer().raw();
-            let mut encoder = device.create_command_encoder(Some("pooled_use"));
-            encoder.write_buffer(pooled.buffer(), 0, &[0_u8; 4]);
+            let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+                label: Some("pooled_use"),
+            });
+            encoder.write_buffer(
+                &BufferSlice::new(pooled.buffer(), 0, 4).unwrap(),
+                &[0_u8; 4][..],
+            );
             drop(pooled);
-            let other = pool.acquire(&pool_desc(1024)).unwrap();
+            let other = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             assert_ne!(other.buffer().raw(), raw, "unsubmitted recording holds it");
             // Once the recording is dropped, the buffer is reusable.
             drop((encoder, other));
-            let reused = pool.acquire(&pool_desc(1024)).unwrap();
+            let reused = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             assert_eq!(reused.buffer().raw(), raw);
         });
     }
@@ -706,21 +790,21 @@ mod tests {
                     max_count: None,
                 },
             );
-            let first = pool.acquire(&pool_desc(1024)).unwrap();
+            let first = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             let first_raw = first.buffer().raw();
             drop(first);
-            let second = pool.acquire(&pool_desc(1024)).unwrap();
+            let second = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             assert_eq!(second.buffer().raw(), first_raw, "reuse before eviction");
             // Hold two distinct buffers, release both: 2048 retained fits.
-            let third = pool.acquire(&pool_desc(1024)).unwrap();
+            let third = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             drop(second);
             drop(third);
             assert_eq!(pool.stats().retained_bytes, 2048);
             // A third distinct buffer pushes retention over budget; the
             // least recently released (first_raw) is evicted.
-            let a = pool.acquire(&pool_desc(1024)).unwrap();
-            let b = pool.acquire(&pool_desc(1024)).unwrap();
-            let c = pool.acquire(&pool_desc(1024)).unwrap();
+            let a = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
+            let b = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
+            let c = pool.acquire(SlotPolicy::Wait, &pool_desc(1024)).unwrap();
             assert!([a.buffer().raw(), b.buffer().raw()].contains(&first_raw));
             drop(a);
             drop(b);
@@ -743,8 +827,8 @@ mod tests {
                     max_count: Some(1),
                 },
             );
-            let a = pool.acquire(&pool_desc(256)).unwrap();
-            let b = pool.acquire(&pool_desc(256)).unwrap();
+            let a = pool.acquire(SlotPolicy::Wait, &pool_desc(256)).unwrap();
+            let b = pool.acquire(SlotPolicy::Wait, &pool_desc(256)).unwrap();
             drop(a);
             drop(b);
             let stats = pool.stats();

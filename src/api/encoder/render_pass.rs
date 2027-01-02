@@ -7,8 +7,7 @@ mod methods;
 mod tests;
 
 use super::FrameCommandEncoder;
-use super::passes::NoPipeline;
-use crate::api::RenderTarget;
+use crate::api::pipeline::{PassProof, RenderTarget};
 use crate::backend::{BarrierResource, DeclaredUse, RenderCommand};
 use crate::handles::{RenderTargetHandle, TextureHandle};
 use crate::types::{
@@ -17,22 +16,35 @@ use crate::types::{
 };
 use std::marker::PhantomData;
 
-/// One color output; `colors[i]` is pass slot `i` (pipeline `targets[i]`).
-pub struct ColorAttachment<'a, 'd> {
+/// One color output; `colors[i]` is pass slot `i` (pipeline
+/// `targets[i]`). The target's compile-time count `N` matches the
+/// pass descriptor's.
+pub struct ColorAttachment<'d, 'a, const N: usize> {
     /// Destination; all attachments must share one render target.
-    pub target: &'a RenderTarget<'d>,
+    pub target: &'a RenderTarget<'d, N>,
     /// Attachment index in the render target.
     pub index: u32,
+    /// Load operation at pass begin.
     pub load: LoadOp<Color>,
+    /// Store operation at pass end.
     pub store: StoreOp,
 }
 
-pub struct RenderPassDesc<'a, 'd> {
+/// Render pass descriptor with compile-time color count `N`
+/// (1 to [`crate::types::MAX_COLOR_TARGETS`]).
+pub struct RenderPassDesc<'d, 'a, const N: usize> {
+    /// Optional label.
     pub label: Option<&'a str>,
-    /// Color outputs (1 to [`crate::types::MAX_COLOR_TARGETS`]).
-    pub colors: &'a [ColorAttachment<'a, 'd>],
+    /// Color outputs, in pass-slot order.
+    pub colors: &'a [ColorAttachment<'d, 'a, N>; N],
     /// Depth clear value; `None` does not clear.
     pub depth_clear: Option<f32>,
+    /// Attachment-compatibility proof minted by
+    /// `RenderTarget::prove_pipeline`. When present,
+    /// `set_pipeline` validates only proof identity and skips
+    /// the format/sample/depth scan; `None` scans at bind time.
+    /// There is no separate proven entry point.
+    pub proof: Option<PassProof<'d, N>>,
 }
 
 bitflags::bitflags! {
@@ -51,22 +63,21 @@ bitflags::bitflags! {
 /// Render pass; finalized on drop.
 ///
 /// `S` is the pipeline state: `NoPipeline` until `set_pipeline`/`set_mesh_pipeline` consumes
-/// it and returns `Bound<Raster>`/`Bound<Mesh>`, so draws before a
+/// it and returns `BoundDraw<Raster, Sig>`/`BoundDraw<Mesh, Sig>`, so draws before a
 /// pipeline and raster/mesh draw mixing are compile errors.
 #[must_use = "bind the pass to a variable and keep it alive while recording"]
-pub struct FrameRenderPass<'a, 'd, 'f, S = NoPipeline, const N: usize = 0> {
-    pub(super) inner: RenderPassInner<'a, 'd, 'f>,
+pub struct FrameRenderPass<'d, 'f, 'a, S, const N: usize> {
+    pub(super) inner: RenderPassInner<'d, 'f, 'a>,
     pub(super) marker: PhantomData<S>,
 }
 
 /// Ordinary render pass: no frame borrow.
-pub type RenderPass<'a, 'd, S = NoPipeline, const N: usize = 0> =
-    FrameRenderPass<'a, 'd, 'static, S, N>;
+pub type RenderPass<'d, 'a, S, const N: usize> = FrameRenderPass<'d, 'static, 'a, S, N>;
 
-impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
+impl<'d, 'f, 'a, S, const N: usize> FrameRenderPass<'d, 'f, 'a, S, N> {
     /// Move the recording state into a pass of state `T` without
     /// finalizing: the inner state is transferred, not dropped.
-    pub(super) fn transition<T, const M: usize>(self) -> FrameRenderPass<'a, 'd, 'f, T, M> {
+    pub(super) fn transition<T>(self) -> FrameRenderPass<'d, 'f, 'a, T, N> {
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so reading `inner` out
         // moves it exactly once into the returned pass, which owns
@@ -81,7 +92,7 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
 
 /// Recording state shared by every render-pass typestate;
 /// finalized on drop.
-pub(super) struct RenderPassInner<'a, 'd, 'f> {
+pub(super) struct RenderPassInner<'d, 'f, 'a> {
     pub(super) encoder: &'a mut FrameCommandEncoder<'d, 'f>,
     /// `None` only for an invalid pass (no shared target); never recorded.
     pub(super) target: Option<RenderTargetHandle>,
@@ -100,6 +111,9 @@ pub(super) struct RenderPassInner<'a, 'd, 'f> {
     pub(super) declared_uses: Vec<DeclaredUse>,
     /// Expected kind per slot of the current pipeline.
     pub(super) expected: Vec<Option<(ResourceCategory, ResourceAccess)>>,
+    /// Attachment proof from the descriptor, if any: pipeline raw
+    /// handle it was minted for.
+    pub(super) proof_pipeline: Option<crate::handles::PipelineHandle>,
     /// Latest binding set, for declare-miss validation; empty unless enabled.
     pub(super) bound_resources: Vec<BarrierResource>,
     /// Vertex buffer, for declare-miss validation.

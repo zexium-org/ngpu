@@ -4,6 +4,8 @@
 //! [`api`] is the sole public API; implementation modules are crate-private.
 //! Root items besides [`api`] are macros, which must export at crate root.
 
+#![warn(missing_docs)]
+
 extern crate self as ngpu;
 
 pub mod api;

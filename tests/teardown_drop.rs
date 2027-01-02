@@ -10,9 +10,10 @@
 //! which stage never completed; bisect by drop order from there.
 
 use ngpu::api::{
-    BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse,
-    ComputePipeline, ComputePipelineDesc, Device, Instance, MemoryPlacement, NgpuError, Queue,
-    RequestAdapterOptions, ResourceAccess, Result, RuntimeDescriptor, ShaderDesc,
+    AdapterRequestDesc, AnyAccess, AnyCategory, AnySignature, BindlessId, Buffer, BufferDesc,
+    BufferInitDesc, BufferUsage, BufferUse, CommandEncoderDesc, ComputePassDesc, ComputePipeline,
+    ComputePipelineDesc, ComputeStage, Device, Instance, MemoryPlacement, NgpuError, Queue,
+    ResourceAccess, Result, RuntimeDesc, ScatteredKind, ShaderDesc, SlotPolicy,
 };
 
 const GROUP_SIZE: u32 = 64;
@@ -38,11 +39,9 @@ struct Rig<'d> {
 fn with_rig<R>(f: impl for<'d> FnOnce(Rig<'d>) -> R) -> Option<R> {
     let instance = Instance::new().ok()?;
     let adapter = instance
-        .request_adapter(&RequestAdapterOptions::default())
+        .request_adapter(&AdapterRequestDesc::default())
         .ok()?;
-    let runtime = adapter
-        .request_runtime(&RuntimeDescriptor::default())
-        .ok()?;
+    let runtime = adapter.request_runtime(&RuntimeDesc::default()).ok()?;
     Device::with(runtime, |device, queue| {
         f(Rig {
             device,
@@ -53,41 +52,58 @@ fn with_rig<R>(f: impl for<'d> FnOnce(Rig<'d>) -> R) -> Option<R> {
     .ok()
 }
 
-fn storage_buffer<'d>(device: &Device<'d>, words: u32) -> Result<Buffer<'d>> {
+fn storage_buffer<'d>(device: &Device<'d>, words: u32) -> Result<Buffer<'d, ScatteredKind>> {
     let values: Vec<u32> = (0..words).collect();
-    device.create_buffer_init_sync(&BufferInitDesc {
-        label: Some("teardown"),
-        contents: bytemuck::cast_slice(&values),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-            placement: MemoryPlacement::DeviceLocal,
+    device.create_buffer_init_sync(
+        SlotPolicy::Wait,
+        &BufferInitDesc {
+            label: Some("teardown"),
+            contents: bytemuck::cast_slice(&values),
+            kind: ScatteredKind {
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC,
         },
-        usage: BufferUsage::COPY_SRC,
-    })
+    )
 }
 
-fn doubling_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
-    let shader = device.create_compute_shader(&ShaderDesc {
+fn doubling_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d, AnySignature>> {
+    let shader = device.create_shader_as::<ComputeStage>(&ShaderDesc {
         label: Some("double"),
         source: DOUBLE_SHADER,
         gpu_types: &[],
     })?;
-    device.create_compute_pipeline(&ComputePipelineDesc {
-        label: Some("double"),
-        shader: &shader,
-    })
+    device.create_compute_pipeline(
+        (),
+        None,
+        &ComputePipelineDesc {
+            label: Some("double"),
+            shader: &shader,
+        },
+    )
 }
 
-fn read_write_binding<'d>(buffer: &Buffer<'d>) -> Result<BindlessId<'d>> {
+fn read_write_binding<'d>(
+    buffer: &Buffer<'d, ScatteredKind>,
+) -> Result<BindlessId<'d, AnyCategory, AnyAccess>> {
     buffer
         .bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
 }
 
-fn dispatch<'d>(rig: &Rig<'d>, pipeline: &ComputePipeline<'d>, buffer: &Buffer<'d>) -> Result<()> {
-    let mut encoder = rig.device.create_command_encoder(Some("teardown"));
+fn dispatch<'d>(
+    rig: &Rig<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
+    buffer: &Buffer<'d, ScatteredKind>,
+) -> Result<()> {
+    let mut encoder = rig.device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("teardown"),
+    });
     {
-        let mut pass = encoder.begin_compute_pass(Some("double"));
+        let mut pass = encoder.begin_compute_pass(&ComputePassDesc {
+            label: Some("double"),
+        });
         pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
             buffer,
             BufferUse::COMPUTE_STORAGE_WRITE,
@@ -112,15 +128,18 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
     for _ in 0..4 {
         let Some(result) = with_rig(|rig| -> Result<()> {
             let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
-            let scratch = rig.device.create_buffer(&BufferDesc {
-                label: Some("teardown-scratch"),
-                size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
-                kind: BufferKindDesc::Scattered {
-                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                    placement: MemoryPlacement::DeviceLocal,
+            let scratch = rig.device.create_buffer(
+                SlotPolicy::Wait,
+                &BufferDesc {
+                    label: Some("teardown-scratch"),
+                    size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
+                    kind: ScatteredKind {
+                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                        placement: MemoryPlacement::DeviceLocal,
+                    },
+                    usage: BufferUsage::COPY_SRC,
                 },
-                usage: BufferUsage::COPY_SRC,
-            })?;
+            )?;
             let pipeline = doubling_pipeline(&rig.device)?;
 
             // Upload (device-queue path on DX12), dispatch (context queue),
@@ -129,8 +148,14 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
             rig.queue
                 .write_buffer_sync(&scratch, 0, bytemuck::cast_slice(&payload))?;
             dispatch(&rig, &pipeline, &buffer)?;
-            let mut encoder = rig.device.create_command_encoder(Some("teardown-clear"));
-            encoder.clear_buffer(&scratch, 0, None);
+            let mut encoder = rig.device.create_command_encoder(&CommandEncoderDesc {
+                label: Some("teardown-clear"),
+            });
+            encoder.clear_buffer(
+                &ngpu::api::BufferSlice::whole(&scratch)
+                    .try_aligned::<4>()
+                    .unwrap(),
+            );
             let _ = rig.queue.submit([encoder.finish()?])?;
 
             // Resources first, then queue/device/instance, still no wait.

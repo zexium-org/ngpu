@@ -8,11 +8,17 @@ use std::time::Duration;
 /// are separate allocators again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotCategory {
+    /// Scattered (storage) buffer slots.
     Scattered,
+    /// Broadcast (uniform) buffer slots.
     Broadcast,
+    /// Storage-image (UAV) slots.
     StorageImage,
+    /// Sampled-texture (SRV) slots.
     Texture,
+    /// Sampler slots.
     Sampler,
+    /// Acceleration-structure slots.
     Accel,
     /// DX12 unified CBV/SRV/UAV descriptor heap.
     CbvSrvUav,
@@ -24,6 +30,7 @@ pub enum SlotCategory {
 
 impl SlotCategory {
     #[must_use]
+    /// Stable category name for diagnostics.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Scattered => "scattered",
@@ -59,10 +66,13 @@ impl SlotCategory {
     },
     category = category.name()
 )]
+/// Bindless-slot exhaustion with retry hints.
 pub struct SlotExhausted {
+    /// Exhausted slot category.
     pub category: SlotCategory,
     /// Slots the failed creation needed in `category`.
     pub needed: u32,
+    /// Timeline values whose retirement may free slots.
     pub retry_after: Vec<u64>,
 }
 
@@ -138,7 +148,10 @@ pub enum NgpuError {
 
     /// Submission exceeded the caller timeout; may still complete.
     #[error("GPU submission did not complete within {timeout:?}")]
-    SubmitTimeout { timeout: Duration },
+    SubmitTimeout {
+        /// The caller-supplied timeout that elapsed.
+        timeout: Duration,
+    },
 
     /// Invalid API usage or an invalid descriptor/source, with a diagnosis.
     #[error("{0}")]
@@ -180,6 +193,7 @@ impl std::error::Error for BackendErrorSource {
     }
 }
 
+/// Result type for ngpu operations.
 pub type Result<T> = std::result::Result<T, NgpuError>;
 
 impl NgpuError {

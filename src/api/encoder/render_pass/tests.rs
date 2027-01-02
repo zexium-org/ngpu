@@ -3,10 +3,12 @@ mod depth;
 
 use super::super::{CommandEncoder, ResourceUse, TextureUse};
 use super::*;
+use crate::api::signature::AnySignature;
 use crate::api::{
-    ComputePipeline, ComputePipelineDesc, Device, Extent2D, MipLevels, Queue, RenderPipeline,
-    RenderPipelineDesc, RenderTarget, RenderTargetDesc, Result, ShaderDesc, StorageFormat, Texture,
-    TextureDesc, TextureKindDesc,
+    ComputePassDesc, ComputePipeline, ComputePipelineDesc, ComputeStage, Device,
+    DirectInterpolatedKind, Extent2D, MipLevels, Queue, RenderPipeline, RenderPipelineDesc,
+    RenderTarget, RenderTargetDesc, Result, ShaderDesc, SlotPolicy, StorageFormat, Texture,
+    TextureDesc, Unstaged,
 };
 use crate::types::{
     Color, ColorTargetState, PrimitiveTopology, RenderFormat, ResourceAccess, SampleCount,
@@ -16,9 +18,9 @@ use crate::types::{
 pub(super) struct Fixture<'d> {
     pub(super) device: Device<'d>,
     pub(super) queue: Queue<'d>,
-    pub(super) target: RenderTarget<'d>,
-    pub(super) render_pipeline: RenderPipeline<'d>,
-    pub(super) compute_pipeline: ComputePipeline<'d>,
+    pub(super) target: RenderTarget<'d, 1>,
+    pub(super) render_pipeline: RenderPipeline<'d, 1, AnySignature>,
+    pub(super) compute_pipeline: ComputePipeline<'d, AnySignature>,
 }
 
 /// Run `f` with a fresh fixture inside its device's brand.
@@ -38,44 +40,56 @@ pub(super) fn with_fixture_with<R>(
 }
 
 fn build_fixture<'d>(device: Device<'d>, queue: Queue<'d>) -> Result<Fixture<'d>> {
-    let target = device.create_render_target(&RenderTargetDesc {
-        extent: Extent2D::new(
-            crate::types::nonzero_u32::<8>(),
-            crate::types::nonzero_u32::<8>(),
-        ),
-        color_formats: vec![RenderFormat::Rgba8Unorm],
-        depth: None,
-        sample_count: SampleCount::X1,
-    })?;
-    let shader = device.create_shader(&ShaderDesc {
+    let target = device.create_render_target(
+        SlotPolicy::Wait,
+        &RenderTargetDesc {
+            label: None,
+            extent: Extent2D::new(
+                crate::types::nonzero_u32::<8>(),
+                crate::types::nonzero_u32::<8>(),
+            ),
+            color_formats: [RenderFormat::Rgba8Unorm],
+            depth: None,
+            sample_count: SampleCount::X1,
+        },
+    )?;
+    let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
         label: None,
         source: crate::shaders::TRIANGLE,
         gpu_types: &[],
     })?;
-    let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-        vertex: &shader.view()?,
-        fragment: &shader.view()?,
-        vertex_layout: VertexBufferLayout::empty(),
-        topology: PrimitiveTopology::TriangleList,
-        targets: &[ColorTargetState {
-            format: RenderFormat::Rgba8Unorm,
-            ..Default::default()
-        }],
-        depth_stencil: None,
-        sample_count: SampleCount::X1,
-    })?;
+    let render_pipeline = device.create_render_pipeline(
+        None,
+        &RenderPipelineDesc {
+            label: None,
+            vertex: &shader.stage()?,
+            fragment: &shader.stage()?,
+            vertex_layout: VertexBufferLayout::empty(),
+            topology: PrimitiveTopology::TriangleList,
+            targets: [ColorTargetState {
+                format: RenderFormat::Rgba8Unorm,
+                ..Default::default()
+            }],
+            depth_stencil: None,
+            sample_count: SampleCount::X1,
+        },
+    )?;
     // Pipeline matching the sampled id kind (Texture); mip generation
     // (StorageImage x2) would now fail kind validation.
-    let compute_shader = device.create_compute_shader(&ShaderDesc {
+    let compute_shader = device.create_shader_as::<ComputeStage>(&ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
                  void cs_main(Interpolated<float4> tex, ThreadId id) {}",
         gpu_types: &[],
     })?;
-    let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
-        label: None,
-        shader: &compute_shader,
-    })?;
+    let compute_pipeline = device.create_compute_pipeline(
+        (),
+        None,
+        &ComputePipelineDesc {
+            label: None,
+            shader: &compute_shader,
+        },
+    )?;
     Ok(Fixture {
         device,
         queue,
@@ -85,28 +99,31 @@ fn build_fixture<'d>(device: Device<'d>, queue: Queue<'d>) -> Result<Fixture<'d>
     })
 }
 
-pub(super) fn texture<'d>(device: &Device<'d>) -> Result<Texture<'d>> {
-    device.create_texture(&TextureDesc {
-        label: None,
-        extent: Extent2D::new(
-            crate::types::nonzero_u32::<8>(),
-            crate::types::nonzero_u32::<8>(),
-        ),
-        kind: TextureKindDesc::DirectInterpolated {
-            format: StorageFormat::Rgba8Unorm,
+pub(super) fn texture<'d>(device: &Device<'d>) -> Result<Texture<'d, DirectInterpolatedKind>> {
+    device.create_texture(
+        SlotPolicy::Wait,
+        &TextureDesc {
+            label: None,
+            extent: Extent2D::new(
+                crate::types::nonzero_u32::<8>(),
+                crate::types::nonzero_u32::<8>(),
+            ),
+            kind: DirectInterpolatedKind {
+                format: StorageFormat::Rgba8Unorm,
+            },
+            flags: TextureFlags::empty(),
+            mip_levels: MipLevels::ONE,
         },
-        flags: TextureFlags::empty(),
-        mip_levels: MipLevels::ONE,
-    })
+    )
 }
 
 impl<'d> Fixture<'d> {
     /// Record a one-draw pass, optionally declaring/binding sampled use.
-    pub(super) fn record_draw(
+    pub(super) fn record_draw<K: crate::api::TextureKindMarker>(
         &self,
         encoder: &mut CommandEncoder<'d>,
-        declared: Option<&Texture<'d>>,
-        bound: Option<&Texture<'d>>,
+        declared: Option<&Texture<'d, K>>,
+        bound: Option<&Texture<'d, K>>,
     ) {
         let colors = [ColorAttachment {
             target: &self.target,
@@ -118,6 +135,7 @@ impl<'d> Fixture<'d> {
             label: None,
             colors: &colors,
             depth_clear: None,
+            proof: None,
         };
         let pass = encoder.begin_render_pass(&desc);
         let mut pass = pass.set_pipeline(&self.render_pipeline);
@@ -139,13 +157,13 @@ impl<'d> Fixture<'d> {
         );
     }
 
-    pub(super) fn record_dispatch(
+    pub(super) fn record_dispatch<K: crate::api::TextureKindMarker>(
         &self,
         encoder: &mut CommandEncoder<'d>,
-        declared: Option<(&Texture<'d>, TextureUse)>,
-        bound: Option<&Texture<'d>>,
+        declared: Option<(&Texture<'d, K>, TextureUse)>,
+        bound: Option<&Texture<'d, K>>,
     ) {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(&self.compute_pipeline);
         if let Some((texture, usage)) = declared {
             pass.declare_uses(&[ResourceUse::texture(texture, usage)]);

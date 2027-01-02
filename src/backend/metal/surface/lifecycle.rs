@@ -17,7 +17,7 @@ pub(in crate::backend::metal) fn create(
     device_handle: DeviceHandle,
     window: &dyn HasWindowHandle,
     _display: &dyn HasDisplayHandle,
-    config: &crate::types::SurfaceConfig,
+    config: &crate::types::SurfaceDesc<'_>,
 ) -> Result<SurfaceHandle> {
     anyhow::ensure!(
         config.depth_format.is_none(),

@@ -14,6 +14,7 @@ macro_rules! tracy_zone {
     }};
 }
 
+/// Mark a CPU profiling zone that lasts until the binding is dropped.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! tracy_zone {
@@ -36,6 +37,7 @@ macro_rules! tracy_frame_mark {
     };
 }
 
+/// Mark the end of the main frame (Tracy's primary frame counter).
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! tracy_frame_mark {
@@ -51,6 +53,7 @@ macro_rules! tracy_plot {
     };
 }
 
+/// Plot a named numeric value over time in Tracy's plot view.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! tracy_plot {

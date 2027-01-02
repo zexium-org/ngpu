@@ -17,6 +17,8 @@ pub(super) struct MockBuffer {
     /// Persistently CPU-readable; no bindless slot.
     pub(super) is_withdraw_staging: bool,
     pub(super) texture_copy_footprint: Option<crate::backend::TextureCopyFootprint>,
+    /// Last `set_buffer_debug_name`, recorded for tests/diagnostics.
+    pub(super) debug_name: Option<String>,
 }
 
 #[expect(dead_code)]
@@ -96,8 +98,10 @@ impl MockTexture {
 pub(super) struct MockSampler {
     pub(super) device_handle: DeviceHandle,
     #[expect(dead_code)]
-    pub(super) desc: SamplerDesc,
+    pub(super) desc: SamplerDesc<'static>,
     pub(super) bindless_index: u32,
+    /// Last `set_sampler_debug_name`, recorded for tests/diagnostics.
+    pub(super) debug_name: Option<String>,
 }
 
 #[cfg(feature = "graphics")]
@@ -113,4 +117,6 @@ pub(super) struct MockSurface {
     pub(super) current_image: Option<u32>,
     pub(super) current_texture_handle: Option<TextureHandle>,
     pub(super) pending_frame_compute: Vec<GpuCommand>,
+    /// Last `set_surface_debug_name`, recorded for tests/diagnostics.
+    pub(super) debug_name: Option<String>,
 }

@@ -1,5 +1,5 @@
 use super::extract::specialization_macro_stem;
-use super::types::{EntryDef, Param, ParamItem, ParamKind, Stage, find_all_entries};
+use super::types::{EntryDef, Param, ParamItem, ParamKind, Stage};
 use std::ops::Range;
 
 /// Name of the preprocessor macro that supplies scalar user slot `slot` of `entry_fn_name`.
@@ -15,23 +15,6 @@ pub fn scalar_specialization_macro(entry_fn_name: &str, slot: u32) -> String {
         "_NGPU_SPEC_{}_UW{slot}",
         specialization_macro_stem(entry_fn_name)
     )
-}
-
-/// User function name of the `[ngpu_compute]` entry when `source` declares exactly one.
-///
-/// Callers that want to define [`scalar_specialization_macro`] for a compute pipeline need
-/// the entry the macro is scoped to; with zero or several compute entries there is no
-/// single answer and the caller should not specialize.
-#[must_use]
-pub fn single_compute_entry_name(source: &str) -> Option<String> {
-    let mut compute = find_all_entries(source)
-        .into_iter()
-        .filter(|e| e.stage == Stage::Compute);
-    let first = compute.next()?;
-    if compute.next().is_some() {
-        return None;
-    }
-    Some(first.fn_name)
 }
 
 pub(super) fn ngpu_callee_name(entry: &EntryDef) -> String {
@@ -120,6 +103,7 @@ pub(super) fn apply_entry_transforms(source: &mut String, entry: &EntryDef) {
 }
 
 /// Match WebGPU graphics wrappers: user `Scattered<T>` params become `BufRO<T>`.
+#[cfg(test)]
 pub(super) fn rewrite_graphics_scattered_as_bufro(source: &mut String, entries: &[&EntryDef]) {
     for entry in entries {
         for item in &entry.params {

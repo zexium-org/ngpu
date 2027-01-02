@@ -4,15 +4,65 @@ use bytemuck::cast_slice;
 use common::{Gpu, with_gpu};
 use ngpu::api::builtins;
 use ngpu::api::{
-    BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, Color, ColorAttachment,
-    ColorTargetState, CompareFunction, DepthFormat, DepthStencilState, DepthWrite, Extent2D,
-    LoadOp, MemoryPlacement, NgpuError, PrimitiveTopology, RenderFormat, RenderPassDesc,
-    RenderPipelineDesc, RenderTargetDesc, Result, SampleCount, ShaderDesc, StoreOp, Vertex2D,
+    Buffer, BufferDesc, BufferInitDesc, BufferUsage, Color, ColorAttachment, ColorTargetState,
+    CommandEncoderDesc, CompareFunction, DepthFormat, DepthStencilState, DepthWrite, Device,
+    Extent2D, LoadOp, MemoryPlacement, NgpuError, PrimitiveTopology, RenderFormat, RenderPassDesc,
+    RenderPipelineDesc, RenderTarget, RenderTargetDesc, Result, SampleCount, ScatteredKind,
+    ShaderDesc, SlotPolicy, StoreOp, Unstaged, Vertex2D,
 };
 
 const SIZE: u32 = 4;
 const SCISSOR: [u32; 4] = [1, 2, 2, 1];
 const BLACK: Color = Color::from_rgb(0, 0, 0);
+
+fn create_target_and_depth<'d>(
+    device: &Device<'d>,
+) -> Result<(RenderTarget<'d, 1>, Buffer<'d, ScatteredKind>, u32)> {
+    let target = device.create_render_target(
+        SlotPolicy::Wait,
+        &RenderTargetDesc {
+            label: None,
+            extent: Extent2D::new(
+                ngpu::api::nonzero_u32::<SIZE>(),
+                ngpu::api::nonzero_u32::<SIZE>(),
+            ),
+            color_formats: [RenderFormat::Rgba8Unorm],
+            depth: Some(DepthFormat::Depth32Float),
+            sample_count: SampleCount::X1,
+        },
+    )?;
+    let row = target.depth_row_bytes();
+    let depth = device.create_buffer(
+        SlotPolicy::Wait,
+        &BufferDesc {
+            label: Some("depth"),
+            size: std::num::NonZeroU64::new(u64::from(row * SIZE))
+                .unwrap_or(std::num::NonZeroU64::MIN),
+            kind: ScatteredKind {
+                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+        },
+    )?;
+    Ok((target, depth, row))
+}
+
+fn check_scissored_depth(words: &[f32], row_words: usize) -> Result<()> {
+    let [left, top, width, height] = SCISSOR;
+    for (y, line) in (0..SIZE).zip(words.chunks_exact(row_words)) {
+        for (x, &value) in (0..SIZE).zip(line) {
+            let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+            let written = value < 0.5;
+            if written != inside {
+                return Err(NgpuError::Validation(format!(
+                    "depth at ({x}, {y}) is {value}, inside scissor: {inside}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A full screen draw limited by a scissor writes depth only inside it, and the
 /// depth copy returns those values row by row.
@@ -20,60 +70,50 @@ const BLACK: Color = Color::from_rgb(0, 0, 0);
 fn scissored_depth_is_read_back() -> Result<()> {
     with_gpu(|gpu, _adapter_name| -> Result<()> {
         let Gpu { device, queue, .. } = gpu;
-        let shader = device.create_shader(&ShaderDesc {
+        let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("depth_scissor"),
             source: builtins::VERTEX_COLOR_2D,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader.view()?,
-            fragment: &shader.view()?,
-            vertex_layout: Vertex2D::layout(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: RenderFormat::Rgba8Unorm,
-                ..Default::default()
-            }],
-            depth_stencil: Some(DepthStencilState {
-                format: DepthFormat::Depth32Float,
-                depth_write: DepthWrite::Enabled,
-                depth_compare: CompareFunction::LessEqual,
-            }),
-            sample_count: SampleCount::X1,
-        })?;
+        let pipeline = device.create_render_pipeline::<ngpu::api::AnySignature, _>(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &shader.stage()?,
+                fragment: &shader.stage()?,
+                vertex_layout: Vertex2D::layout(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: RenderFormat::Rgba8Unorm,
+                    ..Default::default()
+                }],
+                depth_stencil: Some(DepthStencilState {
+                    format: DepthFormat::Depth32Float,
+                    depth_write: DepthWrite::Enabled,
+                    depth_compare: CompareFunction::LessEqual,
+                }),
+                sample_count: SampleCount::X1,
+            },
+        )?;
         let corner = |x, y| Vertex2D::new(x, y, BLACK);
         let vertices = [corner(-1.0, -1.0), corner(3.0, -1.0), corner(-1.0, 3.0)];
-        let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
-            label: Some("fullscreen"),
-            contents: cast_slice(&vertices),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-                placement: MemoryPlacement::DeviceLocal,
+        let vertex_buffer = device.create_buffer_init_sync(
+            SlotPolicy::Wait,
+            &BufferInitDesc {
+                label: Some("fullscreen"),
+                contents: cast_slice(&vertices),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })?;
-        let target = device.create_render_target(&RenderTargetDesc {
-            extent: Extent2D::new(
-                ngpu::api::nonzero_u32::<SIZE>(),
-                ngpu::api::nonzero_u32::<SIZE>(),
-            ),
-            color_formats: vec![RenderFormat::Rgba8Unorm],
-            depth: Some(DepthFormat::Depth32Float),
-            sample_count: SampleCount::X1,
-        })?;
-        let row = target.depth_row_bytes();
-        let depth = device.create_buffer(&BufferDesc {
-            label: Some("depth"),
-            size: std::num::NonZeroU64::new(u64::from(row * SIZE))
-                .unwrap_or(std::num::NonZeroU64::MIN),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                placement: MemoryPlacement::DeviceLocal,
-            },
-            usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
-        })?;
+        )?;
+        let (target, depth, row) = create_target_and_depth(&device)?;
 
-        let mut encoder = device.create_command_encoder(Some("depth_scissor"));
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("depth_scissor"),
+        });
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("depth_scissor"),
@@ -84,6 +124,7 @@ fn scissored_depth_is_read_back() -> Result<()> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: Some(1.0),
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_vertex_buffer(&vertex_buffer, 0);
@@ -98,24 +139,13 @@ fn scissored_depth_is_read_back() -> Result<()> {
                 ngpu::api::DrawRange::count(1),
             );
         }
-        encoder.copy_render_target_depth_to_buffer(&target, &depth);
+        encoder.copy_render_target_depth_to_buffer(&target, &ngpu::api::BufferSlice::whole(&depth));
         let _ = queue.submit([encoder.finish()?])?;
 
         let row_words = (row / 4) as usize;
         let mut words = vec![0_f32; row_words * SIZE as usize];
         queue.read_buffer(&depth, 0, bytemuck::cast_slice_mut(&mut words))?;
-        let [left, top, width, height] = SCISSOR;
-        for (y, line) in (0..SIZE).zip(words.chunks_exact(row_words)) {
-            for (x, &value) in (0..SIZE).zip(line) {
-                let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
-                let written = value < 0.5;
-                if written != inside {
-                    return Err(NgpuError::Validation(format!(
-                        "depth at ({x}, {y}) is {value}, inside scissor: {inside}"
-                    )));
-                }
-            }
-        }
+        check_scissored_depth(&words, row_words)?;
         Ok(())
     })
     .transpose()?;

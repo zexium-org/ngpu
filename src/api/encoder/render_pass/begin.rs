@@ -1,26 +1,26 @@
 use super::super::FrameCommandEncoder;
 use super::super::passes::NoPipeline;
 use super::{ColorAttachment, FrameRenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
-use crate::api::pipeline::{PassProof, RenderTargetN};
 use crate::backend::RenderCommand;
 use crate::handles::{RenderTargetHandle, TextureHandle};
 use crate::types::{ColorPassOps, MAX_COLOR_TARGETS, SampleCount, TextureFormat};
 
 /// Validate the descriptor; return shared target handle and slot formats.
-fn validate_colors(
-    colors: &[ColorAttachment<'_, '_>],
+fn validate_colors<const N: usize>(
+    colors: &[ColorAttachment<'_, '_, N>; N],
 ) -> Result<(RenderTargetHandle, Vec<TextureFormat>), String> {
-    let first = colors
-        .first()
-        .ok_or("render pass requires at least one color attachment")?;
-    if colors.len() > MAX_COLOR_TARGETS {
+    if N == 0 {
+        return Err("render pass requires at least one color attachment".to_owned());
+    }
+    if N > MAX_COLOR_TARGETS {
         return Err(format!(
             "render pass supports at most {MAX_COLOR_TARGETS} color attachments"
         ));
     }
+    let first = &colors[0];
     let target = first.target.raw();
     let mut used = 0_u32;
-    let mut formats = Vec::with_capacity(colors.len());
+    let mut formats = Vec::with_capacity(N);
     for attachment in colors {
         if attachment.target.raw() != target {
             return Err("all color attachments must belong to one render target".to_owned());
@@ -43,18 +43,35 @@ fn validate_colors(
 }
 
 impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
-    /// Begin a render pass; dropping it finalizes the pass.
-    pub fn begin_render_pass(
+    /// Begin a render pass over a target with exactly `N` color
+    /// attachments; dropping it finalizes the pass. When
+    /// `desc.proof` is present it must have been minted for this
+    /// target with the attachments in index order, and
+    /// `set_pipeline` then skips the compatibility scan.
+    pub fn begin_render_pass<const N: usize>(
         &mut self,
-        desc: &RenderPassDesc<'_, 'd>,
-    ) -> FrameRenderPass<'_, 'd, 'f, super::super::passes::NoPipeline, 0> {
+        desc: &RenderPassDesc<'d, '_, N>,
+    ) -> FrameRenderPass<'d, 'f, '_, NoPipeline, N> {
         tracing::trace!(label = ?desc.label, "begin render pass");
+        if let Some(proof) = &desc.proof {
+            // The proof binds target+pipeline specs in attachment
+            // order; the pass must present the same attachments in
+            // the same order, or pipeline target i would draw into
+            // attachment j.
+            let ordered = desc.colors.iter().enumerate().all(|(slot, color)| {
+                color.index == u32::try_from(slot).unwrap_or(u32::MAX)
+                    && color.target.raw() == proof.target_raw
+            });
+            if !ordered {
+                self.fail_validation(
+                    "proven pass attachments must be the proof target in index order",
+                );
+            }
+        }
         let validated = validate_colors(desc.colors);
         let (target, slot_formats, attachments, valid) = match validated {
             Ok((target, formats)) => {
-                if let Some(first) = desc.colors.first() {
-                    self.hold(first.target.keepalive());
-                }
+                self.hold(desc.colors[0].target.keepalive());
                 // Resolve attachment handles for barrier derivation; an unresolvable
                 // attachment would leave later declared reads without barriers, so it
                 // is a validation error.
@@ -91,28 +108,21 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
                 store: attachment.store,
             })
             .collect();
-        let sample_count = desc
-            .colors
-            .first()
-            .map_or(SampleCount::X1, |first| first.target.sample_count());
+        let first = desc.colors.first();
+        let sample_count = first.map_or(SampleCount::X1, |first| first.target.sample_count());
         // Depth belongs to the target and is always attached (load clear or
         // existing contents, store always Store).
         let mut state = RenderPassState::empty();
         state.set(
             RenderPassState::HAS_DEPTH,
-            desc.colors
-                .first()
-                .is_some_and(|first| first.target.depth_format().is_some()),
+            first.is_some_and(|first| first.target.depth_format().is_some()),
         );
         state.set(RenderPassState::DEPTH_CLEAR, desc.depth_clear.is_some());
         state.set(RenderPassState::VALID, valid);
         FrameRenderPass {
             marker: std::marker::PhantomData,
             inner: RenderPassInner {
-                depth_format: desc
-                    .colors
-                    .first()
-                    .and_then(|first| first.target.depth_format()),
+                depth_format: first.and_then(|first| first.target.depth_format()),
                 sample_count,
                 encoder: self,
                 target,
@@ -124,44 +134,12 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
                 staged_uses: Vec::new(),
                 declared_uses: Vec::new(),
                 expected: Vec::new(),
+                proof_pipeline: desc.proof.map(|proof| proof.pipeline_raw),
                 bound_resources: Vec::new(),
                 vertex_buffer: None,
                 index_buffer: None,
                 bound_union: Vec::new(),
             },
         }
-    }
-
-    /// Begin a pass over a proven target with exactly `N` color
-    /// attachments. Attachment count is compile-time; attachment
-    /// indices and the proof's target identity still validate.
-    /// Pair with `set_pipeline_proven` to skip the format, sample,
-    /// and depth scan (checked once when the proof was minted).
-    pub fn begin_render_pass_proven<const N: usize>(
-        &mut self,
-        target: &RenderTargetN<'d, N>,
-        colors: &[ColorAttachment<'_, 'd>; N],
-        depth_clear: Option<f32>,
-        proof: &PassProof<'d, N>,
-    ) -> FrameRenderPass<'_, 'd, 'f, NoPipeline, N> {
-        if proof.target_raw != target.as_erased().raw() {
-            self.fail_validation("pass proof was minted for a different render target");
-        }
-        // The proof binds target+pipeline specs in attachment order;
-        // the pass must present the same attachments in the same
-        // order, or pipeline target i would draw into attachment j.
-        let ordered = colors.iter().enumerate().all(|(slot, color)| {
-            color.index == u32::try_from(slot).unwrap_or(u32::MAX)
-                && color.target.raw() == proof.target_raw
-        });
-        if !ordered {
-            self.fail_validation("proven pass attachments must be the proof target in index order");
-        }
-        let pass = self.begin_render_pass(&RenderPassDesc {
-            label: None,
-            colors,
-            depth_clear,
-        });
-        pass.transition()
     }
 }

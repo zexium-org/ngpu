@@ -1,7 +1,12 @@
 use super::super::super::Result;
 use super::super::*;
 use super::{buffer, record_binding, scattered_pipeline, with_device, with_device_with};
-use crate::api::{BufferDesc, BufferKindDesc, BufferUsage};
+use crate::api::BufferSlice;
+use crate::api::{
+    BlasDesc, BroadcastKind, BufferDesc, BufferUsage, CommandEncoderDesc, ComputePassDesc,
+    SlotPolicy, TlasDesc,
+};
+use crate::types::BroadcastPlacement;
 use crate::types::{ResourceAccess, ResourceCategory};
 
 #[test]
@@ -16,12 +21,17 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
         let _ = record_binding(&device, &pipeline, id)?;
 
         // Broadcast (CBV) into a Scattered slot is a kind mismatch.
-        let broadcast = device.create_buffer(&BufferDesc {
-            label: None,
-            size: crate::types::nonzero_u64::<64>(),
-            kind: BufferKindDesc::BROADCAST,
-            usage: BufferUsage::empty(),
-        })?;
+        let broadcast = device.create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: None,
+                size: crate::types::nonzero_u64::<64>(),
+                kind: BroadcastKind {
+                    placement: BroadcastPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
+            },
+        )?;
         let wrong = broadcast
             .bindless_id(ResourceAccess::Read)
             .expect("broadcast bindless id");
@@ -48,7 +58,8 @@ fn set_bindings_accepts_valid_id_and_rejects_wrong_kind() -> Result<()> {
         );
 
         // Same for samplers.
-        let sampler = device.create_sampler(&crate::types::SamplerDesc::default())?;
+        let sampler =
+            device.create_sampler(SlotPolicy::Wait, &crate::types::SamplerDesc::default())?;
         let wrong = sampler
             .bindless_id()
             .expect("sampler bindless id")
@@ -74,9 +85,9 @@ fn declare_miss_partial_declaration_is_validation_error() -> Result<()> {
                         .expect("bindless id")
                 })
                 .collect();
-            let mut encoder = device.create_command_encoder(None);
+            let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
             {
-                let pass = encoder.begin_compute_pass(None);
+                let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
                 let mut pass = pass.set_pipeline(&pipeline);
                 pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
                 if declared > 0 {
@@ -127,9 +138,9 @@ fn declare_miss_bound_set_persists_across_dispatches() -> Result<()> {
                 b.bindless_id(ResourceAccess::ReadWrite)
                     .expect("b bindless id"),
             ];
-            let mut encoder = device.create_command_encoder(None);
+            let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
             {
-                let pass = encoder.begin_compute_pass(None);
+                let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
                 let mut pass = pass.set_pipeline(&pipeline);
                 pass.set_bindings(&ids, crate::types::PushWords::EMPTY);
                 pass.declare_uses(&[
@@ -167,9 +178,10 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
                 .bindless_id(ResourceAccess::ReadWrite)
                 .expect("data bindless id");
             let record = |declare_args: bool| -> Result<()> {
-                let mut encoder = device.create_command_encoder(None);
+                let mut encoder =
+                    device.create_command_encoder(&CommandEncoderDesc { label: None });
                 {
-                    let pass = encoder.begin_compute_pass(None);
+                    let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
                     let mut pass = pass.set_pipeline(&pipeline);
                     pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
                     let mut uses =
@@ -178,7 +190,9 @@ fn declare_miss_indirect_buffer_must_be_declared() -> Result<()> {
                         uses.push(ResourceUse::buffer(&args, BufferUse::INDIRECT_READ));
                     }
                     pass.declare_uses(&uses);
-                    pass.dispatch_workgroups_indirect(&args, 0);
+                    pass.dispatch_workgroups_indirect(
+                        &BufferSlice::whole(&args).try_aligned::<4>().unwrap(),
+                    );
                 }
                 encoder.finish().map(|_| ())
             };
@@ -198,9 +212,9 @@ fn user_words_at_limit_are_accepted() -> Result<()> {
             .bindless_id(ResourceAccess::ReadWrite)
             .expect("scattered bindless id");
         for push_only in [false, true] {
-            let mut encoder = device.create_command_encoder(None);
+            let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
             {
-                let pass = encoder.begin_compute_pass(None);
+                let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
                 let mut pass = pass.set_pipeline(&pipeline);
                 if push_only {
                     pass.set_push_constants(crate::types::PushWords::new([0; 8]));
@@ -233,57 +247,74 @@ fn dispatch_dimension_limit_is_typed() {
 fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
     with_device(|device| -> Result<()> {
         let vertices = buffer(&device, 36)?;
-        let accel = device.require_accel().expect("mock device supports accel");
+        let accel = device
+            .capability_accel()
+            .expect("mock device supports accel");
         let blas = device.create_blas(
+            SlotPolicy::Wait,
             accel,
-            crate::types::nonzero_u32::<1>(),
-            crate::types::nonzero_u32::<3>(),
-            12,
+            &BlasDesc {
+                label: None,
+                max_triangles: crate::types::nonzero_u32::<1>(),
+                max_vertices: crate::types::nonzero_u32::<3>(),
+                vertex_stride: 12,
+            },
         )?;
-        // Unbuilt: no bindless id, and a TLAS build referencing it fails.
-        assert!(blas.bindless_id().is_none());
-        let tlas = device.create_tlas(accel, crate::types::nonzero_u32::<1>())?;
-        let mut encoder = device.create_command_encoder(None);
-        encoder.build_acceleration_structure(&AccelBuild::Tlas {
-            dest: &tlas,
-            instances: &[crate::api::AccelInstance {
-                blas: &blas,
-                transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-                mask: 0xFF,
-                custom_index: crate::api::InstanceCustomIndex::ZERO,
-            }],
-        });
+        // Unbuilt BLAS has no bindless_id and cannot be instanced:
+        // both are type-level absences, not runtime checks. Empty
+        // TLAS instances are rejected and return the dest.
+        let tlas = device.create_tlas(
+            SlotPolicy::Wait,
+            accel,
+            &TlasDesc {
+                label: None,
+                max_instances: crate::types::nonzero_u32::<1>(),
+            },
+        )?;
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        let tlas = encoder
+            .build_tlas(tlas, &[])
+            .expect_err("empty instances rejected");
         assert!(encoder.finish().is_err());
 
-        // Out-of-range geometry (4 vertices need 48 bytes) fails; the tight
-        // 3-vertex range passes and marks the BLAS built.
-        let mut encoder = device.create_command_encoder(None);
-        encoder.build_acceleration_structure(&AccelBuild::Blas {
-            dest: &blas,
+        // Out-of-range geometry (4 vertices need 48 bytes) fails and
+        // returns the unbuilt BLAS; the tight 3-vertex range passes.
+        let geometry = |vertex_count| crate::api::BlasGeometry {
             vertex_buffer: &vertices,
             vertex_offset: 0,
-            vertex_count: 4,
+            vertex_count,
             vertex_stride: 12,
-            index_buffer: None,
+            index_buffer: None::<&crate::api::Buffer<'_, crate::api::ScatteredKind>>,
             index_offset: 0,
             index_count: 0,
-        });
+        };
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        let blas = encoder
+            .build_blas(blas, &geometry(4))
+            .expect_err("out-of-range geometry rejected");
         assert!(encoder.finish().is_err());
-        assert!(blas.bindless_id().is_none());
 
-        let mut encoder = device.create_command_encoder(None);
-        encoder.build_acceleration_structure(&AccelBuild::Blas {
-            dest: &blas,
-            vertex_buffer: &vertices,
-            vertex_offset: 0,
-            vertex_count: 3,
-            vertex_stride: 12,
-            index_buffer: None,
-            index_offset: 0,
-            index_count: 0,
-        });
-        let _ = encoder.finish()?;
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        let blas = encoder
+            .build_blas(blas, &geometry(3))
+            .expect("tight geometry builds");
         assert!(blas.bindless_id().is_some());
+        let _ = encoder.finish()?;
+
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        let tlas = encoder
+            .build_tlas(
+                tlas,
+                &[crate::api::AccelInstance {
+                    blas: &blas,
+                    transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    mask: 0xFF,
+                    custom_index: crate::api::InstanceCustomIndex::ZERO,
+                }],
+            )
+            .expect("built instance builds");
+        assert!(tlas.bindless_id().is_some());
+        let _ = encoder.finish()?;
         Ok(())
     })
 }

@@ -277,6 +277,7 @@ impl MockBackend {
                 flags,
                 is_withdraw_staging: false,
                 texture_copy_footprint: None,
+                debug_name: None,
             },
         );
 
@@ -332,6 +333,7 @@ impl MockBackend {
                 flags: BufferFlags::empty(),
                 is_withdraw_staging: true,
                 texture_copy_footprint: None,
+                debug_name: None,
             },
         );
         Ok(handle)
@@ -377,6 +379,7 @@ impl MockBackend {
                 flags: BufferFlags::empty(),
                 is_withdraw_staging: true,
                 texture_copy_footprint: Some(layout),
+                debug_name: None,
             },
         );
         Ok(handle)

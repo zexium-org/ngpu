@@ -3,9 +3,6 @@ use crate::checked::sat_u32;
 use std::ffi::c_void;
 use std::os::raw::c_char;
 
-/// Opaque session handle (deprecated C API)
-pub type SlangSession = c_void;
-
 /// Opaque global session handle (COM interface)
 pub type IGlobalSession = c_void;
 
@@ -58,51 +55,8 @@ impl Default for TargetDesc {
     }
 }
 
-/// `slang::CompilerOptionValue` — one option value for [`CompilerOptionEntry`].
-#[repr(C)]
-#[derive(Debug, Clone)]
-pub struct CompilerOptionValue {
-    /// `CompilerOptionValueKind`: 0 = Int, 1 = String.
-    pub kind: i32,
-    pub int_value0: i32,
-    pub int_value1: i32,
-    pub string_value0: *const c_char,
-    pub string_value1: *const c_char,
-}
-
-/// `slang::CompilerOptionEntry` — session/target-level compiler option
-/// (`SessionDesc::compilerOptionEntries`).
-#[repr(C)]
-#[derive(Debug, Clone)]
-pub struct CompilerOptionEntry {
-    /// `CompilerOptionName` discriminant.
-    pub name: i32,
-    pub value: CompilerOptionValue,
-}
-
-impl CompilerOptionEntry {
-    #[must_use]
-    pub const fn int(name: i32, value: i32) -> Self {
-        Self {
-            name,
-            value: CompilerOptionValue {
-                kind: 0,
-                int_value0: value,
-                int_value1: 0,
-                string_value0: std::ptr::null(),
-                string_value1: std::ptr::null(),
-            },
-        }
-    }
-}
-
-/// `CompilerOptionName::DebugInformation` (intValue0: `SlangDebugInfoLevel`).
-pub const COMPILER_OPTION_DEBUG_INFORMATION: i32 = 44;
-
-/// Slang matrix layout modes (matches `SlangMatrixLayoutMode` enum in slang.h).
-/// Controls how `float4x4` in constant buffers is interpreted in memory.
-pub const SLANG_MATRIX_LAYOUT_MODE_UNKNOWN: i32 = 0;
-pub const SLANG_MATRIX_LAYOUT_ROW_MAJOR: i32 = 1;
+/// Slang matrix layout mode (matches `SlangMatrixLayoutMode` in slang.h):
+/// `float4x4` in constant buffers is column-major in memory.
 pub const SLANG_MATRIX_LAYOUT_COLUMN_MAJOR: i32 = 2;
 
 /// Session description for creating sessions with options.

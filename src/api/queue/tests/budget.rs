@@ -52,9 +52,12 @@ fn budget(max_submissions: u32, max_bytes: Option<u64>) -> InFlightBudget {
     }
 }
 
-fn write_payload<'d>(device: &Device<'d>, target: &Buffer<'d>) -> Result<CommandBuffer<'d>> {
-    let mut encoder = device.create_command_encoder(None);
-    encoder.write_buffer(target, 0, &[7u8; 64]);
+fn write_payload<'d>(
+    device: &Device<'d>,
+    target: &Buffer<'d, ScatteredKind>,
+) -> Result<CommandBuffer<'d>> {
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+    encoder.write_buffer(&BufferSlice::whole(target), &[7u8; 64][..]);
     encoder.finish()
 }
 

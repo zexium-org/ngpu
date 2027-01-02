@@ -1,7 +1,7 @@
 use super::*;
 use crate::backend::mock::MockBackend;
 use crate::runtime::Runtime;
-use crate::shader::ShaderModule;
+use crate::shader::{FragmentStage, MeshStage, ShaderModule, Unstaged, VertexStage};
 use crate::types::{
     Blend, BlendState, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState,
     DepthWrite, PrimitiveTopology, RenderFormat,
@@ -11,7 +11,7 @@ fn create_test_device() -> Runtime {
     Runtime::from_backend(Box::new(MockBackend::new())).unwrap()
 }
 
-fn create_test_shader(device: &Runtime) -> ShaderModule<'static> {
+fn create_test_shader(device: &Runtime) -> ShaderModule<'static, Unstaged> {
     ShaderModule::from_slang(
         device,
         r#"
@@ -62,8 +62,8 @@ fn test_simple_pipeline_creation() {
 
     let pipeline = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc::default(),
     )
     .unwrap();
@@ -79,8 +79,8 @@ fn test_pipeline_with_blend() {
     for depth_stencil in [None, Some(DepthStencilState::default())] {
         let pipeline = RenderPipeline::new(
             &device,
-            &shader.view().unwrap(),
-            &shader.view().unwrap(),
+            &shader.stage::<VertexStage>().unwrap(),
+            &shader.stage::<FragmentStage>().unwrap(),
             &RenderPipelineDesc {
                 depth_stencil,
                 targets: vec![ColorTargetState {
@@ -103,8 +103,8 @@ fn test_pipeline_with_custom_format() {
 
     let pipeline = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc {
             targets: vec![ColorTargetState {
                 format: RenderFormat::Bgra8UnormSrgb,
@@ -125,8 +125,8 @@ fn test_pipeline_with_topology() {
 
     let pipeline = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc {
             topology: PrimitiveTopology::LineList,
             ..Default::default()
@@ -144,8 +144,8 @@ fn test_pipeline_with_depth_stencil() {
 
     let pipeline = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc {
             depth_stencil: Some(DepthStencilState {
                 format: DepthFormat::Depth24Plus,
@@ -169,8 +169,8 @@ fn test_pipeline_with_vertex_layout() {
 
     let pipeline_2d = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc {
             vertex_layout: Vertex2D::layout(),
             ..Default::default()
@@ -189,8 +189,8 @@ fn test_pipeline_different_vertex_fragment_shaders() {
 
     let pipeline = RenderPipeline::new(
         &device,
-        &vertex_shader.view().unwrap(),
-        &fragment_shader.view().unwrap(),
+        &vertex_shader.stage::<VertexStage>().unwrap(),
+        &fragment_shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc::default(),
     )
     .unwrap();
@@ -205,16 +205,16 @@ fn test_multiple_pipelines() {
 
     let pipeline1 = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc::default(),
     )
     .unwrap();
 
     let pipeline2 = RenderPipeline::new(
         &device,
-        &shader.view().unwrap(),
-        &shader.view().unwrap(),
+        &shader.stage::<VertexStage>().unwrap(),
+        &shader.stage::<FragmentStage>().unwrap(),
         &RenderPipelineDesc {
             targets: vec![ColorTargetState {
                 format: RenderFormat::Bgra8UnormSrgb,
@@ -249,8 +249,8 @@ fn builder_links_stage_local_resources() {
     let device = create_test_device();
     let shader = ShaderModule::from_slang(&device, LINKED_VS_FS).unwrap();
     let pipeline = RenderPipeline::builder(&device)
-        .vertex(&shader.view().unwrap())
-        .fragment(&shader.view().unwrap())
+        .vertex(&shader.stage::<VertexStage>().unwrap())
+        .fragment(&shader.stage::<FragmentStage>().unwrap())
         .build()
         .unwrap();
     let names: Vec<&str> = pipeline
@@ -272,8 +272,8 @@ fn test_mesh_pipeline_creation() {
         &device,
         crate::api::brand::MeshShadersCap::new(),
         &MeshPipelineDesc {
-            mesh: &shader.view().unwrap(),
-            fragment: &shader.view().unwrap(),
+            mesh: &shader.stage::<MeshStage>().unwrap(),
+            fragment: &shader.stage::<FragmentStage>().unwrap(),
             amplification: None,
             target_format: crate::types::RenderFormat::Rgba8Unorm,
             depth_stencil: None,

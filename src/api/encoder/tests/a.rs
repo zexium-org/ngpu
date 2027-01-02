@@ -2,18 +2,20 @@ use super::super::super::Result;
 use super::super::super::pipeline::ComputePipelineDesc;
 use super::super::super::resource::TextureDataLayout;
 use super::super::*;
-use super::{buffer, mip_texture, with_device};
+use super::{CommandEncoderDesc, ComputePassDesc, ComputeStage, buffer, mip_texture, with_device};
+use crate::api::BufferSlice;
+use crate::api::{DirectInterpolatedKind, DirectKind, InterpolatedKind};
 use crate::backend::{GpuCommand, GraphCommand};
-use crate::types::{MipLevels, ResourceAccess, SampledFormat, StorageFormat, TextureKindDesc};
+use crate::types::{MipLevels, ResourceAccess, SampledFormat, StorageFormat};
 
 #[test]
 fn records_in_order_and_defers_validation_errors() -> Result<()> {
     with_device(|device| -> Result<()> {
         let (a, b) = (buffer(&device, 64)?, buffer(&device, 64)?);
 
-        let mut encoder = device.create_command_encoder(None);
-        encoder.copy_buffer_to_buffer(&a, 0, &b, 0, 64);
-        encoder.barrier(&[ResourceBarrier::Buffer {
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        encoder.copy_buffer(&BufferSlice::whole(&a), &BufferSlice::whole(&b));
+        encoder.barrier::<_, crate::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: &b,
             before: BufferUse::COPY_WRITE,
             after: BufferUse::COMPUTE_SHADER_READ,
@@ -27,8 +29,14 @@ fn records_in_order_and_defers_validation_errors() -> Result<()> {
             ]
         ));
 
-        let mut invalid = device.create_command_encoder(None);
-        invalid.copy_buffer_to_buffer(&a, 32, &b, 0, 64);
+        // Out-of-range slices are unrepresentable: construction
+        // rejects them before recording.
+        assert!(BufferSlice::new(&a, 32, 64).is_err());
+        let mut invalid = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        invalid.copy_buffer(
+            &BufferSlice::new(&a, 0, 32).unwrap(),
+            &BufferSlice::whole(&b),
+        );
         assert!(invalid.finish().is_err());
         Ok(())
     })
@@ -39,9 +47,19 @@ fn clear_buffer_records_and_validates() -> Result<()> {
     with_device(|device| -> Result<()> {
         let a = buffer(&device, 64)?;
 
-        let mut encoder = device.create_command_encoder(None);
-        encoder.clear_buffer(&a, 16, None);
-        encoder.clear_buffer(&a, 0, Some(8));
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        encoder.clear_buffer(
+            &BufferSlice::new(&a, 16, 48)
+                .unwrap()
+                .try_aligned::<4>()
+                .unwrap(),
+        );
+        encoder.clear_buffer(
+            &BufferSlice::new(&a, 0, 8)
+                .unwrap()
+                .try_aligned::<4>()
+                .unwrap(),
+        );
         let recorded = encoder.finish()?;
         assert!(matches!(
             recorded.commands.as_slice(),
@@ -59,10 +77,14 @@ fn clear_buffer_records_and_validates() -> Result<()> {
             ]
         ));
 
+        // Invalid ranges/alignment are unrepresentable as proven
+        // slices: construction rejects them before recording.
         for (offset, size) in [(2, Some(8)), (0, Some(6)), (0, Some(0)), (32, Some(64))] {
-            let mut invalid = device.create_command_encoder(None);
-            invalid.clear_buffer(&a, offset, size);
-            assert!(invalid.finish().is_err(), "offset {offset} size {size:?}");
+            let slice = BufferSlice::new(&a, offset, size.unwrap_or(64 - offset));
+            assert!(
+                slice.is_err() || slice.unwrap().try_aligned::<4>().is_none(),
+                "offset {offset} size {size:?}"
+            );
         }
         Ok(())
     })
@@ -72,20 +94,20 @@ fn clear_buffer_records_and_validates() -> Result<()> {
 fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
     with_device(|device| -> Result<()> {
         let (a, b) = (buffer(&device, 64)?, buffer(&device, 64)?);
-        let mut encoder = device.create_command_encoder(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         // Read->read with unchanged kind is dropped.
-        encoder.barrier(&[ResourceBarrier::Buffer {
+        encoder.barrier::<_, crate::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: &a,
             before: BufferUse::COMPUTE_STORAGE_READ,
             after: BufferUse::VERTEX_STORAGE_READ,
         }]);
-        encoder.barrier(&[ResourceBarrier::Buffer {
+        encoder.barrier::<_, crate::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: &a,
             before: BufferUse::COPY_WRITE,
             after: BufferUse::COMPUTE_STORAGE_READ,
         }]);
         // Adjacent barriers merge: oldest before, union after.
-        encoder.barrier(&[
+        encoder.barrier::<_, crate::api::AnyTextureKind>(&[
             ResourceBarrier::Buffer {
                 buffer: &a,
                 before: BufferUse::COMPUTE_STORAGE_READ,
@@ -122,18 +144,22 @@ fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
 fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     with_device(|device| -> Result<()> {
         let target = buffer(&device, 64)?;
-        let shader = device.create_compute_shader(&crate::api::ShaderDesc {
+        let shader = device.create_shader_as::<ComputeStage>(&crate::api::ShaderDesc {
             label: None,
             source: crate::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        })?;
+        let pipeline = device.create_compute_pipeline::<crate::api::AnySignature, _>(
+            (),
+            None,
+            &ComputePipelineDesc {
+                label: None,
+                shader: &shader,
+            },
+        )?;
 
-        let mut encoder = device.create_command_encoder(None);
-        let pass = encoder.begin_compute_pass(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(&pipeline);
         pass.declare_uses(&[ResourceUse::buffer(
             &target,
@@ -157,8 +183,8 @@ fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
         ));
 
         // Unconsumed declarations error at finish.
-        let mut encoder = device.create_command_encoder(None);
-        let mut pass = encoder.begin_compute_pass(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
+        let mut pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         pass.declare_uses(&[ResourceUse::buffer(&target, BufferUse::COMPUTE_SHADER_READ)]);
         let _ = &pass;
         assert!(encoder.finish().is_err());
@@ -171,13 +197,13 @@ fn generate_mipmaps_records_one_dispatch_and_barrier_per_level() -> Result<()> {
     with_device(|device| -> Result<()> {
         let texture = mip_texture(
             &device,
-            TextureKindDesc::Direct {
+            DirectKind {
                 format: StorageFormat::Rgba8Unorm,
             },
             MipLevels::Full,
         )?;
         assert_eq!(texture.mip_levels(), 4);
-        let mut encoder = device.create_command_encoder(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         encoder.generate_mipmaps(&texture);
         let recorded = encoder.finish()?;
         let count = |matches: fn(&GpuCommand) -> bool| {
@@ -213,23 +239,23 @@ fn generate_mipmaps_rejects_sampled_only_and_skips_single_level() -> Result<()> 
     with_device(|device| -> Result<()> {
         let sampled = mip_texture(
             &device,
-            TextureKindDesc::Interpolated {
+            InterpolatedKind {
                 format: SampledFormat::Rgba8Unorm,
             },
             MipLevels::Count(crate::types::nonzero_u32::<3>()),
         )?;
-        let mut encoder = device.create_command_encoder(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         encoder.generate_mipmaps(&sampled);
         assert!(encoder.finish().is_err());
 
         let single = mip_texture(
             &device,
-            TextureKindDesc::Direct {
+            DirectKind {
                 format: StorageFormat::Rgba8Unorm,
             },
             MipLevels::ONE,
         )?;
-        let mut encoder = device.create_command_encoder(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         encoder.generate_mipmaps(&single);
         assert!(encoder.finish()?.commands.is_empty());
         Ok(())
@@ -241,7 +267,7 @@ fn texture_slots_are_per_mip_and_region_checks_use_mip_extent() -> Result<()> {
     with_device(|device| -> Result<()> {
         let texture = mip_texture(
             &device,
-            TextureKindDesc::DirectInterpolated {
+            DirectInterpolatedKind {
                 format: StorageFormat::Rgba8Unorm,
             },
             MipLevels::Count(crate::types::nonzero_u32::<3>()),
@@ -272,7 +298,7 @@ fn texture_slots_are_per_mip_and_region_checks_use_mip_extent() -> Result<()> {
         assert!(
             mip_texture(
                 &device,
-                TextureKindDesc::Direct {
+                DirectKind {
                     format: StorageFormat::Rgba8Unorm,
                 },
                 MipLevels::Count(crate::types::nonzero_u32::<5>()),

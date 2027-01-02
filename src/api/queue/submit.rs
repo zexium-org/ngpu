@@ -232,7 +232,12 @@ impl<'d> Queue<'d> {
     ///
     /// # Errors
     /// Out of range or backend write fails.
-    pub fn write_buffer_sync(&self, buffer: &Buffer<'d>, offset: u64, data: &[u8]) -> Result<()> {
+    pub fn write_buffer_sync<K: BufferKindMarker>(
+        &self,
+        buffer: &Buffer<'d, K>,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<()> {
         let len =
             u64::try_from(data.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
         buffer.check_range(offset, len)?;
@@ -258,9 +263,9 @@ impl<'d> Queue<'d> {
     /// # Errors
     /// Mip/rectangle out of range, `data` length is not
     /// `width * height * bytes_per_pixel`, or backend write fails.
-    pub fn write_texture_sync(
+    pub fn write_texture_sync<K: TextureKindMarker>(
         &self,
-        texture: &Texture<'d>,
+        texture: &Texture<'d, K>,
         data: &[u8],
         region: &TextureDataLayout,
     ) -> Result<()> {
@@ -290,7 +295,12 @@ impl<'d> Queue<'d> {
     ///
     /// # Errors
     /// Out of range, or backend allocation/submit/wait/read fails.
-    pub fn read_buffer(&self, buffer: &Buffer<'d>, offset: u64, out: &mut [u8]) -> Result<()> {
+    pub fn read_buffer<K: BufferKindMarker>(
+        &self,
+        buffer: &Buffer<'d, K>,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<()> {
         let size =
             u64::try_from(out.len()).map_err(|error| NgpuError::Validation(error.to_string()))?;
         if size == 0 {
@@ -318,7 +328,7 @@ impl<'d> Queue<'d> {
     /// Length mismatch or backend write fails.
     pub fn write_slice_sync<K: BufferKindMarker>(
         &self,
-        slice: &BufferSlice<'_, 'd, K>,
+        slice: &BufferSlice<'d, '_, K, 1>,
         data: &[u8],
     ) -> Result<()> {
         let buffer = slice.buffer();
@@ -344,7 +354,7 @@ impl<'d> Queue<'d> {
     /// Length mismatch or backend fails.
     pub fn write_texture_region_sync<K: TextureKindMarker>(
         &self,
-        region: &ProvenTextureRegion<'_, 'd, K>,
+        region: &ProvenTextureRegion<'d, '_, K>,
         data: &[u8],
     ) -> Result<()> {
         let texture = region.texture();
@@ -370,7 +380,7 @@ impl<'d> Queue<'d> {
     /// Length mismatch or backend read fails.
     pub fn read_slice<K: BufferKindMarker>(
         &self,
-        slice: &BufferSlice<'_, 'd, K>,
+        slice: &BufferSlice<'d, '_, K, 1>,
         out: &mut [u8],
     ) -> Result<()> {
         let buffer = slice.buffer();

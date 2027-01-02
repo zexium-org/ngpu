@@ -6,7 +6,13 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     ///
     /// Adjacent barriers merge (same resource: oldest `before`, union
     /// `after`); read->read with unchanged kind drops.
-    pub fn barrier(&mut self, barriers: &[ResourceBarrier<'_, 'd>]) {
+    pub fn barrier<
+        K: super::super::resource::BufferKindMarker,
+        L: super::super::resource::TextureKindMarker,
+    >(
+        &mut self,
+        barriers: &[ResourceBarrier<'d, '_, K, L>],
+    ) {
         if barriers.is_empty() {
             return;
         }
@@ -38,7 +44,12 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
 
     fn lower_barrier(
         &mut self,
-        barrier: &ResourceBarrier<'_, 'd>,
+        barrier: &ResourceBarrier<
+            'd,
+            '_,
+            impl super::super::resource::BufferKindMarker,
+            impl super::super::resource::TextureKindMarker,
+        >,
     ) -> crate::backend::ResourceBarrier {
         let (resource, keepalive, before, after) = match *barrier {
             ResourceBarrier::Buffer {
@@ -77,7 +88,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub fn barrier_surface(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        texture: &'f super::super::SurfaceTexture<'d, '_>,
         before: super::TextureUse,
         after: super::TextureUse,
     ) {
@@ -110,7 +121,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub(super) fn stage_surface_use(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        texture: &'f super::super::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
         stage: Stage,
     ) {
@@ -119,10 +130,11 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
         }
     }
 
+    #[cfg(feature = "graphics")]
     pub(in super::super) fn stage_surface_use_into(
         &mut self,
         out: &mut Vec<DeclaredUse>,
-        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        texture: &'f super::super::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
         stage: Stage,
     ) {
@@ -131,9 +143,10 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
         }
     }
 
+    #[cfg(feature = "graphics")]
     fn surface_declared_use(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        texture: &'f super::super::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
         stage: Stage,
     ) -> Option<DeclaredUse> {
@@ -149,7 +162,14 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     }
 
     /// Stage declared uses for the next dispatch/trace.
-    pub(super) fn stage_declared_uses(&mut self, uses: &[ResourceUse<'_, 'd>], stage: Stage) {
+    pub(super) fn stage_declared_uses<
+        K: super::super::resource::BufferKindMarker,
+        L: super::super::resource::TextureKindMarker,
+    >(
+        &mut self,
+        uses: &[ResourceUse<'d, '_, K, L>],
+        stage: Stage,
+    ) {
         let mut staged = std::mem::take(&mut self.declared_uses);
         self.stage_declared_uses_into(&mut staged, uses, stage);
         self.declared_uses = staged;
@@ -160,7 +180,12 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub(in super::super) fn stage_declared_uses_into(
         &mut self,
         out: &mut Vec<DeclaredUse>,
-        uses: &[ResourceUse<'_, 'd>],
+        uses: &[ResourceUse<
+            'd,
+            '_,
+            impl super::super::resource::BufferKindMarker,
+            impl super::super::resource::TextureKindMarker,
+        >],
         stage: Stage,
     ) {
         for declared in uses {

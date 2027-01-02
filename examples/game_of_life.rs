@@ -3,13 +3,15 @@
 
 use ngpu::api::ResourceAccess;
 use ngpu::api::{
-    BindlessId, Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse, ColorAttachment,
-    ComputePipeline, ComputePipelineDesc, Device, MemoryPlacement, Queue, RenderPassDesc,
-    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc,
+    AdapterRequestDesc, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RuntimeDesc,
+    StoreOp, VertexBufferLayout,
 };
 use ngpu::api::{
-    ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, VertexBufferLayout,
+    AnyAccess, AnyCategory, AnySignature, BindlessId, Buffer, BufferInitDesc, BufferUsage,
+    BufferUse, ColorAttachment, CommandEncoderDesc, ComputePassDesc, ComputePipeline,
+    ComputePipelineDesc, ComputeStage, Device, MemoryPlacement, Queue, RenderPassDesc,
+    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ScatteredKind, ShaderDesc, SlotPolicy,
+    Unstaged,
 };
 use ngpu::api::{NgpuError, Result};
 use ngpu_example_support::{
@@ -29,16 +31,19 @@ const GRID_WIDTH: u32 = 128;
 const GRID_HEIGHT: u32 = 128;
 const CELL_COUNT: u32 = GRID_WIDTH * GRID_HEIGHT;
 
-fn binding<'d>(buffer: &Buffer<'d>, access: ResourceAccess) -> Result<BindlessId<'d>> {
+fn binding<'d>(
+    buffer: &Buffer<'d, ScatteredKind>,
+    access: ResourceAccess,
+) -> Result<BindlessId<'d, AnyCategory, AnyAccess>> {
     buffer
         .bindless_id(access)
         .ok_or_else(|| NgpuError::Validation(format!("cell buffer has no {access:?} binding")))
 }
 
-const fn write_to_read<'a, 'd>(
-    buffer: &'a Buffer<'d>,
+const fn write_to_read<'d, 'a>(
+    buffer: &'a Buffer<'d, ScatteredKind>,
     after: BufferUse,
-) -> ResourceBarrier<'a, 'd> {
+) -> ResourceBarrier<'d, 'a, ScatteredKind> {
     ResourceBarrier::Buffer {
         buffer,
         before: BufferUse::COMPUTE_STORAGE_WRITE,
@@ -121,8 +126,8 @@ fn main() -> Result<()> {
 
     let instance = Instance::new()?;
     let runtime = instance
-        .request_adapter(&RequestAdapterOptions::default())?
-        .request_runtime(&RuntimeDescriptor::default())?;
+        .request_adapter(&AdapterRequestDesc::default())?
+        .request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         if capture_requested() {
             let mut state = RenderState::new(&device, &queue, None)?;
@@ -163,11 +168,11 @@ struct RenderState<'d> {
     window: Option<Arc<Window>>,
     device: Device<'d>,
     queue: Queue<'d>,
-    output: Output<'static, 'd>,
-    compute_pipeline: ComputePipeline<'d>,
-    render_pipeline: RenderPipeline<'d>,
-    read_cells: Buffer<'d>,
-    write_cells: Buffer<'d>,
+    output: Output<'d, 'static>,
+    compute_pipeline: ComputePipeline<'d, AnySignature>,
+    render_pipeline: RenderPipeline<'d, 1, AnySignature>,
+    read_cells: Buffer<'d, ScatteredKind>,
+    write_cells: Buffer<'d, ScatteredKind>,
     frame_count: u32,
     last_update: std::time::Instant,
     start_time: std::time::Instant,
@@ -187,12 +192,12 @@ impl<'d> RenderState<'d> {
             None => Output::capture(&device, &queue)?,
         };
 
-        let compute_shader = device.create_compute_shader(&ShaderDesc {
+        let compute_shader = device.create_shader_as::<ComputeStage>(&ShaderDesc {
             label: Some("game_of_life"),
             source: include_str!("../shaders/game_of_life.slang"),
             gpu_types: &[],
         })?;
-        let render_shader = device.create_shader(&ShaderDesc {
+        let render_shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("game_of_life_render"),
             source: include_str!("../shaders/game_of_life_render.slang"),
             gpu_types: &[],
@@ -200,35 +205,46 @@ impl<'d> RenderState<'d> {
 
         let initial_state = create_initial_state();
         let create_cells = || {
-            device.create_buffer_init_sync(&BufferInitDesc {
-                label: Some("cells"),
-                contents: bytemuck::cast_slice(&initial_state),
-                kind: BufferKindDesc::Scattered {
-                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                    placement: MemoryPlacement::DeviceLocal,
+            device.create_buffer_init_sync(
+                SlotPolicy::Wait,
+                &BufferInitDesc {
+                    label: Some("cells"),
+                    contents: bytemuck::cast_slice(&initial_state),
+                    kind: ScatteredKind {
+                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                        placement: MemoryPlacement::DeviceLocal,
+                    },
+                    usage: BufferUsage::empty(),
                 },
-                usage: BufferUsage::empty(),
-            })
+            )
         };
         let read_cells = create_cells()?;
         let write_cells = create_cells()?;
 
-        let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
-            label: Some("game_of_life"),
-            shader: &compute_shader,
-        })?;
-        let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &render_shader.view()?,
-            fragment: &render_shader.view()?,
-            vertex_layout: VertexBufferLayout::default(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: output.format(),
-                ..Default::default()
-            }],
-            depth_stencil: None,
-            sample_count: ngpu::api::SampleCount::X1,
-        })?;
+        let compute_pipeline = device.create_compute_pipeline(
+            (),
+            None,
+            &ComputePipelineDesc {
+                label: Some("game_of_life"),
+                shader: &compute_shader,
+            },
+        )?;
+        let render_pipeline = device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &render_shader.stage()?,
+                fragment: &render_shader.stage()?,
+                vertex_layout: VertexBufferLayout::default(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: output.format(),
+                    ..Default::default()
+                }],
+                depth_stencil: None,
+                sample_count: ngpu::api::SampleCount::X1,
+            },
+        )?;
 
         println!("Game of Life initialized: {GRID_WIDTH}x{GRID_HEIGHT} grid");
         println!("Features Gosper Glider Gun + random cells");
@@ -251,8 +267,10 @@ impl<'d> RenderState<'d> {
 
     fn step(&mut self) -> Result<()> {
         let (read, write) = (&self.read_cells, &self.write_cells);
-        let mut encoder = self.device.create_command_encoder(Some("game_of_life"));
-        encoder.barrier(&[
+        let mut encoder = self.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("game_of_life"),
+        });
+        encoder.barrier::<_, ngpu::api::AnyTextureKind>(&[
             write_to_read(read, BufferUse::COMPUTE_STORAGE_READ),
             ResourceBarrier::Buffer {
                 buffer: write,
@@ -261,7 +279,9 @@ impl<'d> RenderState<'d> {
             },
         ]);
         {
-            let pass = encoder.begin_compute_pass(Some("game_of_life"));
+            let pass = encoder.begin_compute_pass(&ComputePassDesc {
+                label: Some("game_of_life"),
+            });
             let mut pass = pass.set_pipeline(&self.compute_pipeline);
             pass.set_bindings(
                 &[
@@ -287,6 +307,7 @@ impl<'d> RenderState<'d> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: None,
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&self.render_pipeline);
             pass.set_bindings(

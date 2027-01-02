@@ -2,13 +2,13 @@
 //! Run: `cargo run --example depth_quads --features examples`
 
 use ngpu::api::{
-    Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, ColorAttachment, Device, MemoryPlacement,
-    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
+    AdapterRequestDesc, Color, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState,
+    DepthWrite, Instance, LoadOp, PrimitiveTopology, RuntimeDesc, StoreOp, StructuredBufferElement,
 };
 use ngpu::api::{
-    Color, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState, DepthWrite, Instance,
-    LoadOp, PrimitiveTopology, RequestAdapterOptions, RuntimeDescriptor, StoreOp,
-    StructuredBufferElement,
+    AnySignature, Buffer, BufferInitDesc, BufferUsage, ColorAttachment, CommandEncoderDesc, Device,
+    MemoryPlacement, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ScatteredKind,
+    ShaderDesc, SlotPolicy, Unstaged,
 };
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
@@ -54,10 +54,10 @@ fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
 struct Gpu<'d> {
     device: Device<'d>,
     queue: Queue<'d>,
-    output: Output<'static, 'd>,
-    pipeline: RenderPipeline<'d>,
-    warm: Buffer<'d>,
-    cool: Buffer<'d>,
+    output: Output<'d, 'static>,
+    pipeline: RenderPipeline<'d, 1, AnySignature>,
+    warm: Buffer<'d, ScatteredKind>,
+    cool: Buffer<'d, ScatteredKind>,
 }
 
 struct App<'d> {
@@ -90,18 +90,21 @@ impl<'d> App<'d> {
         label: &str,
         z: f32,
         color: [f32; 3],
-    ) -> ngpu::api::Result<Buffer<'d>> {
-        device.create_buffer_init_sync(&BufferInitDesc {
-            label: Some(label),
-            contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
-            kind: BufferKindDesc::Scattered {
-                element_stride: u32::try_from(DepthVertex::gpu_element_stride())
-                    .ok()
-                    .and_then(std::num::NonZeroU32::new),
-                placement: MemoryPlacement::DeviceLocal,
+    ) -> ngpu::api::Result<Buffer<'d, ScatteredKind>> {
+        device.create_buffer_init_sync(
+            SlotPolicy::Wait,
+            &BufferInitDesc {
+                label: Some(label),
+                contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
+                kind: ScatteredKind {
+                    element_stride: u32::try_from(DepthVertex::gpu_element_stride())
+                        .ok()
+                        .and_then(std::num::NonZeroU32::new),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })
+        )
     }
 
     fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
@@ -113,27 +116,31 @@ impl<'d> App<'d> {
         }
         .with_depth(&device, DEPTH_FORMAT)?;
 
-        let shader = device.create_shader(&ShaderDesc {
+        let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("depth_test"),
             source: include_str!("../shaders/depth_test.slang"),
             gpu_types: &[],
         })?;
-        let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader.view()?,
-            fragment: &shader.view()?,
-            vertex_layout: DepthVertex::GPU_TYPE.vertex_buffer_layout()?,
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: output.format(),
-                ..Default::default()
-            }],
-            depth_stencil: Some(DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write: DepthWrite::Enabled,
-                depth_compare: CompareFunction::Less,
-            }),
-            sample_count: ngpu::api::SampleCount::X1,
-        })?;
+        let pipeline = device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &shader.stage()?,
+                fragment: &shader.stage()?,
+                vertex_layout: DepthVertex::GPU_TYPE.vertex_buffer_layout()?,
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: output.format(),
+                    ..Default::default()
+                }],
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write: DepthWrite::Enabled,
+                    depth_compare: CompareFunction::Less,
+                }),
+                sample_count: ngpu::api::SampleCount::X1,
+            },
+        )?;
 
         let warm = Self::quad_buffer(&device, "depth_quads_warm", 0.5, WARM)?;
         let cool = Self::quad_buffer(&device, "depth_quads_cool", 0.5, COOL)?;
@@ -184,7 +191,9 @@ impl<'d> App<'d> {
             &DepthVertex::gpu_encode_slice(&fullscreen_quad(cool_z, COOL)),
         )?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("depth_quads"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("depth_quads"),
+        });
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("depth_quads"),
@@ -195,6 +204,7 @@ impl<'d> App<'d> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: Some(1.0),
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&gpu.pipeline);
             for quad in [&gpu.warm, &gpu.cool] {
@@ -292,8 +302,8 @@ fn main() -> ngpu::api::Result<()> {
 
     let instance = Instance::new()?;
     let runtime = instance
-        .request_adapter(&RequestAdapterOptions::default())?
-        .request_runtime(&RuntimeDescriptor::default())?;
+        .request_adapter(&AdapterRequestDesc::default())?
+        .request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         let mut app = App::new(instance, device, queue);
         if capture_requested() {

@@ -25,6 +25,7 @@ pub trait GpuBackendGraphicsShared {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        debug_name: Option<&str>,
     ) -> Result<PipelineHandle>;
 
     #[cfg(feature = "graphics")]
@@ -53,8 +54,11 @@ pub trait GpuBackendGraphicsShared {
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle>;
+
+    #[cfg(feature = "graphics")]
+    fn set_surface_debug_name(&self, surface: SurfaceHandle, name: &str);
 
     #[cfg(feature = "graphics")]
     fn destroy_surface(&self, surface: SurfaceHandle);
@@ -155,9 +159,10 @@ impl GpuBackendGraphicsShared for SerialBackend {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         self.lock()
-            .create_pipeline(device, vertex_shader, fragment_shader, raster)
+            .create_pipeline(device, vertex_shader, fragment_shader, raster, debug_name)
     }
 
     #[cfg(feature = "graphics")]
@@ -194,9 +199,14 @@ impl GpuBackendGraphicsShared for SerialBackend {
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle> {
         self.lock().create_surface(device, window, display, config)
+    }
+
+    #[cfg(feature = "graphics")]
+    fn set_surface_debug_name(&self, surface: SurfaceHandle, name: &str) {
+        self.lock().set_surface_debug_name(surface, name);
     }
 
     #[cfg(feature = "graphics")]

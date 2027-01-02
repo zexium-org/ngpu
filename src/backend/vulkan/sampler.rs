@@ -12,7 +12,7 @@ pub(super) fn create(
     devices: &HashMap<DeviceHandle, types::SharedLogicalDevice>,
     samplers: &SharedSamplerTable,
     device_handle: DeviceHandle,
-    desc: &SamplerDesc,
+    desc: &SamplerDesc<'_>,
 ) -> Result<SamplerHandle> {
     let logical_device = devices
         .get(&device_handle)

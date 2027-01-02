@@ -23,13 +23,13 @@ use std::sync::Arc;
 /// the frame while the borrow is live). No lease, generation, or
 /// expiry check remains.
 ///
-/// `'f` is the surface borrow; `'d` is the device brand.
-pub struct SurfaceTexture<'f, 'd> {
+/// `'d` is the device brand; `'f` is the surface borrow.
+pub struct SurfaceTexture<'d, 'f> {
     texture: Texture<'d, DirectKind>,
     _frame: PhantomData<&'f ()>,
 }
 
-impl<'d> SurfaceTexture<'_, 'd> {
+impl<'d> SurfaceTexture<'d, '_> {
     pub(super) const fn new(texture: Texture<'d, DirectKind>) -> Self {
         Self {
             texture,
@@ -47,31 +47,37 @@ impl<'d> SurfaceTexture<'_, 'd> {
     }
 
     #[must_use]
+    /// Frame width.
     pub fn width(&self) -> u32 {
         self.texture.width()
     }
 
     #[must_use]
+    /// Frame height.
     pub fn height(&self) -> u32 {
         self.texture.height()
     }
 
     #[must_use]
+    /// Frame format.
     pub fn format(&self) -> crate::types::TextureFormat {
         self.texture.format()
     }
 
     #[must_use]
+    /// Mip level count (always 1 for a swapchain image).
     pub fn mip_levels(&self) -> u32 {
         self.texture.mip_levels()
     }
 
     #[must_use]
+    /// Texture kind of the frame image.
     pub fn kind(&self) -> crate::types::TextureKind {
         self.texture.kind()
     }
 
     #[must_use]
+    /// Usage flags of the frame image.
     pub fn flags(&self) -> crate::types::TextureFlags {
         self.texture.flags()
     }
@@ -79,7 +85,7 @@ impl<'d> SurfaceTexture<'_, 'd> {
     /// Bindless id for `access` at `mip_level`; `None` if invalid.
     /// The id carries the borrow of this texture: it can only be
     /// recorded into an encoder from
-    /// [`SurfaceFrame::create_encoder`], and that recording must
+    /// [`SurfaceFrame::encoder`], and that recording must
     /// submit before present. Using it after present does not
     /// compile, so it can never alias the next frame.
     #[must_use]
@@ -115,21 +121,21 @@ impl<'d> SurfaceTexture<'_, 'd> {
 /// Acquired swapchain image.
 ///
 /// Presents via [`Self::present`], or on drop if not yet presented.
-/// `'w` is the surface's window borrow; `'s` is the mutable borrow of
-/// the surface itself, so no second frame, resize, or present-mode
-/// change can start while this frame is alive. `'d` is the device
-/// brand.
+/// `'d` is the device brand; `'w` is the surface's window borrow;
+/// `'s` is the mutable borrow of the surface itself, so no second
+/// frame, resize, or present-mode change can start while this
+/// frame is alive.
 #[must_use = "bind the frame to a variable; dropping it presents immediately"]
-pub struct SurfaceFrame<'w, 's, 'd> {
+pub struct SurfaceFrame<'d, 'w, 's> {
     pub(super) inner: Arc<SurfaceInner>,
     pub(super) token: FrameToken,
-    pub(super) texture: SurfaceTexture<'s, 'd>,
+    pub(super) texture: SurfaceTexture<'d, 's>,
     pub(super) suboptimal: bool,
     pub(super) presented: bool,
-    pub(super) _surface: PhantomData<&'s mut Surface<'w, 'd>>,
+    pub(super) _surface: PhantomData<&'s mut Surface<'d, 'w>>,
 }
 
-impl<'d> SurfaceFrame<'_, '_, 'd> {
+impl<'d> SurfaceFrame<'d, '_, '_> {
     /// Swapchain was suboptimal at acquire; `resize` before the next frame.
     #[must_use]
     pub const fn suboptimal(&self) -> bool {
@@ -138,7 +144,7 @@ impl<'d> SurfaceFrame<'_, '_, 'd> {
 
     /// Write target for this frame (`Direct`, UAV-writable); copied to the swapchain at present.
     #[must_use]
-    pub const fn texture(&self) -> &SurfaceTexture<'_, 'd> {
+    pub const fn texture(&self) -> &SurfaceTexture<'d, '_> {
         &self.texture
     }
 
@@ -154,7 +160,7 @@ impl<'d> SurfaceFrame<'_, '_, 'd> {
     /// use ngpu::api::{CommandEncoder, SurfaceTexture, TextureUse};
     /// fn ordinary<'d>(
     ///     encoder: &mut CommandEncoder<'d>,
-    ///     texture: &SurfaceTexture<'_, 'd>,
+    ///     texture: &SurfaceTexture<'d, '_>,
     /// ) {
     ///     encoder.barrier_surface(
     ///         texture,
@@ -170,7 +176,7 @@ impl<'d> SurfaceFrame<'_, '_, 'd> {
     /// ```compile_fail
     /// use ngpu::api::{Device, SurfaceFrame};
     /// fn early<'d>(frame: SurfaceFrame<'_, '_, 'd>, device: &Device<'d>) {
-    ///     let encoder = frame.create_encoder(device);
+    ///     let encoder = frame.encoder(device);
     ///     let buffer = encoder.finish().unwrap();
     ///     let _ = frame.present(None);
     ///     drop(buffer);
@@ -182,11 +188,11 @@ impl<'d> SurfaceFrame<'_, '_, 'd> {
     ///
     /// ```compile_fail
     /// use ngpu::api::{BindlessId, ResourceAccess, SurfaceFrame};
-    /// fn stash<'d>(frame: &SurfaceFrame<'_, '_, 'd>) -> BindlessId<'d> {
+    /// fn stash<'d>(frame: &SurfaceFrame<'d, '_, '_>) -> BindlessId<'d, ngpu::api::AnyCategory, ngpu::api::AnyAccess> {
     ///     frame.texture().bindless_id(ResourceAccess::Write, 0).unwrap()
     /// }
     /// ```
-    pub fn create_encoder(
+    pub fn encoder(
         &self,
         device: &super::super::Device<'d>,
     ) -> super::super::FrameCommandEncoder<'d, '_> {

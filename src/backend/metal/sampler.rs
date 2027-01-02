@@ -10,7 +10,7 @@ use mtl::MTLDevice as _;
 pub(super) fn create(
     state: &mut MetalState,
     device_handle: DeviceHandle,
-    desc: &crate::types::SamplerDesc,
+    desc: &crate::types::SamplerDesc<'_>,
 ) -> Result<SamplerHandle> {
     let logical_device = state
         .devices
@@ -40,6 +40,12 @@ pub(super) fn create(
     descriptor.setLodMinClamp(desc.lod.min());
     descriptor.setLodMaxClamp(desc.lod.max());
     descriptor.setSupportArgumentBuffers(true);
+    // `MTLSamplerState.label` is read-only; the descriptor label is
+    // the only naming point, so apply `SamplerDesc::label` here.
+    // The later `set_sampler_debug_name` call carries the same label.
+    if let Some(label) = desc.label {
+        descriptor.setLabel(Some(&mtl::NSString::from_str(label)));
+    }
 
     if let Some(compare) = desc.compare {
         descriptor.setCompareFunction(compare_to_mtl(compare));

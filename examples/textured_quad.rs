@@ -3,10 +3,11 @@
 //! Run: `cargo run --example textured_quad --features examples`
 
 use ngpu::api::{
-    AddressMode, Anisotropy, BufferKindDesc, BufferUsage, Color, ColorTargetState, Extent2D,
-    FilterMode, Instance, LoadOp, LodRange, MemoryPlacement, MipLevels, PrimitiveTopology,
-    RequestAdapterOptions, ResourceAccess, RuntimeDescriptor, SampledFormat, SamplerDesc, StoreOp,
-    TextureFlags, TextureKindDesc, Vertex2DUv,
+    AdapterRequestDesc, AddressMode, Anisotropy, AnyAccess, AnyCategory, AnySignature, BufferUsage,
+    Color, ColorTargetState, CommandEncoderDesc, Extent2D, FilterMode, Instance, InterpolatedKind,
+    LoadOp, LodRange, MemoryPlacement, MipLevels, PrimitiveTopology, ResourceAccess, RuntimeDesc,
+    SampledFormat, SamplerDesc, ScatteredKind, SlotPolicy, StoreOp, TextureFlags, Unstaged,
+    Vertex2DUv,
 };
 use ngpu::api::{
     BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc,
@@ -92,12 +93,12 @@ const QUAD_VERTICES: [Vertex2DUv; 6] = [
 struct Gpu<'d> {
     device: Device<'d>,
     queue: Queue<'d>,
-    output: Output<'static, 'd>,
-    pipeline: RenderPipeline<'d>,
-    vertex_buffer: Buffer<'d>,
-    texture_id: BindlessId<'d>,
-    sampler_id: BindlessId<'d>,
-    _texture: Texture<'d>,
+    output: Output<'d, 'static>,
+    pipeline: RenderPipeline<'d, 1, AnySignature>,
+    vertex_buffer: Buffer<'d, ScatteredKind>,
+    texture_id: BindlessId<'d, AnyCategory, AnyAccess>,
+    sampler_id: BindlessId<'d, AnyCategory, AnyAccess>,
+    _texture: Texture<'d, InterpolatedKind>,
     _sampler: Sampler<'d>,
 }
 
@@ -109,6 +110,56 @@ struct App<'d> {
     device: Device<'d>,
     queue: Queue<'d>,
     _instance: Instance,
+}
+
+fn create_checkerboard_texture_and_sampler<'d>(
+    device: &Device<'d>,
+    queue: &Queue<'d>,
+) -> Result<(Texture<'d, InterpolatedKind>, Sampler<'d>)> {
+    let (tex_width, tex_height) = (256u32, 256u32);
+    let texture = device.create_texture(
+        SlotPolicy::Wait,
+        &TextureDesc {
+            label: Some("checkerboard"),
+            extent: Extent2D::new(
+                std::num::NonZeroU32::new(tex_width).unwrap_or(std::num::NonZeroU32::MIN),
+                std::num::NonZeroU32::new(tex_height).unwrap_or(std::num::NonZeroU32::MIN),
+            ),
+            kind: InterpolatedKind {
+                format: SampledFormat::Rgba8Unorm,
+            },
+            flags: TextureFlags::COPY_DST,
+            mip_levels: MipLevels::ONE,
+        },
+    )?;
+    queue.write_texture_sync(
+        &texture.clone().erase_kind(),
+        &generate_checkerboard(tex_width, tex_height, 32),
+        &TextureDataLayout {
+            mip_level: 0,
+            x: 0,
+            y: 0,
+            width: tex_width,
+            height: tex_height,
+        },
+    )?;
+
+    let sampler = device.create_sampler(
+        SlotPolicy::Wait,
+        &SamplerDesc {
+            label: Some("textured_quad sampler"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Nearest,
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            address_mode_w: AddressMode::Repeat,
+            anisotropy: Anisotropy::DISABLED,
+            compare: None,
+            lod: LodRange::DEFAULT,
+        },
+    )?;
+    Ok((texture, sampler))
 }
 
 impl<'d> App<'d> {
@@ -132,71 +183,43 @@ impl<'d> App<'d> {
             None => Output::capture(&device, &queue)?,
         };
 
-        let shader = device.create_shader(&ShaderDesc {
+        let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("textured_quad"),
             source: TEXTURED_SHADER,
             gpu_types: &[],
         })?;
 
-        let (tex_width, tex_height) = (256u32, 256u32);
-        let texture = device.create_texture(&TextureDesc {
-            label: Some("checkerboard"),
-            extent: Extent2D::new(
-                std::num::NonZeroU32::new(tex_width).unwrap_or(std::num::NonZeroU32::MIN),
-                std::num::NonZeroU32::new(tex_height).unwrap_or(std::num::NonZeroU32::MIN),
-            ),
-            kind: TextureKindDesc::Interpolated {
-                format: SampledFormat::Rgba8Unorm,
-            },
-            flags: TextureFlags::COPY_DST,
-            mip_levels: MipLevels::ONE,
-        })?;
-        queue.write_texture_sync(
-            &texture,
-            &generate_checkerboard(tex_width, tex_height, 32),
-            &TextureDataLayout {
-                mip_level: 0,
-                x: 0,
-                y: 0,
-                width: tex_width,
-                height: tex_height,
+        let (texture, sampler) = create_checkerboard_texture_and_sampler(&device, &queue)?;
+
+        let pipeline = device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &shader.stage()?,
+                fragment: &shader.stage()?,
+                vertex_layout: Vertex2DUv::layout(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: output.format(),
+                    ..Default::default()
+                }],
+                depth_stencil: None,
+                sample_count: ngpu::api::SampleCount::X1,
             },
         )?;
 
-        let sampler = device.create_sampler(&SamplerDesc {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            mipmap_filter: FilterMode::Nearest,
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::Repeat,
-            address_mode_w: AddressMode::Repeat,
-            anisotropy: Anisotropy::DISABLED,
-            compare: None,
-            lod: LodRange::DEFAULT,
-        })?;
-
-        let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader.view()?,
-            fragment: &shader.view()?,
-            vertex_layout: Vertex2DUv::layout(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: output.format(),
-                ..Default::default()
-            }],
-            depth_stencil: None,
-            sample_count: ngpu::api::SampleCount::X1,
-        })?;
-
-        let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
-            label: Some("quad_vertices"),
-            contents: bytemuck::cast_slice(&QUAD_VERTICES),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::stride_of::<Vertex2DUv>()),
-                placement: MemoryPlacement::DeviceLocal,
+        let vertex_buffer = device.create_buffer_init_sync(
+            SlotPolicy::Wait,
+            &BufferInitDesc {
+                label: Some("quad_vertices"),
+                contents: bytemuck::cast_slice(&QUAD_VERTICES),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::stride_of::<Vertex2DUv>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })?;
+        )?;
 
         let texture_id = texture
             .bindless_id(ResourceAccess::Read, 0)
@@ -231,7 +254,9 @@ impl<'d> App<'d> {
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(());
         };
-        let mut encoder = gpu.device.create_command_encoder(Some("textured_quad"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("textured_quad"),
+        });
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("textured_quad"),
@@ -247,6 +272,7 @@ impl<'d> App<'d> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: None,
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_bindings(
@@ -346,8 +372,8 @@ fn main() -> Result<()> {
 
     let instance = Instance::new()?;
     let runtime = instance
-        .request_adapter(&RequestAdapterOptions::default())?
-        .request_runtime(&RuntimeDescriptor::default())?;
+        .request_adapter(&AdapterRequestDesc::default())?
+        .request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         let mut app = App::new(instance, device, queue);
         if capture_requested() {

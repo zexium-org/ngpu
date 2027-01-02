@@ -2,8 +2,13 @@ use super::super::Result;
 use super::super::pipeline::{ComputePipeline, ComputePipelineDesc};
 use super::super::resource::{BindlessId, Texture};
 use super::*;
-use crate::api::{BufferDesc, BufferKindDesc, BufferUsage, Device, MemoryPlacement};
-use crate::types::{Extent2D, MipLevels, TextureKindDesc};
+use crate::api::resource::{AnyAccess, AnyCategory, ScatteredKind, TextureKindMarker};
+use crate::api::signature::AnySignature;
+use crate::api::{
+    BufferDesc, BufferUsage, CommandEncoderDesc, ComputePassDesc, ComputeStage, Device,
+    MemoryPlacement, SlotPolicy,
+};
+use crate::types::{Extent2D, MipLevels};
 
 mod a;
 mod b;
@@ -24,56 +29,68 @@ pub(super) fn with_device_with<R>(
     )
 }
 
-pub(super) fn buffer<'d>(device: &Device<'d>, size: u64) -> Result<Buffer<'d>> {
-    device.create_buffer(&BufferDesc {
-        label: None,
-        size: std::num::NonZeroU64::new(size).unwrap_or(std::num::NonZeroU64::MIN),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(crate::types::nonzero_u32::<4>()),
-            placement: MemoryPlacement::DeviceLocal,
+pub(super) fn buffer<'d>(device: &Device<'d>, size: u64) -> Result<Buffer<'d, ScatteredKind>> {
+    device.create_buffer(
+        SlotPolicy::Wait,
+        &BufferDesc {
+            label: None,
+            size: std::num::NonZeroU64::new(size).unwrap_or(std::num::NonZeroU64::MIN),
+            kind: ScatteredKind {
+                element_stride: Some(crate::types::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
         },
-        usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
-    })
+    )
 }
 
-pub(super) fn mip_texture<'d>(
+pub(super) fn mip_texture<'d, K: TextureKindMarker>(
     device: &Device<'d>,
-    kind: TextureKindDesc,
+    kind: K,
     mip_levels: MipLevels,
-) -> Result<Texture<'d>> {
-    device.create_texture(&crate::api::TextureDesc {
-        label: None,
-        extent: Extent2D::new(
-            crate::types::nonzero_u32::<8>(),
-            crate::types::nonzero_u32::<4>(),
-        ),
-        kind,
-        flags: crate::types::TextureFlags::empty(),
-        mip_levels,
-    })
+) -> Result<Texture<'d, K>> {
+    device.create_texture(
+        SlotPolicy::Wait,
+        &crate::api::TextureDesc {
+            label: None,
+            extent: Extent2D::new(
+                crate::types::nonzero_u32::<8>(),
+                crate::types::nonzero_u32::<4>(),
+            ),
+            kind,
+            flags: crate::types::TextureFlags::empty(),
+            mip_levels,
+        },
+    )
 }
 
-pub(super) fn scattered_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
-    let shader = device.create_compute_shader(&crate::api::ShaderDesc {
+pub(super) fn scattered_pipeline<'d>(
+    device: &Device<'d>,
+) -> Result<ComputePipeline<'d, AnySignature>> {
+    let shader = device.create_shader_as::<ComputeStage>(&crate::api::ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
                  void cs_main(Scattered<uint> data, ThreadId id) {}",
         gpu_types: &[],
     })?;
-    device.create_compute_pipeline(&ComputePipelineDesc {
-        label: None,
-        shader: &shader,
-    })
+    device.create_compute_pipeline(
+        (),
+        None,
+        &ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        },
+    )
 }
 
 pub(super) fn record_binding<'d>(
     device: &Device<'d>,
-    pipeline: &ComputePipeline<'d>,
-    id: BindlessId<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
+    id: BindlessId<'d, AnyCategory, AnyAccess>,
 ) -> Result<CommandBuffer<'d>> {
-    let mut encoder = device.create_command_encoder(None);
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(pipeline);
         pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
         pass.dispatch_workgroups(

@@ -185,6 +185,7 @@ pub trait GpuBackendGraphicsMut {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        debug_name: Option<&str>,
     ) -> Result<PipelineHandle>;
     #[cfg(feature = "graphics")]
     fn destroy_pipeline(&mut self, pipeline: PipelineHandle);
@@ -214,8 +215,13 @@ pub trait GpuBackendGraphicsMut {
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle>;
+    /// Name the swapchain/surface for GPU debuggers. Default no-op;
+    /// backends reapply the stored name when the swapchain is
+    /// recreated (resize), where recreation replaces the object.
+    #[cfg(feature = "graphics")]
+    fn set_surface_debug_name(&mut self, _surface: SurfaceHandle, _name: &str) {}
     #[cfg(feature = "graphics")]
     fn destroy_surface(&mut self, surface: SurfaceHandle);
     #[cfg(feature = "graphics")]

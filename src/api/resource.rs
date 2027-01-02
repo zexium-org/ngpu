@@ -16,6 +16,6 @@ pub use kind::{
     DirectKind, InterpolatedKind, ReadAccess, ReadWriteAccess, SamplerCategory, ScatteredCategory,
     ScatteredKind, StorageImageCategory, TextureCategory, TextureKindMarker, WriteAccess,
 };
-pub use sampler::{Sampler, ShaderDesc};
+pub use sampler::Sampler;
 pub(super) use sampler::{SamplerKey, WeakSampler};
 pub use texture::{Texture, TextureDataLayout, TextureDesc};

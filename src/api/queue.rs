@@ -22,6 +22,7 @@ pub enum Maintain<'d> {
     WaitForSubmission(SubmissionIndex<'d>),
     /// Wait for the given submission, at most `timeout`.
     WaitForSubmissionTimeout {
+        /// Submission to wait for.
         index: SubmissionIndex<'d>,
         /// Maximum wait; expiry is [`crate::error::NgpuError::SubmitTimeout`].
         timeout: Duration,
@@ -46,7 +47,9 @@ pub enum TrySubmitError<'d, 'f> {
     /// concurrent submission that has reserved budget but not yet
     /// issued can still block the retry.
     WouldBlock {
+        /// Submission whose completion frees budget for a retry.
         retry_after: SubmissionIndex<'d>,
+        /// The unsubmitted buffers, handed back unchanged.
         buffers: Vec<FrameCommandBuffer<'d, 'f>>,
     },
     /// Submission failed for a reason other than the budget; the

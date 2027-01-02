@@ -2,6 +2,7 @@ use super::super::Result;
 use super::super::frame::FrameSlice;
 use super::super::pipeline::ComputePipeline;
 use super::super::resource::{Buffer, FrameBindlessId, Texture};
+use super::super::signature::AnySignature;
 use super::{
     EncoderCapacity, FrameCommandEncoder, FrameComputePass, FrameRayTracingPass, Keepalive,
     declare_miss, declare_miss_message,
@@ -17,7 +18,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub(in super::super) fn new(
         runtime: &Runtime,
         label: Option<&str>,
-        mip_pipeline: Arc<OnceLock<ComputePipeline<'d>>>,
+        mip_pipeline: Arc<OnceLock<ComputePipeline<'d, AnySignature>>>,
     ) -> Self {
         tracing::trace!(?label, "begin command encoder");
         Self {
@@ -154,7 +155,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub(in super::super) fn check_surface_texture(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        texture: &'f super::super::SurfaceTexture<'d, '_>,
     ) -> bool {
         self.check_texture(texture.texture())
     }
@@ -169,7 +170,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     ///
     /// Declared recordings block frame-slot reuse until submission completes (also
     /// while neither submitted nor dropped); undeclared references are unprotected.
-    pub fn use_frame_slice(&mut self, slice: &FrameSlice<'_, 'd>) {
+    pub fn use_frame_slice(&mut self, slice: &FrameSlice<'d, '_>) {
         if self.check_buffer(slice.buffer()) {
             self.hold(slice.buffer().keepalive());
             self.add_stamp(slice.stamp_guard());
@@ -313,8 +314,8 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// ```no_run
     /// use ngpu::api::CommandEncoder;
     /// fn sequential(encoder: &mut CommandEncoder<'_>) {
-    ///     drop(encoder.begin_compute_pass(None));
-    ///     drop(encoder.begin_compute_pass(None));
+    ///     drop(encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None }));
+    ///     drop(encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None }));
     /// }
     /// ```
     ///
@@ -323,7 +324,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// ```compile_fail
     /// use ngpu::api::{CommandEncoder, WorkgroupCount};
     /// fn unbound(encoder: &mut CommandEncoder<'_>) {
-    ///     let mut pass = encoder.begin_compute_pass(None);
+    ///     let mut pass = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
     ///     pass.dispatch_workgroups(WorkgroupCount::ONE, WorkgroupCount::ONE, WorkgroupCount::ONE);
     /// }
     /// ```
@@ -331,16 +332,16 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// ```compile_fail
     /// use ngpu::api::CommandEncoder;
     /// fn overlapping(encoder: &mut CommandEncoder<'_>) {
-    ///     let first = encoder.begin_compute_pass(None);
-    ///     let second = encoder.begin_compute_pass(None);
+    ///     let first = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
+    ///     let second = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
     ///     drop((first, second));
     /// }
     /// ```
     pub fn begin_compute_pass(
         &mut self,
-        label: Option<&str>,
-    ) -> super::FrameComputePass<'_, 'd, 'f> {
-        tracing::trace!(?label, "begin compute pass");
+        desc: &super::passes::ComputePassDesc<'_>,
+    ) -> super::FrameComputePass<'d, 'f, '_, super::passes::NoPipeline> {
+        tracing::trace!(label = ?desc.label, "begin compute pass");
         FrameComputePass {
             encoder: self,
             expected: Arc::from([]),
@@ -351,9 +352,9 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// Begin a ray-tracing pass.
     pub fn begin_ray_tracing_pass(
         &mut self,
-        label: Option<&str>,
-    ) -> super::FrameRayTracingPass<'_, 'd, 'f> {
-        tracing::trace!(?label, "begin ray tracing pass");
+        desc: &super::passes::RayTracingPassDesc<'_>,
+    ) -> super::FrameRayTracingPass<'d, 'f, '_, super::passes::NoPipeline> {
+        tracing::trace!(label = ?desc.label, "begin ray tracing pass");
         FrameRayTracingPass {
             encoder: self,
             expected: Arc::from([]),

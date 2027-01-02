@@ -17,7 +17,7 @@ use crate::types::{
 };
 use anyhow::Result;
 
-/// Caller-supplied device capacities from `RuntimeDescriptor`,
+/// Caller-supplied device capacities from `RuntimeDesc`,
 /// resolved against backend limits at device creation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeviceCreateParams {
@@ -233,6 +233,13 @@ pub trait GpuBackendMut:
     }
     /// Forwarded to the API's debug naming; default no-op, so callers need no feature gate.
     fn set_texture_debug_name(&mut self, _handle: TextureHandle, _name: &str) {}
+    /// Name the buffer object for GPU debuggers/validation messages.
+    /// Default no-op; backends with a named buffer object override.
+    fn set_buffer_debug_name(&mut self, _handle: BufferHandle, _name: &str) {}
+    /// Name the sampler object for GPU debuggers/validation messages.
+    /// Default no-op: DX12 samplers are bare descriptors with no
+    /// nameable object, so only Vulkan/Metal/mock override.
+    fn set_sampler_debug_name(&mut self, _handle: SamplerHandle, _name: &str) {}
     /// Storage: UAV slot of `mip_level`. Sampled-only: SRV slot at level 0. `None` if unregistered
     /// or no slot for the level.
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32>;
@@ -240,8 +247,11 @@ pub trait GpuBackendMut:
     /// Sampled-pool (SRV) index covering all mips; `None` without an SRV slot.
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32>;
 
-    fn create_sampler(&mut self, device: DeviceHandle, desc: &SamplerDesc)
-    -> Result<SamplerHandle>;
+    fn create_sampler(
+        &mut self,
+        device: DeviceHandle,
+        desc: &SamplerDesc<'_>,
+    ) -> Result<SamplerHandle>;
     fn destroy_sampler(&mut self, sampler: SamplerHandle);
     fn sampler_bindless_index(&self, sampler: SamplerHandle) -> Option<u32>;
 

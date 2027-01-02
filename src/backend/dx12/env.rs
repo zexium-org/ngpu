@@ -1,3 +1,5 @@
+/// Adapter id selecting the WARP software adapter instead of a
+/// hardware adapter (DX12 only).
 pub const WARP_ADAPTER_ID: u32 = u32::MAX;
 
 pub fn env_force_warp() -> bool {

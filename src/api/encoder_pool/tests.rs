@@ -1,7 +1,9 @@
 use super::*;
+use crate::api::signature::AnySignature;
 use crate::api::{
-    Buffer, BufferDesc, BufferKindDesc, BufferUsage, ComputePipeline, ComputePipelineDesc,
-    MemoryPlacement, Queue, ResourceAccess, ShaderDesc,
+    Buffer, BufferDesc, BufferSlice, BufferUsage, CommandEncoderDesc, ComputePassDesc,
+    ComputePipeline, ComputePipelineDesc, ComputeStage, MemoryPlacement, Queue, ResourceAccess,
+    ScatteredKind, ShaderDesc, SlotPolicy,
 };
 
 fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
@@ -15,23 +17,30 @@ fn budget(max_retained_encoders: usize, max_reserved_entries: usize) -> EncoderP
     }
 }
 
-fn buffer<'d>(device: &Device<'d>) -> Buffer<'d> {
+fn buffer<'d>(device: &Device<'d>) -> Buffer<'d, ScatteredKind> {
     device
-        .create_buffer(&BufferDesc {
-            label: None,
-            size: crate::types::nonzero_u64::<64>(),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(crate::types::nonzero_u32::<4>()),
-                placement: MemoryPlacement::DeviceLocal,
+        .create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: None,
+                size: crate::types::nonzero_u64::<64>(),
+                kind: ScatteredKind {
+                    element_stride: Some(crate::types::nonzero_u32::<4>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
             },
-            usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
-        })
+        )
         .expect("buffer")
 }
 
-fn record_clears<'d>(encoder: &mut PooledEncoder<'d>, buffer: &Buffer<'d>, count: usize) {
+fn record_clears<'d>(
+    encoder: &mut PooledEncoder<'d>,
+    buffer: &Buffer<'d, ScatteredKind>,
+    count: usize,
+) {
     for _ in 0..count {
-        encoder.clear_buffer(buffer, 0, None);
+        encoder.clear_buffer(&BufferSlice::whole(buffer).try_aligned::<4>().unwrap());
     }
 }
 
@@ -41,14 +50,14 @@ fn finish_records_peak_and_next_acquire_reserves_it() {
         let pool = EncoderPool::new(&device, budget(1, usize::MAX));
         let buffer = buffer(&device);
 
-        let mut first = pool.acquire(None);
+        let mut first = pool.acquire(&CommandEncoderDesc { label: None });
         assert_eq!(first.reserved_commands(), 0, "no peak yet");
         record_clears(&mut first, &buffer, 40);
         let _ = first.finish().expect("finish");
         assert_eq!(pool.stats().peak_commands, 40);
 
         // A smaller recording does not shrink the reservation.
-        let mut second = pool.acquire(None);
+        let mut second = pool.acquire(&CommandEncoderDesc { label: None });
         assert!(
             second.reserved_commands() >= 40,
             "reserved {} for peak 40",
@@ -58,7 +67,7 @@ fn finish_records_peak_and_next_acquire_reserves_it() {
         let _ = second.finish().expect("finish");
         assert_eq!(pool.stats().peak_commands, 40);
 
-        let third = pool.acquire(None);
+        let third = pool.acquire(&CommandEncoderDesc { label: None });
         assert!(third.reserved_commands() >= 40);
     });
 }
@@ -69,12 +78,12 @@ fn reservation_is_capped_by_budget() {
         let pool = EncoderPool::new(&device, budget(1, 8));
         let buffer = buffer(&device);
 
-        let mut first = pool.acquire(None);
+        let mut first = pool.acquire(&CommandEncoderDesc { label: None });
         record_clears(&mut first, &buffer, 40);
         let _ = first.finish().expect("finish");
         assert_eq!(pool.stats().peak_commands, 40, "peak is uncapped");
 
-        let second = pool.acquire(None);
+        let second = pool.acquire(&CommandEncoderDesc { label: None });
         assert_eq!(second.reserved_commands(), 8, "reservation is capped");
     });
 }
@@ -85,14 +94,14 @@ fn dropped_encoder_is_retained_and_reused_within_budget() {
         let pool = EncoderPool::new(&device, budget(1, usize::MAX));
         let buffer = buffer(&device);
 
-        let mut first = pool.acquire(None);
+        let mut first = pool.acquire(&CommandEncoderDesc { label: None });
         record_clears(&mut first, &buffer, 40);
         drop(first);
         assert_eq!(pool.stats().retained_encoders, 1);
         assert_eq!(pool.stats().peak_commands, 0, "unfinished records no peak");
 
         // Reused encoder keeps the capacity it grew to.
-        let second = pool.acquire(None);
+        let second = pool.acquire(&CommandEncoderDesc { label: None });
         assert_eq!(pool.stats().retained_encoders, 0);
         assert!(second.reserved_commands() >= 40);
         drop(second);
@@ -104,21 +113,21 @@ fn dropped_encoder_is_retained_and_reused_within_budget() {
 fn retained_budget_bounds_idle_encoders() {
     fixture(|device, _queue| {
         let pool = EncoderPool::new(&device, budget(0, usize::MAX));
-        drop(pool.acquire(None));
+        drop(pool.acquire(&CommandEncoderDesc { label: None }));
         assert_eq!(pool.stats().retained_encoders, 0);
 
         let pool = EncoderPool::new(&device, budget(1, usize::MAX));
-        let first = pool.acquire(None);
-        let second = pool.acquire(None);
+        let first = pool.acquire(&CommandEncoderDesc { label: None });
+        let second = pool.acquire(&CommandEncoderDesc { label: None });
         drop(first);
         drop(second);
         assert_eq!(pool.stats().retained_encoders, 1);
     });
 }
 
-fn pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
+fn pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d, AnySignature> {
     let shader = device
-        .create_compute_shader(&ShaderDesc {
+        .create_shader_as::<ComputeStage>(&ShaderDesc {
             label: None,
             source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
                      void cs_main(Scattered<uint> data, ThreadId id) {}",
@@ -126,10 +135,14 @@ fn pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
         })
         .expect("shader");
     device
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        })
+        .create_compute_pipeline(
+            (),
+            None,
+            &ComputePipelineDesc {
+                label: None,
+                shader: &shader,
+            },
+        )
         .expect("pipeline")
 }
 
@@ -137,13 +150,13 @@ fn pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
 /// command count via the pool peak of a fresh pool.
 fn applied_commands<'d>(
     device: &Device<'d>,
-    pipeline: &ComputePipeline<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
     set: &BindingSet<'d, 2>,
 ) -> usize {
     let pool = EncoderPool::new(device, budget(0, usize::MAX));
-    let mut encoder = pool.acquire(None);
+    let mut encoder = pool.acquire(&CommandEncoderDesc { label: None });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(pipeline);
         pass.set_binding_set(set);
         pass.dispatch_workgroups(

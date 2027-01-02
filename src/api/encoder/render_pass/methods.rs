@@ -1,14 +1,15 @@
-use super::super::passes::{Bound, Mesh, Raster};
+use super::super::passes::{BoundDraw, Mesh, Raster};
 use super::super::{Access, ResourceUse, Stage};
 use super::{DrawKind, FrameRenderPass, RenderPassState};
 use crate::api::encoder_pool::BindingSet;
 use crate::api::pipeline::ProvenScissor;
-use crate::api::pipeline::{PassProof, RenderPipelineN};
-use crate::api::{Buffer, FrameBindlessId, MeshPipeline, RenderPipeline};
+use crate::api::resource::{Buffer, BufferKindMarker, FrameBindlessId};
+use crate::api::signature::{AnySignature, PipelineSignature};
+use crate::api::{MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
 use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, WorkgroupCount};
 
-impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
+impl<'d, 'f, 'a, S, const N: usize> FrameRenderPass<'d, 'f, 'a, S, N> {
     /// Declare resources the next draw touches.
     ///
     /// Barriers derive and insert before pass begin at submit. Consumed by
@@ -17,7 +18,13 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
     /// need separate passes. Attachments record automatically and must not
     /// be declared (feedback loop). Declare vertex/index buffers as
     /// `BufferUse::VERTEX_FETCH`/`BufferUse::INDEX_FETCH`.
-    pub fn declare_uses(&mut self, uses: &[ResourceUse<'_, 'd>]) {
+    pub fn declare_uses<
+        K: super::super::super::resource::BufferKindMarker,
+        L: super::super::super::resource::TextureKindMarker,
+    >(
+        &mut self,
+        uses: &[ResourceUse<'d, '_, K, L>],
+    ) {
         // Feedback loop: reject declaring own color attachments for shader
         // read/write. Attachment-kind declarations are allowed for pre-pass
         // derivation. Depth is not exposed as a texture, so it cannot be
@@ -49,7 +56,7 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
     #[cfg(feature = "graphics")]
     pub fn declare_surface_use(
         &mut self,
-        texture: &'f crate::api::SurfaceTexture<'_, 'd>,
+        texture: &'f crate::api::SurfaceTexture<'d, '_>,
         usage: super::super::TextureUse,
     ) {
         let inner = &mut self.inner;
@@ -82,64 +89,52 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
         self.inner.declared_uses.append(&mut self.inner.staged_uses);
     }
 
-    pub fn set_pipeline(
+    /// Bind a render pipeline with the pass's color count `N`
+    /// and signature `Sig`. When the descriptor carried a
+    /// `PassProof`, only proof identity validates; otherwise
+    /// format, sample-count, and depth compatibility scan here.
+    pub fn set_pipeline<Sig: PipelineSignature<'d>>(
         mut self,
-        pipeline: &RenderPipeline<'d>,
-    ) -> FrameRenderPass<'a, 'd, 'f, Bound<Raster>, N> {
-        let matches = pipeline.targets().len() == self.inner.slot_formats.len()
-            && pipeline
-                .targets()
-                .iter()
-                .zip(&self.inner.slot_formats)
-                .all(|(target, format)| target.format.get() == *format);
-        if self.inner.state.contains(RenderPassState::VALID)
-            && pipeline.sample_count() != self.inner.sample_count
-        {
-            self.inner
-                .encoder
-                .fail_validation("pipeline sample count does not match the render target");
-        }
-        if self.inner.state.contains(RenderPassState::VALID) && !matches {
-            self.inner
-                .encoder
-                .fail_validation("pipeline color targets do not match the pass color attachments");
-        }
-        // A pipeline with depth state requires a matching depth
-        // attachment; no depth state over a depth target stays allowed
-        // (depth test off, clear still applies).
-        if self.inner.state.contains(RenderPassState::VALID)
-            && pipeline
-                .depth_format()
-                .is_some_and(|format| Some(format) != self.inner.depth_format)
-        {
-            self.inner.encoder.fail_validation(
-                "pipeline depth format does not match the render target depth attachment",
-            );
-        }
-        self.inner.encoder.hold(pipeline.keepalive());
-        if pipeline.depth_write_enabled() {
-            self.inner.state.insert(RenderPassState::DEPTH_WRITE);
-        }
-        self.inner
-            .commands
-            .push(RenderCommand::SetPipeline(pipeline.raw()));
-        self.inner.expected = pipeline.interface().resources.expected();
-        self.transition()
-    }
-
-    /// Bind a proven pipeline: format, sample-count, and depth
-    /// compatibility were checked once when `proof` was minted, so
-    /// only proof identity validates here.
-    pub fn set_pipeline_proven(
-        mut self,
-        pipeline: &RenderPipelineN<'d, N>,
-        proof: &PassProof<'d, N>,
-    ) -> FrameRenderPass<'a, 'd, 'f, Bound<Raster>, N> {
+        pipeline: &RenderPipeline<'d, N, Sig>,
+    ) -> FrameRenderPass<'d, 'f, 'a, BoundDraw<Raster, Sig>, N> {
         let pipeline = pipeline.as_erased();
-        if proof.pipeline_raw != pipeline.raw() || self.inner.target != Some(proof.target_raw) {
-            self.inner
-                .encoder
-                .fail_validation("pass proof was minted for a different target or pipeline");
+        if let Some(proof_pipeline) = self.inner.proof_pipeline {
+            if proof_pipeline != pipeline.raw() {
+                self.inner
+                    .encoder
+                    .fail_validation("pass proof was minted for a different pipeline");
+            }
+        } else {
+            let matches = pipeline.targets().len() == self.inner.slot_formats.len()
+                && pipeline
+                    .targets()
+                    .iter()
+                    .zip(&self.inner.slot_formats)
+                    .all(|(target, format)| target.format.get() == *format);
+            if self.inner.state.contains(RenderPassState::VALID)
+                && pipeline.sample_count() != self.inner.sample_count
+            {
+                self.inner
+                    .encoder
+                    .fail_validation("pipeline sample count does not match the render target");
+            }
+            if self.inner.state.contains(RenderPassState::VALID) && !matches {
+                self.inner.encoder.fail_validation(
+                    "pipeline color targets do not match the pass color attachments",
+                );
+            }
+            // A pipeline with depth state requires a matching depth
+            // attachment; no depth state over a depth target stays allowed
+            // (depth test off, clear still applies).
+            if self.inner.state.contains(RenderPassState::VALID)
+                && pipeline
+                    .depth_format()
+                    .is_some_and(|format| Some(format) != self.inner.depth_format)
+            {
+                self.inner.encoder.fail_validation(
+                    "pipeline depth format does not match the render target depth attachment",
+                );
+            }
         }
         self.inner.encoder.hold(pipeline.keepalive());
         if pipeline.depth_write_enabled() {
@@ -148,14 +143,15 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
         self.inner
             .commands
             .push(RenderCommand::SetPipeline(pipeline.raw()));
-        self.inner.expected = pipeline.interface().resources.expected();
+        self.inner.expected = pipeline.expected_categories().to_vec();
         self.transition()
     }
 
-    pub fn set_mesh_pipeline(
+    /// Bind a mesh pipeline, returning the bound pass; see `set_pipeline`.
+    pub fn set_mesh_pipeline<Sig: PipelineSignature<'d>>(
         mut self,
-        pipeline: &MeshPipeline<'d>,
-    ) -> FrameRenderPass<'a, 'd, 'f, Bound<Mesh>, N> {
+        pipeline: &MeshPipeline<'d, Sig>,
+    ) -> FrameRenderPass<'d, 'f, 'a, BoundDraw<Mesh, Sig>, N> {
         if self.inner.state.contains(RenderPassState::VALID)
             && self
                 .inner
@@ -196,12 +192,12 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
         self.inner
             .commands
             .push(RenderCommand::SetMeshPipeline(pipeline.raw()));
-        self.inner.expected = pipeline.interface().resources.expected();
+        self.inner.expected = pipeline.expected_categories().to_vec();
         self.transition()
     }
 
     /// Limit later draws to a rectangle proven to fit this pass's
-    /// target by [`RenderTarget::prove_scissor`](crate::api::RenderTarget::prove_scissor).
+    /// target by [`AnyRenderTarget::prove_scissor`](crate::api::AnyRenderTarget::prove_scissor).
     /// A proof minted for another target is a validation error.
     pub fn set_scissor_rect(&mut self, proof: ProvenScissor<'d>) {
         if self.inner.target != Some(proof.target_raw) {
@@ -222,7 +218,7 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
 
     /// Bind the vertex buffer. Pipelines declare one interleaved
     /// vertex binding on every backend, so there is no slot to pick.
-    pub fn set_vertex_buffer(&mut self, buffer: &Buffer<'d>, offset: u64) {
+    pub fn set_vertex_buffer<K: BufferKindMarker>(&mut self, buffer: &Buffer<'d, K>, offset: u64) {
         if !self.inner.encoder.check_buffer(buffer) {
             return;
         }
@@ -240,7 +236,13 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
         });
     }
 
-    pub fn set_index_buffer(&mut self, buffer: &Buffer<'d>, offset: u64, format: IndexFormat) {
+    /// Bind the index buffer for indexed draws.
+    pub fn set_index_buffer<K: BufferKindMarker>(
+        &mut self,
+        buffer: &Buffer<'d, K>,
+        offset: u64,
+        format: IndexFormat,
+    ) {
         if !self.inner.encoder.check_buffer(buffer) {
             return;
         }
@@ -260,41 +262,36 @@ impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
     }
 }
 
-impl<'d, 'f, K, const C: usize> FrameRenderPass<'_, 'd, 'f, Bound<K>, C> {
+impl<'d, 'f, Kind, Sig: PipelineSignature<'d>, const N: usize>
+    FrameRenderPass<'d, 'f, '_, BoundDraw<Kind, Sig>, N>
+{
     /// Set push constants (user words); empty records nothing. The
     /// word count is capped by [`PushWords`] at compile time.
-    pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
-        self.bind(&[], words.as_slice());
+    pub fn set_push_constants<const W: usize>(&mut self, words: PushWords<W>) {
+        self.bind(&[], words.as_slice(), true);
     }
 
-    /// Set resources and user words; `resources` maps to declared slots in order.
-    ///
-    /// Kind-mismatched ids are validation errors returned by
-    /// [`super::super::CommandEncoder::finish`](super::super::CommandEncoder::finish).
-    pub fn set_bindings<const N: usize>(
+    /// Set resources and user words; `resources` is
+    /// `Sig::Bindings` (typed tuple or erased slice), as in
+    /// `FrameComputePass::set_bindings`.
+    pub fn set_bindings<const W: usize>(
         &mut self,
-        resources: &[FrameBindlessId<'d, 'f, crate::api::AnyCategory, crate::api::AnyAccess>],
-        words: PushWords<N>,
+        resources: Sig::Bindings<'_, 'f>,
+        words: PushWords<W>,
     ) {
-        self.bind(resources, words.as_slice());
-    }
-
-    /// Apply a persistent [`BindingSet`]: its present slots in slot
-    /// order plus its push words, exactly as [`Self::set_bindings`]
-    /// with those resources and words. Neither updating the set nor
-    /// applying it reallocates; an empty set records nothing.
-    pub fn set_binding_set<const N: usize>(&mut self, set: &BindingSet<'d, N>) {
-        self.bind(set.resources(), set.words());
+        let erased = Sig::erase_kind(resources);
+        self.bind(&erased, words.as_slice(), Sig::PROVEN);
     }
 
     fn bind(
         &mut self,
         resources: &[FrameBindlessId<'d, 'f, crate::api::AnyCategory, crate::api::AnyAccess>],
         words: &[u32],
+        proven: bool,
     ) {
         let inner = &mut self.inner;
         if !inner.encoder.check_user_words(words)
-            || !inner.encoder.validate_bindings(resources, &inner.expected)
+            || (!proven && !inner.encoder.validate_bindings(resources, &inner.expected))
         {
             return;
         }
@@ -311,7 +308,19 @@ impl<'d, 'f, K, const C: usize> FrameRenderPass<'_, 'd, 'f, Bound<K>, C> {
     }
 }
 
-impl<const N: usize> FrameRenderPass<'_, '_, '_, Bound<Mesh>, N> {
+impl<'d, Kind, const N: usize> FrameRenderPass<'d, '_, '_, BoundDraw<Kind, AnySignature>, N> {
+    /// Apply a persistent [`BindingSet`]: its present slots in
+    /// slot order plus its push words, exactly as
+    /// `set_bindings` with those resources and words. Only the
+    /// erased signature accepts a binding set. Neither updating
+    /// the set nor applying it reallocates; an empty set records
+    /// nothing.
+    pub fn set_binding_set<const W: usize>(&mut self, set: &BindingSet<'d, W>) {
+        self.bind(set.resources(), set.words(), false);
+    }
+}
+
+impl<Sig, const N: usize> FrameRenderPass<'_, '_, '_, BoundDraw<Mesh, Sig>, N> {
     /// Dispatch mesh workgroups. Each dimension is a
     /// [`WorkgroupCount`]; the Vulkan backend additionally checks
     /// queried mesh limits.
@@ -325,7 +334,7 @@ impl<const N: usize> FrameRenderPass<'_, '_, '_, Bound<Mesh>, N> {
     }
 }
 
-impl<const N: usize> FrameRenderPass<'_, '_, '_, Bound<Raster>, N> {
+impl<Sig, const N: usize> FrameRenderPass<'_, '_, '_, BoundDraw<Raster, Sig>, N> {
     /// Non-indexed draw.
     pub fn draw(&mut self, vertices: DrawRange, instances: DrawRange) {
         self.consume_declared_uses(DrawKind::Draw);

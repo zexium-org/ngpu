@@ -155,6 +155,23 @@ impl GpuBackendMut for MetalBackend {
         buffer::destroy(&mut state, buffer);
     }
 
+    fn set_buffer_debug_name(&mut self, handle: BufferHandle, name: &str) {
+        use super::super::mtl::MTLResource as _;
+        let state = self.shared.read();
+        if let Some(buffer) = state.resources.buffers.get(&handle) {
+            buffer
+                .buffer
+                .setLabel(Some(&super::super::mtl::NSString::from_str(name)));
+        }
+    }
+
+    fn set_sampler_debug_name(&mut self, _handle: SamplerHandle, _name: &str) {
+        // Applied at creation from `SamplerDesc::label` via the
+        // sampler descriptor: `MTLSamplerState.label` is read-only,
+        // so there is no post-creation rename. The API passes the
+        // same label here that creation already applied.
+    }
+
     fn write_buffer(&mut self, buffer: BufferHandle, offset: u64, data: &[u8]) -> Result<()> {
         let state = self.shared.write();
         buffer::write(&state, buffer, offset, data)
@@ -303,6 +320,16 @@ impl GpuBackendMut for MetalBackend {
         texture::destroy(&mut state, texture);
     }
 
+    fn set_texture_debug_name(&mut self, handle: TextureHandle, name: &str) {
+        use super::super::mtl::MTLResource as _;
+        let state = self.shared.read();
+        if let Some(texture) = state.resources.textures.get(&handle) {
+            texture
+                .texture
+                .setLabel(Some(&super::super::mtl::NSString::from_str(name)));
+        }
+    }
+
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {
         let state = self.shared.read();
         texture::bindless_index(&state, texture, mip_level)
@@ -316,7 +343,7 @@ impl GpuBackendMut for MetalBackend {
     fn create_sampler(
         &mut self,
         device: DeviceHandle,
-        desc: &SamplerDesc,
+        desc: &SamplerDesc<'_>,
     ) -> Result<SamplerHandle> {
         let mut state = self.shared.write();
         sampler::create(&mut state, device, desc)

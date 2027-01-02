@@ -38,7 +38,11 @@
 //! }
 //! ```
 
+// CUDA/WebGPU lowering is test-only: no runtime backend consumes it,
+// but the tests keep it compiling against Slang's WGSL/CUDA targets.
+#[cfg(test)]
 mod cuda_layout;
+#[cfg(test)]
 mod cuda_lower;
 mod cuda_rewrite;
 mod entry_transform;
@@ -46,6 +50,7 @@ mod extract;
 mod native;
 mod params;
 mod types;
+#[cfg(test)]
 mod webgpu;
 mod wrapper;
 
@@ -60,43 +65,27 @@ mod tests_d;
 #[cfg(test)]
 mod tests_e;
 
-pub use cuda_layout::CudaLaunchArgKind;
-pub use cuda_layout::CudaStorageTextureSpec;
-pub use cuda_layout::derive_cuda_storage_texture_specs;
-pub use cuda_layout::extract_cuda_compute_launch_layout;
+#[cfg(test)]
 pub use cuda_layout::transform_virtual_main_cuda_compute;
-pub use cuda_layout::transform_virtual_main_cuda_compute_specialized;
+#[cfg(test)]
 pub use cuda_lower::transform_virtual_main_webgpu_compute;
-pub use cuda_lower::transform_virtual_main_webgpu_graphics;
-pub use cuda_lower::transform_virtual_main_webgpu_graphics_with_remaps;
 pub use cuda_rewrite::effective_slang_source_for_compile;
-pub use cuda_rewrite::effective_slang_source_for_compile_with_remaps;
-pub(crate) use entry_transform::flatten_bindless_params;
-pub(crate) use entry_transform::is_in_line_comment;
-pub(crate) use entry_transform::mesh_payload_type;
-pub(crate) use entry_transform::mesh_vertices_type;
-pub use entry_transform::scalar_specialization_macro;
-pub use entry_transform::single_compute_entry_name;
-pub(crate) use entry_transform::stage_input_payload_type;
+pub use entry_transform::flatten_bindless_params;
+pub use entry_transform::is_in_line_comment;
+pub use entry_transform::mesh_payload_type;
+pub use entry_transform::mesh_vertices_type;
+pub use entry_transform::stage_input_payload_type;
 pub use extract::extract_binding_element_type_names;
 pub use extract::extract_push_constant_accesses;
 pub use extract::extract_push_constant_categories;
 #[cfg(all(feature = "dx12", target_os = "windows"))]
-pub(crate) use extract::extract_push_constant_slot_kinds;
-pub use native::StageRemaps;
-pub use native::WgpuComputeLayout;
-pub use native::WgpuComputeResourceKind;
-pub use native::extract_webgpu_compute_layout;
-pub use native::extract_webgpu_graphics_layout;
-pub use native::extract_webgpu_graphics_layout_with_remaps;
+pub use extract::extract_push_constant_slot_kinds;
+#[cfg(test)]
 pub use native::transform_virtual_main;
 pub use native::transform_virtual_main_with_remaps;
-pub(crate) use native::validate_entry_user_words;
-pub use native::webgpu_direct_spatial_texels;
+pub use native::validate_entry_user_words;
 pub use types::EntryDef;
 pub use types::Param;
-pub use types::ParamItem;
 pub use types::ParamKind;
 pub use types::Stage;
-pub use types::SvKind;
-pub(crate) use types::find_all_entries;
+pub use types::find_all_entries;

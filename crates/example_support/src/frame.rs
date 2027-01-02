@@ -1,55 +1,59 @@
 use crate::recording::CaptureDump;
 use ngpu::api::readback::{ReadbackOutcome, ReadbackRing};
 use ngpu::api::{
-    CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex,
-    Surface, Texture, TextureCopyRegion, TextureDesc,
+    AnyTextureKind, CommandEncoder, Device, DirectKind, Maintain, Queue, RenderTarget,
+    RenderTargetDesc, SlotPolicy, SubmissionIndex, Surface, Texture, TextureDesc,
+    TextureKindMarker, TextureRegion,
 };
 use ngpu::api::{
-    DepthFormat, Extent2D, MipLevels, RenderFormat, StorageFormat, SurfaceConfig, TextureFlags,
-    TextureKindDesc,
+    DepthFormat, Extent2D, MipLevels, RenderFormat, StorageFormat, SurfaceDesc, TextureFlags,
 };
 use winit::window::Window;
 
 struct Capture<'d> {
     dump: CaptureDump,
-    texture: Texture<'d>,
+    texture: Texture<'d, DirectKind>,
     ring: ReadbackRing<'d>,
     pixels: Vec<u8>,
 }
 
-enum Sink<'w, 'd> {
-    Window(Surface<'w, 'd>),
+enum Sink<'d, 'w> {
+    Window(Surface<'d, 'w>),
     Capture(Box<Capture<'d>>),
 }
 
-enum Source<'a, 'd> {
+enum Source<'d, 'a> {
     Target,
-    Texture(&'a Texture<'d>),
+    Texture(&'a Texture<'d, AnyTextureKind>),
 }
 
 /// `'w` is the window borrow, `'d` the device brand.
-pub struct Output<'w, 'd> {
-    sink: Sink<'w, 'd>,
-    target: RenderTarget<'d>,
+pub struct Output<'d, 'w> {
+    sink: Sink<'d, 'w>,
+    target: RenderTarget<'d, 1>,
     depth: Option<DepthFormat>,
 }
 
-impl<'w, 'd> Output<'w, 'd> {
+impl<'d, 'w> Output<'d, 'w> {
     fn target_for(
         device: &Device<'d>,
         format: RenderFormat,
         (width, height): (u32, u32),
         depth: Option<DepthFormat>,
-    ) -> ngpu::api::Result<RenderTarget<'d>> {
-        device.create_render_target(&RenderTargetDesc {
-            extent: Extent2D::new(
-                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-                std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
-            ),
-            color_formats: vec![format],
-            depth,
-            sample_count: ngpu::api::SampleCount::X1,
-        })
+    ) -> ngpu::api::Result<RenderTarget<'d, 1>> {
+        device.create_render_target(
+            SlotPolicy::Wait,
+            &RenderTargetDesc {
+                label: None,
+                extent: Extent2D::new(
+                    std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+                    std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+                ),
+                color_formats: [format],
+                depth,
+                sample_count: ngpu::api::SampleCount::X1,
+            },
+        )
     }
 
     /// Kept across [`Self::resize`].
@@ -79,10 +83,10 @@ impl<'w, 'd> Output<'w, 'd> {
         // not fix one (Vulkan/Wayland) otherwise start occluded at
         // (0, 0) until the first resize event.
         let size = window.inner_size();
-        let config = SurfaceConfig {
+        let config = SurfaceDesc {
             initial_extent: std::num::NonZeroU32::new(size.width)
                 .zip(std::num::NonZeroU32::new(size.height)),
-            ..SurfaceConfig::default()
+            ..SurfaceDesc::default()
         };
         let surface = Surface::new(device, queue, window, &config)?;
         let target = Self::target_for(device, surface.format()?, surface.size()?, None)?;
@@ -105,18 +109,21 @@ impl<'w, 'd> Output<'w, 'd> {
         let dump = CaptureDump::from_env()?;
         let (width, height) = dump.size();
         let format = CaptureDump::format();
-        let texture = device.create_texture(&TextureDesc {
-            label: Some("capture"),
-            extent: Extent2D::new(
-                std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
-                std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
-            ),
-            kind: TextureKindDesc::Direct {
-                format: StorageFormat::Rgba8Unorm,
+        let texture = device.create_texture(
+            SlotPolicy::Wait,
+            &TextureDesc {
+                label: Some("capture"),
+                extent: Extent2D::new(
+                    std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
+                    std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
+                ),
+                kind: DirectKind {
+                    format: StorageFormat::Rgba8Unorm,
+                },
+                flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
+                mip_levels: MipLevels::ONE,
             },
-            flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
-            mip_levels: MipLevels::ONE,
-        })?;
+        )?;
         let ring = ReadbackRing::new(device, queue, width, height, format, READBACK_SLOTS)?;
         let pixels = vec![0; ring.byte_len()?];
         let target = Self::target_for(device, RenderFormat::Rgba8Unorm, (width, height), None)?;
@@ -133,7 +140,7 @@ impl<'w, 'd> Output<'w, 'd> {
     }
 
     #[must_use]
-    pub const fn target(&self) -> &RenderTarget<'d> {
+    pub const fn target(&self) -> &RenderTarget<'d, 1> {
         &self.target
     }
 
@@ -213,25 +220,15 @@ impl<'w, 'd> Output<'w, 'd> {
     ///
     /// # Errors
     /// Recording, submission, presentation, or capture write fails.
-    pub fn present_texture(
+    pub fn present_texture<K: TextureKindMarker>(
         &mut self,
         device: &Device<'d>,
         queue: &Queue<'d>,
         encoder: CommandEncoder<'d>,
-        source: &Texture<'d>,
+        source: &Texture<'d, K>,
     ) -> ngpu::api::Result<SubmissionIndex<'d>> {
-        self.submit(device, queue, encoder, &Source::Texture(source))
-    }
-
-    fn copy_region(target: &RenderTarget<'d>) -> TextureCopyRegion {
-        TextureCopyRegion {
-            src_x: 0,
-            src_y: 0,
-            dst_x: 0,
-            dst_y: 0,
-            width: target.width(),
-            height: target.height(),
-        }
+        let erased = source.clone().erase_kind();
+        self.submit(device, queue, encoder, &Source::Texture(&erased))
     }
 
     fn submit(
@@ -239,7 +236,7 @@ impl<'w, 'd> Output<'w, 'd> {
         device: &Device<'d>,
         queue: &Queue<'d>,
         mut encoder: CommandEncoder<'d>,
-        source: &Source<'_, 'd>,
+        source: &Source<'d, '_>,
     ) -> ngpu::api::Result<SubmissionIndex<'d>> {
         let submitted = match &mut self.sink {
             Sink::Window(surface) => {
@@ -249,15 +246,20 @@ impl<'w, 'd> Output<'w, 'd> {
                 // the rendering it reads.
                 let _rendered = queue.submit([encoder.finish()?])?;
                 let frame = surface.begin_frame()?;
-                let mut frame_encoder = frame.create_encoder(device);
+                let mut frame_encoder = frame.encoder(device);
                 match source {
                     Source::Target => frame_encoder
                         .copy_render_target_to_surface_texture(&self.target, frame.texture()),
-                    Source::Texture(texture) => frame_encoder.copy_texture_to_surface_texture(
-                        texture,
-                        frame.texture(),
-                        &Self::copy_region(&self.target),
-                    ),
+                    Source::Texture(texture) => {
+                        let region = TextureRegion::whole(texture)
+                            .map_err(|error| ngpu::api::NgpuError::Validation(error.to_string()))?;
+                        frame_encoder.copy_texture_to_surface_texture(
+                            &region,
+                            frame.texture(),
+                            0,
+                            0,
+                        );
+                    }
                 }
                 let index = queue.submit([frame_encoder.finish()?])?;
                 frame.present(Some(index))?
@@ -267,13 +269,17 @@ impl<'w, 'd> Output<'w, 'd> {
                     Source::Target => {
                         encoder.copy_render_target_to_texture(&self.target, &capture.texture);
                     }
-                    Source::Texture(texture) => encoder.copy_texture_to_texture(
-                        texture,
-                        &capture.texture,
-                        &Self::copy_region(&self.target),
-                    ),
+                    Source::Texture(texture) => {
+                        let src = TextureRegion::whole(texture)
+                            .map_err(|error| ngpu::api::NgpuError::Validation(error.to_string()))?;
+                        let dst = TextureRegion::whole(&capture.texture)
+                            .map_err(|error| ngpu::api::NgpuError::Validation(error.to_string()))?;
+                        encoder.copy_texture_to_texture(&src, &dst);
+                    }
                 }
-                let ticket = capture.ring.record_copy(&mut encoder, &capture.texture)?;
+                let ticket = capture
+                    .ring
+                    .record_copy(&mut encoder, &capture.texture.clone().erase_kind())?;
                 let index = queue.submit([encoder.finish()?])?;
                 let ticket = capture.ring.commit(ticket, index)?;
                 queue.poll(Maintain::WaitForSubmission(index))?;

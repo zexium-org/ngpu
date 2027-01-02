@@ -104,6 +104,10 @@ pub struct SurfaceState {
     pub pending_acquire_count: u32,
     /// Waiting for GPU completion before `SwapchainReturned`.
     pub pending_swapchain_returns: Vec<(u32, crate::timeline::TimelineValue)>,
+    /// `SurfaceDesc::label`, stored only when validation (and thus
+    /// `VK_EXT_debug_utils`) is active; reapplied to each recreated
+    /// swapchain. `None` also means naming is unavailable.
+    pub debug_name: Option<String>,
 }
 
 #[derive(Clone)]

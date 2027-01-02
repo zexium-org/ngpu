@@ -5,19 +5,29 @@ use crate::checked::sat_u32;
 use super::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Vertex attribute element format: component count and scalar type as read by the shader.
 pub enum VertexFormat {
+    /// One 32-bit float.
     Float32,
+    /// Two 32-bit floats.
     Float32x2,
+    /// Three 32-bit floats.
     Float32x3,
+    /// Four 32-bit floats.
     Float32x4,
+    /// One 32-bit unsigned integer.
     Uint32,
+    /// One 32-bit signed integer.
     Sint32,
+    /// Four 8-bit unsigned integers, delivered as integers.
     Uint8x4,
+    /// Four 8-bit unsigned-normalized values, delivered as floats in `0.0..=1.0`.
     Unorm8x4,
 }
 
 impl VertexFormat {
     #[must_use]
+    /// Bytes one attribute of this format occupies in the vertex.
     pub const fn size(&self) -> u32 {
         match self {
             Self::Float32x2 => 8,
@@ -29,18 +39,22 @@ impl VertexFormat {
 }
 
 #[derive(Debug, Clone)]
+/// One vertex attribute: shader location, format, and offset within the vertex stride.
 pub struct VertexAttribute {
     /// Shader location.
     pub location: u32,
+    /// Element format read from the buffer.
     pub format: VertexFormat,
     /// Byte offset in the vertex.
     pub offset: u32,
 }
 
 #[derive(Debug, Clone)]
+/// Vertex buffer layout: stride plus the attributes fetched per vertex.
 pub struct VertexBufferLayout {
     /// Vertex stride in bytes.
     pub stride: u32,
+    /// Attributes in fetch order; locations must match the shader inputs.
     pub attributes: Vec<VertexAttribute>,
 }
 
@@ -90,24 +104,34 @@ impl VertexBufferLayout {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// How vertices assemble into primitives.
 pub enum PrimitiveTopology {
+    /// Each vertex is a point.
     PointList,
+    /// Every pair of vertices is a separate line segment.
     LineList,
+    /// Consecutive vertices form a connected line strip.
     LineStrip,
     #[default]
+    /// Every three vertices form a separate triangle.
     TriangleList,
+    /// Consecutive vertex triples form a connected triangle strip.
     TriangleStrip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Index buffer element width.
 pub enum IndexFormat {
     #[default]
+    /// 16-bit indices; at most 65,536 addressable vertices.
     Uint16,
+    /// 32-bit indices.
     Uint32,
 }
 
 impl IndexFormat {
     #[must_use]
+    /// Bytes per index (`2` or `4`).
     pub const fn size(&self) -> u32 {
         match self {
             Self::Uint16 => 2,
@@ -116,44 +140,19 @@ impl IndexFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeviceType {
-    DiscreteGpu,
-    IntegratedGpu,
-    Cpu,
-    Other,
-}
-
-/// Slang optimization level; `None` works around driver bugs.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum OptimizationLevel {
-    /// No optimization; loads/barriers preserved.
-    None,
-    #[default]
-    Default,
-    High,
-    /// Maximum optimization; slow to compile.
-    Maximal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BackendType {
-    Vulkan,
-    Metal,
-    Dx12,
-}
-
-/// 2D position+color vertex.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
+/// 2D position + RGBA color vertex, matching the built-in 2D shader inputs.
 pub struct Vertex2D {
+    /// Position in clip space (`x`, `y`).
     pub position: [f32; 2],
+    /// RGBA color, components nominally `0.0..=1.0`.
     pub color: [f32; 4],
 }
 
 impl Vertex2D {
     #[must_use]
+    /// Vertex at (`x`, `y`) with `color`.
     pub const fn new(x: f32, y: f32, color: Color) -> Self {
         Self {
             position: [x, y],
@@ -162,6 +161,7 @@ impl Vertex2D {
     }
 
     #[must_use]
+    /// Buffer layout matching this struct's fields in order.
     pub fn layout() -> VertexBufferLayout {
         VertexBufferLayout::from_formats::<Self>(&[
             VertexFormat::Float32x2,
@@ -174,12 +174,15 @@ impl Vertex2D {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex2DUv {
+    /// Position in clip space (`x`, `y`).
     pub position: [f32; 2],
+    /// Texture coordinates (`u`, `v`).
     pub uv: [f32; 2],
 }
 
 impl Vertex2DUv {
     #[must_use]
+    /// Vertex at (`x`, `y`) sampling at (`u`, `v`).
     pub const fn new(x: f32, y: f32, u: f32, v: f32) -> Self {
         Self {
             position: [x, y],
@@ -188,6 +191,7 @@ impl Vertex2DUv {
     }
 
     #[must_use]
+    /// Buffer layout matching this struct's fields in order.
     pub fn layout() -> VertexBufferLayout {
         VertexBufferLayout::from_formats::<Self>(&[
             VertexFormat::Float32x2,

@@ -34,7 +34,7 @@ impl ComputePipeline {
     /// Create with optional debug label (applied on Metal).
     ///
     /// # Errors
-    /// Operation fails.
+    /// Shader reflection or backend pipeline creation fails.
     pub fn new_with_label(
         device: &Runtime,
         compute_shader: &ShaderModule<'_, impl crate::shader::ShaderStage>,

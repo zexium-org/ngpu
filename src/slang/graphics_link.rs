@@ -16,13 +16,18 @@ mod resources;
 mod tests;
 mod types;
 
-pub use link::{
-    link_mesh_pipeline, link_raster_pipeline, missing_required_bindings, refine_payload_link,
-};
-pub use parse::{parse_semantic, parse_struct_fields, parse_value_shape};
-pub use payload::{link_payload_fields, validate_vertex_layout};
+#[cfg(test)]
+pub use link::missing_required_bindings;
+pub use link::{link_mesh_pipeline, link_raster_pipeline, refine_payload_link};
+pub use parse::parse_semantic;
+pub use parse::parse_value_shape;
+pub use payload::validate_vertex_layout;
 pub use types::{
-    GraphicsPipelineInterface, InterpolationMode, LinkedMeshPipeline, LinkedRasterPipeline,
-    PipelineResource, PipelineResourceContract, SlotRemap, StageInterface, StageIoField,
-    remap_is_identity, slot_remap_fingerprint,
+    LinkedMeshPipeline, LinkedRasterPipeline, SlotRemap, remap_is_identity, slot_remap_fingerprint,
+};
+// `pub` only so `api` can re-export these at `api::...`; the
+// `graphics_link` module itself is `pub(crate)`.
+pub use types::{
+    GraphicsPipelineInterface, InterpolationMode, PipelineResource, PipelineResourceContract,
+    StageInterface, StageIoField,
 };

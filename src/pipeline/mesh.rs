@@ -23,7 +23,7 @@ pub struct MeshPipeline {
 
 /// Shader modules and raster state for [`MeshPipeline::new`].
 #[cfg(test)]
-pub struct MeshPipelineDesc<'a, 'd> {
+pub struct MeshPipelineDesc<'d, 'a> {
     /// `[ngpu_mesh]` / `mesh_main` module.
     pub mesh: &'a ShaderModule<'d, MeshStage>,
     /// `[ngpu_fragment]` / `fs_main` module.
@@ -41,12 +41,12 @@ impl MeshPipeline {
     /// [`crate::runtime::RuntimeFeatures::MESH_SHADERS`].
     ///
     /// # Errors
-    /// Operation fails.
+    /// Stage linking, descriptor validation, or backend pipeline creation fails.
     #[cfg(test)]
     pub fn new<'d>(
         device: &Runtime,
         cap: MeshShadersCap<'d>,
-        desc: &MeshPipelineDesc<'_, 'd>,
+        desc: &MeshPipelineDesc<'d, '_>,
     ) -> Result<Self> {
         Self::builder(device, cap)
             .mesh(desc.mesh)
@@ -168,7 +168,7 @@ impl<'a, 'd> MeshPipelineBuilder<'a, 'd> {
     }
 
     /// # Errors
-    /// Operation fails.
+    /// A required stage is missing, descriptor validation fails, or backend pipeline creation fails.
     pub fn build(self) -> Result<MeshPipeline> {
         let mesh = self.mesh.ok_or_else(|| {
             crate::error::NgpuError::Validation(

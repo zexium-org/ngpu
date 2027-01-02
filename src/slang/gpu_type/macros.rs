@@ -34,7 +34,10 @@ macro_rules! gpu_struct {
                 "gpu_struct host layout has padding; use only 4-byte-aligned fields"
             );
             $(::core::assert!(
-                !$crate::api::slang::has_reserved_field_prefix(::core::stringify!($field)),
+                !matches!(
+                    ::core::stringify!($field).as_bytes(),
+                    [b'_', b'_', b'n', b'g', b'p', b'u', b'_', b'p', b'a', b'd', ..]
+                ),
                 "field names beginning with `__ngpu_pad` are reserved"
             );)*
         };

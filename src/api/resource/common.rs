@@ -26,7 +26,7 @@ pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
 /// `set_bindings` validates category/access at record time (errors
 /// at [`CommandEncoder::finish`](super::super::CommandEncoder::finish)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FrameBindlessId<'d, 'f, C: CategoryMarker = AnyCategory, A: AccessMarker = AnyAccess> {
+pub struct FrameBindlessId<'d, 'f, C: CategoryMarker, A: AccessMarker> {
     /// Backend bindless slot; independent space per category.
     index: u32,
     category: ResourceCategory,
@@ -39,11 +39,11 @@ pub struct FrameBindlessId<'d, 'f, C: CategoryMarker = AnyCategory, A: AccessMar
 }
 
 /// Ordinary bindless id: no frame borrow (`'static`).
-pub type BindlessId<'d, C = AnyCategory, A = AnyAccess> = FrameBindlessId<'d, 'static, C, A>;
+pub type BindlessId<'d, C, A> = FrameBindlessId<'d, 'static, C, A>;
 
 impl<'d, 'f, C: CategoryMarker, A: AccessMarker> FrameBindlessId<'d, 'f, C, A> {
     /// Issue an id from a resource.
-    pub(super) fn issue(
+    pub(crate) fn issue(
         runtime: &Runtime,
         category: ResourceCategory,
         access: ResourceAccess,
@@ -81,11 +81,13 @@ impl<'d, 'f, C: CategoryMarker, A: AccessMarker> FrameBindlessId<'d, 'f, C, A> {
     }
 
     #[must_use]
+    /// Runtime category of this id.
     pub const fn category(self) -> ResourceCategory {
         self.category
     }
 
     #[must_use]
+    /// Runtime access of this id.
     pub const fn access(self) -> ResourceAccess {
         self.access
     }

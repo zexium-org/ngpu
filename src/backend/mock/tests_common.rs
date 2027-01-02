@@ -167,12 +167,12 @@ pub(super) fn draw_cmd() -> RenderCommand {
 /// Surface config with an explicit initial extent; the mock invents
 /// no size, so a default config would start occluded at (0, 0).
 #[cfg(feature = "graphics")]
-pub(super) fn surface_config() -> crate::types::SurfaceConfig {
-    crate::types::SurfaceConfig {
+pub(super) fn surface_config() -> crate::types::SurfaceDesc<'static> {
+    crate::types::SurfaceDesc {
         initial_extent: Some((
             std::num::NonZeroU32::new(800).expect("non-zero"),
             std::num::NonZeroU32::new(600).expect("non-zero"),
         )),
-        ..crate::types::SurfaceConfig::default()
+        ..crate::types::SurfaceDesc::default()
     }
 }

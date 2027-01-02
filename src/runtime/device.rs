@@ -11,6 +11,7 @@ use crate::validation_env::Validation;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+/// Logical-device runtime shared by a branded `Device` and its resources.
 pub struct Runtime {
     pub(crate) inner: Arc<DeviceInner>,
 }

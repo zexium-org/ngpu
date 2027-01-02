@@ -2,7 +2,8 @@
 use ngpu::api::BackendType;
 use ngpu::api::shader_cache::{NGPU_SHADER_CACHE_MAGIC, ShaderBytecodeDiskCache};
 use ngpu::api::{
-    ComputePipelineDesc, Device, Instance, RequestAdapterOptions, RuntimeDescriptor, ShaderDesc,
+    AdapterRequestDesc, ComputePipelineDesc, ComputeStage, Device, Instance, RuntimeDesc,
+    ShaderDesc,
 };
 const CACHE_TEST_COMPUTE: &str = r"
 import ngpu_std;
@@ -20,17 +21,21 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 fn create_pipeline_on(runtime: ngpu::api::Runtime) {
     Device::with(runtime, |api_device, _queue| {
         let shader = api_device
-            .create_compute_shader(&ShaderDesc {
+            .create_shader_as::<ComputeStage>(&ShaderDesc {
                 label: None,
                 source: CACHE_TEST_COMPUTE,
                 gpu_types: &[],
             })
             .expect("compile CACHE_TEST_COMPUTE");
         let pipeline = api_device
-            .create_compute_pipeline(&ComputePipelineDesc {
-                label: None,
-                shader: &shader,
-            })
+            .create_compute_pipeline::<ngpu::api::AnySignature, _>(
+                (),
+                None,
+                &ComputePipelineDesc {
+                    label: None,
+                    shader: &shader,
+                },
+            )
             .expect("compute pipeline");
         drop(pipeline);
     })
@@ -41,9 +46,9 @@ fn create_pipeline_on(runtime: ngpu::api::Runtime) {
 fn try_vulkan_gpu() -> Option<(Instance, ngpu::api::Runtime)> {
     let instance = Instance::new().ok()?;
     let device = instance
-        .request_adapter(&RequestAdapterOptions::default())
+        .request_adapter(&AdapterRequestDesc::default())
         .ok()?
-        .request_runtime(&RuntimeDescriptor::default())
+        .request_runtime(&RuntimeDesc::default())
         .ok()?;
     (device.backend_type() == BackendType::Vulkan).then_some((instance, device))
 }
@@ -84,9 +89,9 @@ fn vk_pipeline_cache_survives_reload() {
     drop(device);
 
     let device2 = instance
-        .request_adapter(&RequestAdapterOptions::default())
+        .request_adapter(&AdapterRequestDesc::default())
         .expect("second adapter")
-        .request_runtime(&RuntimeDescriptor::default())
+        .request_runtime(&RuntimeDesc::default())
         .expect("second device create");
     assert_eq!(
         device2.backend_type(),
@@ -108,8 +113,8 @@ fn shader_cache_survives_runtime_reload() {
         return;
     };
     let Ok(device) = instance
-        .request_adapter(&RequestAdapterOptions::default())
-        .and_then(|a| a.request_runtime(&RuntimeDescriptor::default()))
+        .request_adapter(&AdapterRequestDesc::default())
+        .and_then(|a| a.request_runtime(&RuntimeDesc::default()))
     else {
         return;
     };
@@ -131,8 +136,8 @@ fn shader_cache_survives_runtime_reload() {
     drop(first);
 
     let device2 = instance
-        .request_adapter(&RequestAdapterOptions::default())
-        .and_then(|a| a.request_runtime(&RuntimeDescriptor::default()))
+        .request_adapter(&AdapterRequestDesc::default())
+        .and_then(|a| a.request_runtime(&RuntimeDesc::default()))
         .expect("second runtime");
     create_pipeline_on(device2.clone());
     drop(device2);

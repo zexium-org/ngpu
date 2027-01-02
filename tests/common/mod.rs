@@ -1,7 +1,7 @@
 //! Shared GPU test setup; tests skip when no adapter is available.
 
+use ngpu::api::{AdapterRequestDesc, Instance, RuntimeDesc};
 use ngpu::api::{Device, Queue};
-use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 
 /// Fields drop in declaration order: `Instance` last, never before the device.
 pub struct Gpu<'d> {
@@ -16,12 +16,10 @@ pub struct Gpu<'d> {
 pub fn with_gpu<R>(f: impl for<'d> FnOnce(Gpu<'d>, &str) -> R) -> Option<R> {
     let instance = Instance::new().ok()?;
     let adapter = instance
-        .request_adapter(&RequestAdapterOptions::default())
+        .request_adapter(&AdapterRequestDesc::default())
         .ok()?;
     let adapter_name = adapter.get_info().name;
-    let runtime = adapter
-        .request_runtime(&RuntimeDescriptor::default())
-        .ok()?;
+    let runtime = adapter.request_runtime(&RuntimeDesc::default()).ok()?;
     eprintln!("adapter: {adapter_name}");
     Device::with(runtime, |device, queue| {
         f(

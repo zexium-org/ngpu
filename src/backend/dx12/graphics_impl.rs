@@ -14,12 +14,14 @@ impl GpuBackendGraphicsMut for Dx12Backend {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
             device_handle,
             vertex_shader,
             fragment_shader,
             raster,
+            debug_name,
         };
         if raster.depth_stencil.is_some() {
             pipeline::create_with_depth(&self.state, &desc)
@@ -61,9 +63,12 @@ impl GpuBackendGraphicsMut for Dx12Backend {
         device_handle: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle> {
         surface::create(&mut self.state, device_handle, window, display, config)
+    }
+    fn set_surface_debug_name(&mut self, surface_handle: SurfaceHandle, name: &str) {
+        surface::set_debug_name(&mut self.state, surface_handle, name);
     }
     fn destroy_surface(&mut self, surface_handle: SurfaceHandle) {
         surface::destroy(&mut self.state, surface_handle);

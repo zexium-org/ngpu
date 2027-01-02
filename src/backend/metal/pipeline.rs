@@ -219,6 +219,9 @@ pub(super) fn create_with_depth(
     let fs_function = stage_function(fs_shader, SlangStage::Fragment, "fs_main")?;
 
     let descriptor = mtl::MTLRenderPipelineDescriptor::new();
+    if let Some(label) = desc.debug_name {
+        descriptor.setLabel(Some(&mtl::NSString::from_str(label)));
+    }
     descriptor.setVertexFunction(Some(vs_function.as_ref()));
     descriptor.setFragmentFunction(Some(fs_function.as_ref()));
     anyhow::ensure!(
@@ -270,7 +273,10 @@ pub(super) fn create_with_depth(
             },
             push_constant_categories,
             binding_element_strides,
-            shader_debug_name: format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})"),
+            shader_debug_name: desc.debug_name.map_or_else(
+                || format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})"),
+                str::to_owned,
+            ),
             is_mesh: false,
             object_threadgroup: ZERO_THREADGROUP,
             mesh_threadgroup: ZERO_THREADGROUP,

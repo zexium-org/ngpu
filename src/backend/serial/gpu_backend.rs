@@ -181,11 +181,16 @@ pub trait GpuBackend: Send + Sync + GpuBackendGraphicsShared {
 
     fn set_texture_debug_name(&self, handle: TextureHandle, name: &str);
 
+    fn set_buffer_debug_name(&self, handle: BufferHandle, name: &str);
+
+    fn set_sampler_debug_name(&self, handle: SamplerHandle, name: &str);
+
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32>;
 
     fn texture_bindless_sampled_index(&self, texture: TextureHandle) -> Option<u32>;
 
-    fn create_sampler(&self, device: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle>;
+    fn create_sampler(&self, device: DeviceHandle, desc: &SamplerDesc<'_>)
+    -> Result<SamplerHandle>;
 
     fn destroy_sampler(&self, sampler: SamplerHandle);
 

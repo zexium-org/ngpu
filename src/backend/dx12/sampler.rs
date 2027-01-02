@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D12::{D3D12_COMPARISON_FUNC_ALWAYS, D3D12_S
 pub(super) fn create(
     state: &Dx12State,
     device_handle: DeviceHandle,
-    desc: &SamplerDesc,
+    desc: &SamplerDesc<'_>,
 ) -> Result<SamplerHandle> {
     let logical_device = state
         .devices
@@ -59,7 +59,7 @@ pub(super) fn create(
         SamplerState {
             device_handle,
             sampler_offset,
-            desc: desc.clone(),
+            desc: desc.without_label(),
             bindless_offset: Some(sampler_offset),
         },
     );

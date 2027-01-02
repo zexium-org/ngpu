@@ -208,7 +208,7 @@ pub struct TextureState {
 pub struct SamplerState {
     pub device_handle: DeviceHandle,
     pub sampler_offset: u32,
-    pub desc: SamplerDesc,
+    pub desc: SamplerDesc<'static>,
     pub bindless_offset: Option<u32>,
 }
 
@@ -271,6 +271,9 @@ pub struct SurfaceState {
     pub pending_frame_compute: Vec<crate::backend::GpuCommand>,
     pub pending_acquire_count: u32,
     pub pending_swapchain_returns: Vec<(u32, crate::timeline::TimelineValue)>,
+    /// `SurfaceDesc::label`; reapplied to backbuffers after resize
+    /// (the swapchain object itself survives `ResizeBuffers`).
+    pub debug_name: Option<String>,
 }
 
 impl SurfaceState {

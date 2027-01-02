@@ -35,6 +35,23 @@ pub(in crate::backend::metal) fn capabilities(
     })
 }
 
+/// Name the `CAMetalLayer` (`CALayer.name`) for GPU capture tools.
+/// The layer object survives resize, so no reapplication is needed.
+pub(in crate::backend::metal) fn set_debug_name(
+    state: &MetalState,
+    surface: SurfaceHandle,
+    name: &str,
+) {
+    let Some(surface_state) = state.resources.surfaces.get(&surface) else {
+        return;
+    };
+    let layer = surface_state.layer as id;
+    let name = objc2_foundation::NSString::from_str(name);
+    unsafe {
+        let () = msg_send![layer, setName: &*name];
+    }
+}
+
 pub(in crate::backend::metal) fn set_present_mode(
     state: &mut MetalState,
     surface: SurfaceHandle,

@@ -2,8 +2,9 @@ use super::super::Result;
 use super::super::brand::{Brand, ExternalTextureCap};
 use super::common::{BindlessId, FrameBindlessId, Owned, backend_of};
 use super::kind::{
-    AnyTextureKind, DirectInterpolatedKind, DirectKind, InterpolatedKind, ReadAccess,
-    ReadWriteAccess, StorageImageCategory, TextureCategory, TextureKindMarker, WriteAccess,
+    AnyAccess, AnyCategory, AnyTextureKind, DirectInterpolatedKind, DirectKind, InterpolatedKind,
+    ReadAccess, ReadWriteAccess, StorageImageCategory, TextureCategory, TextureKindMarker,
+    WriteAccess,
 };
 use crate::backend::{BarrierResource, GpuBackend, TextureExtent, TextureRegion};
 use crate::error::NgpuError;
@@ -11,20 +12,43 @@ use crate::handles::TextureHandle;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{
     Extent2D, ExternalTextureDesc, MipLevels, ResourceAccess, ResourceCategory, TextureFlags,
-    TextureFormat, TextureKind, TextureKindDesc,
+    TextureFormat, TextureKind,
 };
 use crate::use_stamp::{StampGuard, UseStamp};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-pub struct TextureDesc<'a> {
+/// Texture creation descriptor, typed by kind marker `K`:
+/// creating from it yields `Texture<'d, K>`. `K = AnyTextureKind`
+/// is the explicit erased form, whose `kind` is the runtime
+/// [`TextureKindDesc`](crate::api::TextureKindDesc).
+pub struct TextureDesc<'a, K: TextureKindMarker> {
+    /// Optional label.
     pub label: Option<&'a str>,
+    /// Base-level extent.
     pub extent: Extent2D,
-    /// Kind with its format subset: storage kinds cannot carry an
-    /// sRGB format, which has no typed UAV/storage view.
-    pub kind: TextureKindDesc,
+    /// Kind fields for `K`, with its format subset: storage kinds
+    /// cannot carry an sRGB format, which has no typed
+    /// UAV/storage view.
+    pub kind: K,
+    /// Usage flags.
     pub flags: TextureFlags,
+    /// Mip level count.
     pub mip_levels: MipLevels,
+}
+
+impl<K: TextureKindMarker> TextureDesc<'_, K> {
+    /// Erase the kind proof, keeping every field.
+    #[must_use]
+    pub fn erase_kind(&self) -> TextureDesc<'_, AnyTextureKind> {
+        TextureDesc {
+            label: self.label,
+            extent: self.extent,
+            kind: AnyTextureKind(self.kind.erased()),
+            flags: self.flags,
+            mip_levels: self.mip_levels,
+        }
+    }
 }
 
 /// Tightly packed texture rectangle (no row padding), in `mip_level` dimensions.
@@ -32,9 +56,13 @@ pub struct TextureDesc<'a> {
 pub struct TextureDataLayout {
     /// Target mip level (0 is largest).
     pub mip_level: u32,
+    /// Rectangle x offset.
     pub x: u32,
+    /// Rectangle y offset.
     pub y: u32,
+    /// Rectangle width.
     pub width: u32,
+    /// Rectangle height.
     pub height: u32,
 }
 
@@ -98,11 +126,16 @@ struct TextureShared {
 
 /// GPU texture; clones share one resource. `K` proves the kind:
 /// only legal `bindless_id` forms exist on typed textures.
-#[derive(Clone)]
-pub struct Texture<'d, K: TextureKindMarker = AnyTextureKind> {
+pub struct Texture<'d, K: TextureKindMarker> {
     shared: Arc<TextureShared>,
     _marker: PhantomData<K>,
     _brand: Brand<'d>,
+}
+
+impl<K: TextureKindMarker> Clone for Texture<'_, K> {
+    fn clone(&self) -> Self {
+        Self::from_shared(Arc::clone(&self.shared))
+    }
 }
 
 impl<'d, K: TextureKindMarker> Texture<'d, K> {
@@ -117,38 +150,39 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     /// Erase kind proof for heterogeneous collections, keeping
     /// the device brand.
     #[must_use]
-    pub fn erase_kind(self) -> Texture<'d> {
+    pub fn erase_kind(self) -> Texture<'d, AnyTextureKind> {
+        Texture::from_shared(self.shared)
+    }
+
+    /// Re-type to marker `L` without a runtime check; see
+    /// `Buffer::cast_kind` for the contract.
+    pub(in super::super) fn cast_kind<L: TextureKindMarker>(self) -> Texture<'d, L> {
         Texture::from_shared(self.shared)
     }
 }
 
-impl<K: TextureKindMarker> Texture<'static, K> {}
-
-impl<'d> Texture<'d> {
-    pub(in super::super) fn create(runtime: &Runtime, desc: &TextureDesc<'_>) -> Result<Self> {
-        Self::create_with(runtime, desc, None, SlotPolicy::Wait)
-    }
-
+impl<'d, K: TextureKindMarker> Texture<'d, K> {
     pub(in super::super) fn create_with_policy(
         runtime: &Runtime,
-        desc: &TextureDesc<'_>,
+        desc: &TextureDesc<'_, K>,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        Self::create_with(runtime, desc, None, policy)
+        Self::create_with(runtime, &desc.erase_kind(), None, policy)
     }
 
     /// Pool creation; `stamp` tracks recording/submission use.
     pub(in super::super) fn create_stamped(
         runtime: &Runtime,
-        desc: &TextureDesc<'_>,
+        desc: &TextureDesc<'_, K>,
+        policy: SlotPolicy,
         stamp: Arc<UseStamp>,
     ) -> Result<Self> {
-        Self::create_with(runtime, desc, Some(stamp), SlotPolicy::Wait)
+        Self::create_with(runtime, &desc.erase_kind(), Some(stamp), policy)
     }
 
     fn create_with(
         runtime: &Runtime,
-        desc: &TextureDesc<'_>,
+        desc: &TextureDesc<'_, AnyTextureKind>,
         stamp: Option<Arc<UseStamp>>,
         policy: SlotPolicy,
     ) -> Result<Self> {
@@ -180,7 +214,7 @@ impl<'d> Texture<'d> {
         };
         // Storage slots are per mip; the sampled slot covers all
         // mips. DX12 counts both in the unified heap.
-        let (storage_slots, sampled_slots) = match desc.kind.kind() {
+        let (storage_slots, sampled_slots) = match desc.kind.0.kind() {
             TextureKind::Interpolated => (0, 1),
             TextureKind::Direct => (mip_levels, 0),
             TextureKind::DirectInterpolated => (mip_levels, 1),
@@ -198,16 +232,16 @@ impl<'d> Texture<'d> {
                     backend.create_texture_pooled(
                         runtime.inner.handle,
                         extent,
-                        desc.kind.format(),
-                        desc.kind.kind(),
+                        desc.kind.0.format(),
+                        desc.kind.0.kind(),
                         desc.flags,
                     )
                 } else {
                     backend.create_texture(
                         runtime.inner.handle,
                         extent,
-                        desc.kind.format(),
-                        desc.kind.kind(),
+                        desc.kind.0.format(),
+                        desc.kind.0.kind(),
                         desc.flags,
                     )
                 }
@@ -216,7 +250,7 @@ impl<'d> Texture<'d> {
         if let Some(label) = desc.label {
             backend.set_texture_debug_name(handle, label);
         }
-        let slots = TextureSlots::query(&**backend, handle, desc.kind.kind(), mip_levels);
+        let slots = TextureSlots::query(&**backend, handle, desc.kind.0.kind(), mip_levels);
         Ok(Self::from_shared(Arc::new(TextureShared {
             owned: Owned::new(
                 runtime,
@@ -227,8 +261,8 @@ impl<'d> Texture<'d> {
             width: desc.extent.width().get(),
             height: desc.extent.height().get(),
             mip_levels,
-            format: desc.kind.format(),
-            kind: desc.kind.kind(),
+            format: desc.kind.0.format(),
+            kind: desc.kind.0.kind(),
             flags: desc.flags,
             slots,
             _parent: None,
@@ -239,21 +273,13 @@ impl<'d> Texture<'d> {
     /// Import an external image as sampled textures, one per plane.
     /// Each releases only the import reference; source lifetime stays
     /// with the caller.
-    pub(in super::super) fn import_planes<const PLANES: usize>(
-        runtime: &Runtime,
-        cap: ExternalTextureCap<'d>,
-        desc: &ExternalTextureDesc<'_, PLANES>,
-    ) -> Result<[Self; PLANES]> {
-        Self::import_planes_with_policy(runtime, cap, desc, SlotPolicy::Wait)
-    }
-
     pub(in super::super) fn import_planes_with_policy<const PLANES: usize>(
         runtime: &Runtime,
         // Capability proven by the token; no feature check here.
         _cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, PLANES>,
         policy: SlotPolicy,
-    ) -> Result<[Self; PLANES]> {
+    ) -> Result<[Texture<'d, InterpolatedKind>; PLANES]> {
         // The plane count is a const generic; only the portable
         // upper bound remains a runtime check, because PLANES is
         // caller-chosen.
@@ -286,11 +312,11 @@ impl<'d> Texture<'d> {
             ));
         }
         let backend = backend_of(runtime);
-        let textures: Vec<Self> = handles
+        let textures: Vec<Texture<'d, InterpolatedKind>> = handles
             .into_iter()
             .zip(desc.planes)
             .map(|(handle, plane)| {
-                Self::from_shared(Arc::new(TextureShared {
+                Texture::from_shared(Arc::new(TextureShared {
                     owned: owned(handle),
                     width: plane.width.get(),
                     height: plane.height.get(),
@@ -305,11 +331,12 @@ impl<'d> Texture<'d> {
             })
             .collect();
         // Length was checked against PLANES above.
-        let textures: [Self; PLANES] = textures.try_into().map_err(|_| {
-            NgpuError::Validation(
-                "backend returned a plane count different from the descriptor".to_owned(),
-            )
-        })?;
+        let textures: [Texture<'d, InterpolatedKind>; PLANES] =
+            textures.try_into().map_err(|_| {
+                NgpuError::Validation(
+                    "backend returned a plane count different from the descriptor".to_owned(),
+                )
+            })?;
         Ok(textures)
     }
 
@@ -322,7 +349,7 @@ impl<'d> Texture<'d> {
         extent_format: (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
         parent: Option<super::super::encoder::Keepalive>,
-    ) -> Self {
+    ) -> Texture<'d, AnyTextureKind> {
         Self::borrowed_kind(runtime, handle, extent_format, (kind, flags), parent)
     }
 
@@ -346,13 +373,13 @@ impl<'d> Texture<'d> {
     }
 
     #[cfg(feature = "graphics")]
-    fn borrowed_kind<K: TextureKindMarker>(
+    fn borrowed_kind<L: TextureKindMarker>(
         runtime: &Runtime,
         handle: TextureHandle,
         (width, height, format): (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
         parent: Option<super::super::encoder::Keepalive>,
-    ) -> Texture<'d, K> {
+    ) -> Texture<'d, L> {
         let backend = backend_of(runtime);
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
         Texture::from_shared(Arc::new(TextureShared {
@@ -414,16 +441,19 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     }
 
     #[must_use]
+    /// Base-level width.
     pub fn width(&self) -> u32 {
         self.shared.width
     }
 
     #[must_use]
+    /// Base-level height.
     pub fn height(&self) -> u32 {
         self.shared.height
     }
 
     #[must_use]
+    /// Mip level count.
     pub fn mip_levels(&self) -> u32 {
         self.shared.mip_levels
     }
@@ -440,11 +470,13 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     }
 
     #[must_use]
+    /// Runtime format of this texture.
     pub fn format(&self) -> TextureFormat {
         self.shared.format
     }
 
     #[must_use]
+    /// Runtime kind of this texture.
     pub fn kind(&self) -> TextureKind {
         self.shared.kind
     }
@@ -461,7 +493,11 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     /// `DirectInterpolated`, `Read` is sampler SRV, `Write`/`ReadWrite` UAV.
     /// SRV covers all mips (ignores `mip_level`); UAV is per-level.
     #[must_use]
-    pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId<'d>> {
+    pub fn bindless_id(
+        &self,
+        access: ResourceAccess,
+        mip_level: u32,
+    ) -> Option<BindlessId<'d, AnyCategory, AnyAccess>> {
         self.bindless_id_frame(access, mip_level)
     }
 
@@ -473,7 +509,7 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
         &self,
         access: ResourceAccess,
         mip_level: u32,
-    ) -> Option<FrameBindlessId<'d, 'f, super::kind::AnyCategory, super::kind::AnyAccess>> {
+    ) -> Option<FrameBindlessId<'d, 'f, AnyCategory, AnyAccess>> {
         let storage = || {
             usize::try_from(mip_level)
                 .ok()
@@ -504,27 +540,13 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     }
 }
 
-impl<'d> Texture<'d> {
+impl<'d> Texture<'d, InterpolatedKind> {
     /// Prove interpolated kind once.
     #[must_use]
-    pub fn into_interpolated(self) -> Option<Texture<'d, InterpolatedKind>> {
-        (self.kind() == TextureKind::Interpolated).then(|| Texture::from_shared(self.shared))
+    pub fn try_from_erased(texture: Texture<'d, AnyTextureKind>) -> Option<Self> {
+        (texture.kind() == TextureKind::Interpolated).then(|| Texture::from_shared(texture.shared))
     }
 
-    /// Prove direct kind once.
-    #[must_use]
-    pub fn into_direct(self) -> Option<Texture<'d, DirectKind>> {
-        (self.kind() == TextureKind::Direct).then(|| Texture::from_shared(self.shared))
-    }
-
-    /// Prove direct+interpolated kind once.
-    #[must_use]
-    pub fn into_direct_interpolated(self) -> Option<Texture<'d, DirectInterpolatedKind>> {
-        (self.kind() == TextureKind::DirectInterpolated).then(|| Texture::from_shared(self.shared))
-    }
-}
-
-impl<'d> Texture<'d, InterpolatedKind> {
     /// Sampled SRV id covering all mips. `None` only for an
     /// unassigned slot. No write form exists.
     #[must_use]
@@ -535,6 +557,12 @@ impl<'d> Texture<'d, InterpolatedKind> {
 }
 
 impl<'d> Texture<'d, DirectKind> {
+    /// Prove direct kind once.
+    #[must_use]
+    pub fn try_from_erased(texture: Texture<'d, AnyTextureKind>) -> Option<Self> {
+        (texture.kind() == TextureKind::Direct).then(|| Texture::from_shared(texture.shared))
+    }
+
     /// Storage UAV id for `mip_level`; `None` only for an
     /// out-of-range level or unassigned slot.
     #[must_use]
@@ -558,6 +586,13 @@ impl<'d> Texture<'d, DirectKind> {
 }
 
 impl<'d> Texture<'d, DirectInterpolatedKind> {
+    /// Prove direct+interpolated kind once.
+    #[must_use]
+    pub fn try_from_erased(texture: Texture<'d, AnyTextureKind>) -> Option<Self> {
+        (texture.kind() == TextureKind::DirectInterpolated)
+            .then(|| Texture::from_shared(texture.shared))
+    }
+
     /// Sampled SRV id covering all mips.
     #[must_use]
     pub fn read_id(&self) -> Option<BindlessId<'d, TextureCategory, ReadAccess>> {
