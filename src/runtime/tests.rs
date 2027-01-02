@@ -206,7 +206,6 @@ fn slot_policy_wait_without_blockers_is_final() {
 #[test]
 fn slot_policy_try_reports_retry_after_without_waiting() {
     use crate::error::{NgpuError, SlotCategory, SlotExhausted, SlotExhaustion};
-    use crate::timeline::SubmissionIndex;
     let error = super::methods::run_with_slot_policy::<()>(
         SlotPolicy::Try,
         |_| 2,
@@ -222,7 +221,7 @@ fn slot_policy_try_reports_retry_after_without_waiting() {
         |_| panic!("try form never waits"),
         |blockers| {
             assert_eq!(blockers, [(crate::handles::ContextHandle::from_raw(3), 9)]);
-            vec![SubmissionIndex::new(5, 9)]
+            vec![9]
         },
     )
     .expect_err("try exhaustion");

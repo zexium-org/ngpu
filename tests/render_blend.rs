@@ -1,7 +1,7 @@
 mod common;
 
 use bytemuck::cast_slice;
-use common::Gpu;
+use common::{Gpu, with_gpu};
 use ngpu::api::Result;
 use ngpu::api::builtins;
 use ngpu::api::readback::ReadbackRing;
@@ -94,7 +94,7 @@ fn expected_columns(blend: fn(Rgba, Rgba) -> Rgba) -> [Rgba; SIZE as usize] {
     [a_over_background, both, both, blend(b, background)]
 }
 
-fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result<Vec<u8>> {
+fn render_and_read<'d>(gpu: &Gpu<'d>, blend: BlendState, samples: SampleCount) -> Result<Vec<u8>> {
     let device = &gpu.device;
     let queue = &gpu.queue;
 
@@ -103,7 +103,7 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
         source: builtins::VERTEX_COLOR_2D,
         gpu_types: &[],
     })?;
-    let pipeline: RenderPipeline<'static> = device.create_render_pipeline(&RenderPipelineDesc {
+    let pipeline: RenderPipeline<'d> = device.create_render_pipeline(&RenderPipelineDesc {
         vertex: &shader.view()?,
         fragment: &shader.view()?,
         vertex_layout: Vertex2D::layout(),
@@ -200,35 +200,36 @@ fn render_and_read(gpu: &Gpu, blend: BlendState, samples: SampleCount) -> Result
 }
 
 fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba) -> Result<()> {
-    let Some(gpu) = Gpu::acquire() else {
-        return Ok(());
-    };
-    let pixels = render_and_read(&gpu, blend, SampleCount::X1)?;
-    let columns = expected_columns(reference);
-    let row_bytes = SIZE as usize * CHANNELS;
-    if pixels.len() != row_bytes * SIZE as usize {
-        return Err(ngpu::api::NgpuError::Validation(format!(
-            "unexpected readback size {}",
-            pixels.len()
-        )));
-    }
+    with_gpu(|gpu, _adapter_name| -> Result<()> {
+        let pixels = render_and_read(&gpu, blend, SampleCount::X1)?;
+        let columns = expected_columns(reference);
+        let row_bytes = SIZE as usize * CHANNELS;
+        if pixels.len() != row_bytes * SIZE as usize {
+            return Err(ngpu::api::NgpuError::Validation(format!(
+                "unexpected readback size {}",
+                pixels.len()
+            )));
+        }
 
-    for (y, row) in pixels.chunks_exact(row_bytes).enumerate() {
-        let (texels, _) = row.as_chunks::<CHANNELS>();
-        for (x, actual) in texels.iter().enumerate() {
-            for (channel, (&got, &want)) in actual.iter().zip(&columns[x]).enumerate() {
-                let want = want.clamp(0.0, 1.0) * UNORM8_MAX;
-                if !matches!(
-                    (f32::from(got) - want).abs().partial_cmp(&TOLERANCE),
-                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-                ) {
-                    return Err(ngpu::api::NgpuError::Validation(format!(
-                        "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
-                    )));
+        for (y, row) in pixels.chunks_exact(row_bytes).enumerate() {
+            let (texels, _) = row.as_chunks::<CHANNELS>();
+            for (x, actual) in texels.iter().enumerate() {
+                for (channel, (&got, &want)) in actual.iter().zip(&columns[x]).enumerate() {
+                    let want = want.clamp(0.0, 1.0) * UNORM8_MAX;
+                    if !matches!(
+                        (f32::from(got) - want).abs().partial_cmp(&TOLERANCE),
+                        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                    ) {
+                        return Err(ngpu::api::NgpuError::Validation(format!(
+                            "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
+                        )));
+                    }
                 }
             }
         }
-    }
+        Ok(())
+    })
+    .transpose()?;
     Ok(())
 }
 
@@ -244,15 +245,16 @@ fn additive_blend_matches_cpu_reference() -> Result<()> {
 
 #[test]
 fn msaa_resolve_matches_single_sample() -> Result<()> {
-    let Some(gpu) = Gpu::acquire() else {
-        return Ok(());
-    };
-    let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
-    let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
-    if single != resolved {
-        return Err(ngpu::api::NgpuError::Validation(
-            "4x resolve differs from single sample".to_string(),
-        ));
-    }
+    with_gpu(|gpu, _adapter_name| -> Result<()> {
+        let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
+        let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
+        if single != resolved {
+            return Err(ngpu::api::NgpuError::Validation(
+                "4x resolve differs from single sample".to_string(),
+            ));
+        }
+        Ok(())
+    })
+    .transpose()?;
     Ok(())
 }

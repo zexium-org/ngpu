@@ -27,11 +27,11 @@ pub struct DeviceCreateParams {
 
 impl DeviceCreateParams {
     /// Retained-memory budget every staging/heap pool of the device
-    /// trims against; `None` resolves to the single default.
+    /// trims against; `None` is budget 0 (no idle retention beyond
+    /// each pool's single-entry floor), never a default size.
     pub fn retained_budget(self) -> u64 {
         self.retained_memory_budget
-            .unwrap_or(crate::runtime::DEFAULT_RETAINED_MEMORY_BUDGET)
-            .get()
+            .map_or(0, std::num::NonZeroU64::get)
     }
 }
 
@@ -373,7 +373,7 @@ pub trait GpuBackendMut:
     /// backend can only know it after device creation (Vulkan sparse
     /// block size). `None` keeps the adapter-reported
     /// `RuntimeCapabilities::buffer_page_size`.
-    fn buffer_page_size(&self, _device: DeviceHandle) -> Option<u64> {
+    fn buffer_page_size(&self, _device: DeviceHandle) -> Option<std::num::NonZeroU64> {
         None
     }
 

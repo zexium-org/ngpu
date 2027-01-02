@@ -212,47 +212,6 @@ impl<'d> PipelineCache<'d> {
         }
     }
 
-    /// Erase the device brand: retained pipelines are erased
-    /// into a fresh cache; other clones of this cache keep the
-    /// branded entries.
-    #[must_use]
-    pub fn erase(self) -> PipelineCache<'static> {
-        let inner = self.inner.lock_unpoisoned();
-        let entries = inner
-            .entries
-            .iter()
-            .map(|(key, entry)| {
-                let pipeline = match &entry.pipeline {
-                    CachedPipeline::Compute(pipeline) => {
-                        CachedPipeline::Compute(pipeline.clone().erase())
-                    }
-                    #[cfg(feature = "graphics")]
-                    CachedPipeline::Render(pipeline) => {
-                        CachedPipeline::Render(pipeline.clone().erase())
-                    }
-                };
-                (
-                    key.clone(),
-                    Entry {
-                        pipeline,
-                        last_used: entry.last_used,
-                    },
-                )
-            })
-            .collect();
-        PipelineCache {
-            runtime: self.runtime.clone(),
-            inner: Arc::new(Mutex::new(Inner {
-                capacity: inner.capacity,
-                entries,
-                tick: inner.tick,
-                hits: inner.hits,
-                misses: inner.misses,
-            })),
-            _brand: Brand::new(),
-        }
-    }
-
     /// Set the retention budget in entries, evicting LRU entries
     /// past it. `0` retains nothing (every lookup creates).
     pub fn set_capacity(&self, capacity: usize) {
@@ -370,7 +329,7 @@ mod tests {
     use crate::api::{Device, ShaderDesc};
 
     fn fixture() -> Device<'static> {
-        Device::new((*crate::test_support::mock_runtime()).clone())
+        Device::new_for_test((*crate::test_support::mock_runtime()).clone())
             .expect("mock device")
             .0
     }

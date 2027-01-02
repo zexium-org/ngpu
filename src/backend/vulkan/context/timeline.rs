@@ -148,18 +148,23 @@ fn poll_until_target<T>(
     mut resolve: impl FnMut() -> Option<T>,
     mut check_abort: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<T> {
-    const MAX_SPIN: u32 = 10_000;
-    let mut spins = 0u32;
+    // Spin for at most one poll interval before sleeping: the
+    // target is normally registered by a concurrent submit, so a
+    // short spin avoids a sleep's latency, and bounding the spin
+    // by the sleep interval itself keeps the added latency after
+    // the spin phase at one interval. No iteration count is
+    // involved, so the bound does not drift with CPU speed.
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_micros(100);
+    let spin_deadline = std::time::Instant::now() + POLL_INTERVAL;
     loop {
         if let Some(target) = resolve() {
             return Ok(target);
         }
         check_abort()?;
-        if spins < MAX_SPIN {
-            spins += 1;
+        if std::time::Instant::now() < spin_deadline {
             std::hint::spin_loop();
         } else {
-            std::thread::sleep(std::time::Duration::from_micros(100));
+            std::thread::sleep(POLL_INTERVAL);
         }
     }
 }

@@ -1,7 +1,7 @@
 use super::super::super::Result;
 use super::super::*;
 use super::{buffer, device, device_with, record_binding, scattered_pipeline};
-use crate::api::{BufferDesc, BufferKindDesc, BufferUsage, Device};
+use crate::api::{BufferDesc, BufferKindDesc, BufferUsage};
 use crate::types::{ResourceAccess, ResourceCategory};
 
 #[test]
@@ -206,34 +206,6 @@ fn user_words_at_limit_are_accepted() -> Result<()> {
         }
         let _ = encoder.finish()?;
     }
-    Ok(())
-}
-
-#[test]
-fn set_bindings_rejects_id_from_another_device() -> Result<()> {
-    let (device_a, _queue_a) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-    let (device_b, _queue_b) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-    let pipeline = scattered_pipeline(&device_a)?;
-
-    // The id outlives the resource but is rejected on another device.
-    let foreign = buffer(&device_b, 64)?
-        .bindless_id(ResourceAccess::ReadWrite)
-        .expect("foreign bindless id");
-    let error = record_binding(&device_a, &pipeline, foreign)
-        .err()
-        .expect("cross-device bindless id must be rejected");
-    assert!(
-        error.to_string().contains("different device"),
-        "unexpected error: {error}"
-    );
-
-    // Same-device ids pass even when raw slots collide.
-    let own_buffer = buffer(&device_a, 64)?;
-    let own = own_buffer
-        .bindless_id(ResourceAccess::ReadWrite)
-        .expect("own bindless id");
-    assert_ne!(own, foreign);
-    let _ = record_binding(&device_a, &pipeline, own)?;
     Ok(())
 }
 

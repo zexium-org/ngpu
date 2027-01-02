@@ -8,7 +8,7 @@ cargo bench --no-default-features --features mock --bench churn
 NGPU_BENCH_QUICK=1 cargo bench --no-default-features --features mock --bench mock_encoding  # smoke run
 ```
 
-The `mock` feature exposes the doc-hidden `ngpu::__private::mock_device`; it is not public API and off by default. Building still needs the Slang toolchain (setup creates one compute pipeline, outside the timed regions). A full run takes a few seconds.
+The `mock` feature exposes the doc-hidden `ngpu::__private::mock_device_with`; it is not public API and off by default. Building still needs the Slang toolchain (setup creates one compute pipeline, outside the timed regions). A full run takes a few seconds.
 
 ## Measured
 

@@ -4,7 +4,7 @@
 
 use super::brand::Brand;
 use super::pipeline::ComputePipeline;
-use super::resource::{Buffer, Texture, TextureLease};
+use super::resource::{Buffer, Texture};
 use crate::backend::{BarrierResource, DeclaredUse, GraphCommand};
 pub use crate::barrier::{Access, Stage, Usage};
 pub use crate::barrier::{BufferUse, TextureUse};
@@ -25,14 +25,19 @@ mod render_pass;
 mod tests;
 
 pub use accel::{AccelBuild, BlasGeometry};
-pub use passes::{Bound, BoundPipeline, ComputePass, Mesh, NoPipeline, Raster, RayTracingPass};
+pub use passes::{
+    Bound, BoundPipeline, ComputePass, FrameComputePass, FrameRayTracingPass, Mesh, NoPipeline,
+    Raster, RayTracingPass,
+};
 #[cfg(feature = "graphics")]
-pub use render_pass::{ColorAttachment, RenderPass, RenderPassDesc};
+pub use render_pass::{ColorAttachment, FrameRenderPass, RenderPass, RenderPassDesc};
 
 /// Keeps resources referenced by recorded commands alive until submission.
-pub(super) type Keepalive = Arc<dyn Any + Send + Sync>;
+pub type Keepalive = Arc<dyn Any + Send + Sync>;
 
-/// Explicit resource barrier.
+/// Explicit resource barrier. Surface images use
+/// `FrameCommandEncoder::barrier_surface`, whose frame borrow
+/// proves the recording cannot outlive the frame unsubmitted.
 pub enum ResourceBarrier<'a, 'd> {
     Buffer {
         buffer: &'a Buffer<'d>,
@@ -43,16 +48,6 @@ pub enum ResourceBarrier<'a, 'd> {
     },
     Texture {
         texture: &'a Texture<'d>,
-        /// Use before the barrier.
-        before: TextureUse,
-        /// Use after the barrier.
-        after: TextureUse,
-    },
-    /// Surface image barrier; the lease is held into the recording
-    /// and revalidated at submit (the frame may present first).
-    #[cfg(feature = "graphics")]
-    SurfaceTexture {
-        texture: &'a super::SurfaceTexture<'a, 'd>,
         /// Use before the barrier.
         before: TextureUse,
         /// Use after the barrier.
@@ -87,14 +82,6 @@ pub enum ResourceUse<'a, 'd> {
         /// Declared direction and kind; stage comes from the pass.
         usage: TextureUse,
     },
-    /// Surface image use; lease held and revalidated as in
-    /// [`ResourceBarrier::SurfaceTexture`].
-    #[cfg(feature = "graphics")]
-    SurfaceTexture {
-        texture: &'a super::SurfaceTexture<'a, 'd>,
-        /// Declared direction and kind; stage comes from the pass.
-        usage: TextureUse,
-    },
 }
 
 impl<'a, 'd> ResourceUse<'a, 'd> {
@@ -106,15 +93,6 @@ impl<'a, 'd> ResourceUse<'a, 'd> {
     #[must_use]
     pub const fn texture(texture: &'a Texture<'d>, usage: TextureUse) -> Self {
         Self::Texture { texture, usage }
-    }
-
-    #[cfg(feature = "graphics")]
-    #[must_use]
-    pub const fn surface_texture(
-        texture: &'a super::SurfaceTexture<'a, 'd>,
-        usage: TextureUse,
-    ) -> Self {
-        Self::SurfaceTexture { texture, usage }
     }
 }
 
@@ -130,12 +108,21 @@ pub struct TextureCopyRegion {
 }
 
 /// Command encoder; [`Self::finish`] yields a [`CommandBuffer`].
+///
+/// `'d` is the device brand. `'f` is a surface-frame borrow
+/// (`'static` for ordinary encoders from
+/// [`Device::create_command_encoder`](super::Device::create_command_encoder);
+/// a frame borrow for encoders from
+/// `SurfaceFrame::create_encoder`). Only a frame-borrowed encoder
+/// can record surface-image work, and its command buffer must be
+/// submitted before the frame presents: presenting moves the
+/// frame while the borrow is live. This replaces lease expiry
+/// checks with the borrow checker.
 #[must_use = "recorded work is lost if the encoder is dropped without finish"]
-pub struct CommandEncoder<'d> {
+pub struct FrameCommandEncoder<'d, 'f> {
     runtime: Runtime,
     commands: Vec<GraphCommand>,
     keepalive: Vec<Keepalive>,
-    leases: Vec<Arc<TextureLease>>,
     stamps: Vec<StampGuard>,
     /// Stamp identities already in `stamps`, for O(1) dedup when a
     /// recording references many pooled resources.
@@ -150,7 +137,12 @@ pub struct CommandEncoder<'d> {
     /// validation. Empty unless `validate_declares`.
     bound_resources: Vec<BarrierResource>,
     pub(super) _brand: Brand<'d>,
+    pub(super) _frame: std::marker::PhantomData<&'f ()>,
 }
+
+/// Ordinary command encoder: no frame borrow, cannot record
+/// surface-image work.
+pub type CommandEncoder<'d> = FrameCommandEncoder<'d, 'static>;
 
 /// First bound resource absent from `declared`, if any. No declarations at
 /// all is explicit-barrier style, not a miss.
@@ -184,7 +176,6 @@ fn declare_miss_message(resource: BarrierResource, operation: &str) -> String {
 pub(super) struct EncoderCapacity {
     pub(super) commands: usize,
     pub(super) keepalive: usize,
-    pub(super) leases: usize,
     pub(super) stamps: usize,
     pub(super) declared_uses: usize,
     pub(super) bound_resources: usize,
@@ -196,7 +187,6 @@ impl EncoderCapacity {
         Self {
             commands: self.commands.max(other.commands),
             keepalive: self.keepalive.max(other.keepalive),
-            leases: self.leases.max(other.leases),
             stamps: self.stamps.max(other.stamps),
             declared_uses: self.declared_uses.max(other.declared_uses),
             bound_resources: self.bound_resources.max(other.bound_resources),
@@ -208,7 +198,6 @@ impl EncoderCapacity {
         Self {
             commands: self.commands.min(max_entries),
             keepalive: self.keepalive.min(max_entries),
-            leases: self.leases.min(max_entries),
             stamps: self.stamps.min(max_entries),
             declared_uses: self.declared_uses.min(max_entries),
             bound_resources: self.bound_resources.min(max_entries),
@@ -216,16 +205,20 @@ impl EncoderCapacity {
     }
 }
 
-/// Recorded commands ready to submit.
+/// Recorded commands ready to submit. `'f` is the surface-frame
+/// borrow of the recording encoder; a frame-borrowed buffer must
+/// be submitted before that frame can present.
 #[must_use = "recorded work never runs unless the buffer is submitted"]
-pub struct CommandBuffer<'d> {
-    pub(super) runtime: Runtime,
+pub struct FrameCommandBuffer<'d, 'f> {
     pub(super) _brand: Brand<'d>,
+    pub(super) _frame: std::marker::PhantomData<&'f ()>,
     pub(super) commands: Vec<GraphCommand>,
-    pub(super) leases: Vec<Arc<TextureLease>>,
     pub(super) stamps: Vec<StampGuard>,
     /// Retained by `Queue::submit` until derivation and submission finish,
     /// so a dropped resource is not destroy-requested (tracker-forgotten)
     /// before the referencing submission is derived.
     pub(super) keepalive: Vec<Keepalive>,
 }
+
+/// Ordinary command buffer: no frame borrow.
+pub type CommandBuffer<'d> = FrameCommandBuffer<'d, 'static>;

@@ -9,7 +9,7 @@ mod a;
 mod b;
 
 pub(super) fn device() -> Result<Device<'static>> {
-    Ok(Device::new((*crate::test_support::mock_runtime()).clone())?.0)
+    Ok(Device::new_for_test((*crate::test_support::mock_runtime()).clone())?.0)
 }
 
 pub(super) fn buffer(device: &Device<'static>, size: u64) -> Result<Buffer<'static>> {
@@ -76,5 +76,8 @@ pub(super) fn record_binding(
 pub(super) fn device_with(
     validation: crate::validation_env::Validation,
 ) -> Result<Device<'static>> {
-    Ok(Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?.0)
+    Ok(Device::new_for_test(
+        (*crate::test_support::mock_runtime_with_validation(validation)).clone(),
+    )?
+    .0)
 }

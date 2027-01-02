@@ -1,5 +1,5 @@
+use super::super::Result;
 use super::super::brand::Brand;
-use super::super::{Device, Result};
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{AccelCategory, ReadAccess, SamplerCategory};
 use crate::handles::SamplerHandle;
@@ -120,26 +120,14 @@ impl<'d> Sampler<'d> {
         WeakSampler(Arc::downgrade(&self.shared))
     }
 
-    /// Erase the device brand: the `'static` form, checked at
-    /// runtime wherever it is used. Re-enter branded code with
-    /// [`Sampler::try_brand`].
-    #[must_use]
-    pub fn erase(self) -> Sampler<'static> {
-        Sampler {
-            shared: self.shared,
-            _brand: Brand::new(),
-        }
-    }
-
     #[must_use]
     pub fn bindless_id(&self) -> Option<BindlessId<'d, SamplerCategory, ReadAccess>> {
-        self.shared.id.and_then(|index| {
+        self.shared.id.map(|index| {
             BindlessId::issue(
                 &self.shared.owned.runtime,
                 ResourceCategory::Sampler,
                 ResourceAccess::Read,
                 index,
-                None,
                 None,
             )
         })
@@ -154,32 +142,14 @@ impl<'d> crate::accel::AccelerationStructure<'d> {
         if !self.is_gpu_built() {
             return None;
         }
-        self.handle(ResourceAccess::Read).and_then(|handle| {
+        self.handle(ResourceAccess::Read).map(|handle| {
             BindlessId::issue(
                 self.runtime(),
                 ResourceCategory::Accel,
                 ResourceAccess::Read,
                 handle.index(),
                 None,
-                None,
             )
-        })
-    }
-}
-
-impl Sampler<'static> {
-    /// Re-enter branded code: one runtime identity check against
-    /// `device`, then the sampler carries that device's brand.
-    ///
-    /// # Errors
-    /// The sampler was created on a different device.
-    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<Sampler<'d>> {
-        self.shared
-            .owned
-            .check_runtime(device.runtime(), "sampler")?;
-        Ok(Sampler {
-            shared: self.shared,
-            _brand: Brand::new(),
         })
     }
 }

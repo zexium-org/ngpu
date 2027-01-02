@@ -2,7 +2,7 @@ use crate::recording::CaptureDump;
 use ngpu::api::readback::{ReadbackOutcome, ReadbackRing};
 use ngpu::api::{
     CommandEncoder, Device, Maintain, Queue, RenderTarget, RenderTargetDesc, SubmissionIndex,
-    Surface, SurfaceTexture, Texture, TextureCopyRegion, TextureDesc,
+    Surface, Texture, TextureCopyRegion, TextureDesc,
 };
 use ngpu::api::{
     DepthFormat, Extent2D, MipLevels, RenderFormat, StorageFormat, SurfaceConfig, TextureFlags,
@@ -10,41 +10,37 @@ use ngpu::api::{
 };
 use winit::window::Window;
 
-struct Capture {
+struct Capture<'d> {
     dump: CaptureDump,
-    texture: Texture<'static>,
-    ring: ReadbackRing<'static>,
+    texture: Texture<'d>,
+    ring: ReadbackRing<'d>,
     pixels: Vec<u8>,
 }
 
-enum Sink<'w> {
-    Window(Surface<'w, 'static>),
-    Capture(Box<Capture>),
+enum Sink<'w, 'd> {
+    Window(Surface<'w, 'd>),
+    Capture(Box<Capture<'d>>),
 }
 
-enum Source<'a> {
+enum Source<'a, 'd> {
     Target,
-    Texture(&'a Texture<'static>),
+    Texture(&'a Texture<'d>),
 }
 
-enum Destination<'a> {
-    Texture(&'a Texture<'static>),
-    Surface(&'a SurfaceTexture<'a, 'static>),
-}
-
-pub struct Output<'w> {
-    sink: Sink<'w>,
-    target: RenderTarget<'static>,
+/// `'w` is the window borrow, `'d` the device brand.
+pub struct Output<'w, 'd> {
+    sink: Sink<'w, 'd>,
+    target: RenderTarget<'d>,
     depth: Option<DepthFormat>,
 }
 
-impl<'w> Output<'w> {
+impl<'w, 'd> Output<'w, 'd> {
     fn target_for(
-        device: &Device<'static>,
+        device: &Device<'d>,
         format: RenderFormat,
         (width, height): (u32, u32),
         depth: Option<DepthFormat>,
-    ) -> ngpu::api::Result<RenderTarget<'static>> {
+    ) -> ngpu::api::Result<RenderTarget<'d>> {
         device.create_render_target(&RenderTargetDesc {
             extent: Extent2D::new(
                 std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
@@ -62,7 +58,7 @@ impl<'w> Output<'w> {
     /// Render target creation fails.
     pub fn with_depth(
         mut self,
-        device: &Device<'static>,
+        device: &Device<'d>,
         depth: DepthFormat,
     ) -> ngpu::api::Result<Self> {
         self.depth = Some(depth);
@@ -75,8 +71,8 @@ impl<'w> Output<'w> {
     /// # Errors
     /// Surface or render target creation fails.
     pub fn window(
-        device: &Device<'static>,
-        queue: &Queue<'static>,
+        device: &Device<'d>,
+        queue: &Queue<'d>,
         window: &'w Window,
     ) -> ngpu::api::Result<Self> {
         // The window size is the initial extent: platforms that do
@@ -101,7 +97,7 @@ impl<'w> Output<'w> {
     ///
     /// # Errors
     /// Dump file, capture texture, readback ring, or render target creation fails.
-    pub fn capture(device: &Device<'static>, queue: &Queue<'static>) -> ngpu::api::Result<Self> {
+    pub fn capture(device: &Device<'d>, queue: &Queue<'d>) -> ngpu::api::Result<Self> {
         const READBACK_SLOTS: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(3) {
             Some(slots) => slots,
             None => std::num::NonZeroUsize::MIN,
@@ -137,7 +133,7 @@ impl<'w> Output<'w> {
     }
 
     #[must_use]
-    pub const fn target(&self) -> &RenderTarget<'static> {
+    pub const fn target(&self) -> &RenderTarget<'d> {
         &self.target
     }
 
@@ -181,7 +177,7 @@ impl<'w> Output<'w> {
     /// Surface or render target resize fails.
     pub fn resize(
         &mut self,
-        device: &Device<'static>,
+        device: &Device<'d>,
         width: u32,
         height: u32,
     ) -> ngpu::api::Result<()> {
@@ -198,16 +194,19 @@ impl<'w> Output<'w> {
         (self.target.width(), self.target.height())
     }
 
+    /// Submits `encoder` (rendering into [`Self::target`]) first,
+    /// then copies the target to the surface/capture sink.
     /// Returns the frame's submission.
     ///
     /// # Errors
     /// Recording, submission, presentation, or capture write fails.
     pub fn present(
         &mut self,
-        queue: &Queue<'static>,
-        encoder: CommandEncoder<'static>,
-    ) -> ngpu::api::Result<SubmissionIndex<'static>> {
-        self.submit(queue, encoder, &Source::Target)
+        device: &Device<'d>,
+        queue: &Queue<'d>,
+        encoder: CommandEncoder<'d>,
+    ) -> ngpu::api::Result<SubmissionIndex<'d>> {
+        self.submit(device, queue, encoder, &Source::Target)
     }
 
     /// Copying `source` (output size and format) instead of the target.
@@ -216,73 +215,64 @@ impl<'w> Output<'w> {
     /// Recording, submission, presentation, or capture write fails.
     pub fn present_texture(
         &mut self,
-        queue: &Queue<'static>,
-        encoder: CommandEncoder<'static>,
-        source: &Texture<'static>,
-    ) -> ngpu::api::Result<SubmissionIndex<'static>> {
-        self.submit(queue, encoder, &Source::Texture(source))
+        device: &Device<'d>,
+        queue: &Queue<'d>,
+        encoder: CommandEncoder<'d>,
+        source: &Texture<'d>,
+    ) -> ngpu::api::Result<SubmissionIndex<'d>> {
+        self.submit(device, queue, encoder, &Source::Texture(source))
     }
 
-    fn copy_into(
-        target: &RenderTarget<'static>,
-        encoder: &mut CommandEncoder<'static>,
-        source: &Source<'_>,
-        destination: Destination<'_>,
-    ) {
-        match (source, destination) {
-            (Source::Target, Destination::Texture(destination)) => {
-                encoder.copy_render_target_to_texture(target, destination);
-            }
-            (Source::Target, Destination::Surface(destination)) => {
-                encoder.copy_render_target_to_surface_texture(target, destination);
-            }
-            (Source::Texture(texture), destination) => {
-                let (width, height) = (target.width(), target.height());
-                let region = TextureCopyRegion {
-                    src_x: 0,
-                    src_y: 0,
-                    dst_x: 0,
-                    dst_y: 0,
-                    width,
-                    height,
-                };
-                match destination {
-                    Destination::Texture(destination) => {
-                        encoder.copy_texture_to_texture(texture, destination, &region);
-                    }
-                    Destination::Surface(destination) => {
-                        encoder.copy_texture_to_surface_texture(texture, destination, &region);
-                    }
-                }
-            }
+    fn copy_region(target: &RenderTarget<'d>) -> TextureCopyRegion {
+        TextureCopyRegion {
+            src_x: 0,
+            src_y: 0,
+            dst_x: 0,
+            dst_y: 0,
+            width: target.width(),
+            height: target.height(),
         }
     }
 
     fn submit(
         &mut self,
-        queue: &Queue<'static>,
-        mut encoder: CommandEncoder<'static>,
-        source: &Source<'_>,
-    ) -> ngpu::api::Result<SubmissionIndex<'static>> {
+        device: &Device<'d>,
+        queue: &Queue<'d>,
+        mut encoder: CommandEncoder<'d>,
+        source: &Source<'_, 'd>,
+    ) -> ngpu::api::Result<SubmissionIndex<'d>> {
         let submitted = match &mut self.sink {
             Sink::Window(surface) => {
+                // The caller's encoder cannot record the surface
+                // texture; submit it, then copy on a frame encoder.
+                // Same-queue submission order keeps the copy after
+                // the rendering it reads.
+                let _rendered = queue.submit([encoder.finish()?])?;
                 let frame = surface.begin_frame()?;
-                Self::copy_into(
-                    &self.target,
-                    &mut encoder,
-                    source,
-                    Destination::Surface(frame.texture()),
-                );
-                let index = queue.submit([encoder.finish()?])?;
+                let mut frame_encoder = frame.create_encoder(device);
+                match source {
+                    Source::Target => frame_encoder
+                        .copy_render_target_to_surface_texture(&self.target, frame.texture()),
+                    Source::Texture(texture) => frame_encoder.copy_texture_to_surface_texture(
+                        texture,
+                        frame.texture(),
+                        &Self::copy_region(&self.target),
+                    ),
+                }
+                let index = queue.submit([frame_encoder.finish()?])?;
                 frame.present(Some(index))?
             }
             Sink::Capture(capture) => {
-                Self::copy_into(
-                    &self.target,
-                    &mut encoder,
-                    source,
-                    Destination::Texture(&capture.texture),
-                );
+                match source {
+                    Source::Target => {
+                        encoder.copy_render_target_to_texture(&self.target, &capture.texture);
+                    }
+                    Source::Texture(texture) => encoder.copy_texture_to_texture(
+                        texture,
+                        &capture.texture,
+                        &Self::copy_region(&self.target),
+                    ),
+                }
                 let ticket = capture.ring.record_copy(&mut encoder, &capture.texture)?;
                 let index = queue.submit([encoder.finish()?])?;
                 let ticket = capture.ring.commit(ticket, index)?;
@@ -305,7 +295,7 @@ impl<'w> Output<'w> {
 
 /// Leaks one `Arc` clone of the window.
 ///
-/// Examples can then hold a `Surface<'static, 'static>` beside the
+/// Examples can then hold a `Surface<'static, 'd>` beside the
 /// window in the same app struct; the window lives until process
 /// exit in every example, so the leaked clone is never reclaimed.
 #[must_use]

@@ -54,11 +54,10 @@ impl RayTracingPipeline {
     pub fn new_with_label<'d>(
         device: &Runtime,
         // Capability proven by the token; no feature check here.
-        cap: RayTracingPipelinesCap<'d>,
+        _cap: RayTracingPipelinesCap<'d>,
         desc: &RayTracingPipelineDesc<'_, 'd>,
         label: Option<&str>,
     ) -> Result<Self> {
-        cap.check(device)?;
         tracing::debug!(?label, "Creating ray tracing pipeline");
         let backend = &device.inner.backend;
         let handle = backend

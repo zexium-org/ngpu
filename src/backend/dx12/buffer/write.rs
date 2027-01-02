@@ -19,9 +19,10 @@ use windows::Win32::Graphics::{
 use windows::core::Interface;
 
 /// Zero-filled source size for chunked `CopyBufferRegion` clears:
-/// a sixteenth of the retained budget (16 MiB at the default),
-/// independent of upload-buffer sizing. Clears loop over chunks of
-/// the created buffer's actual width.
+/// a sixteenth of the retained budget (1 byte at budget 0, so
+/// clears still complete, in 1-byte chunks), independent of
+/// upload-buffer sizing. Clears loop over chunks of the created
+/// buffer's actual width.
 pub(in crate::backend::dx12) const fn zero_buffer_size(retained_budget: u64) -> u64 {
     let size = retained_budget / 16;
     if size == 0 { 1 } else { size }

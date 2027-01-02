@@ -10,18 +10,18 @@ use crate::types::{ResourceAccess, ResourceCategory, ResourceHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-struct AccelerationStructureInner {
+struct AccelInner {
     device: Runtime,
     backend: SharedBackend,
     handle: AccelerationStructureHandle,
     bindless: Option<u32>,
     /// BLASes this TLAS still needs on the GPU. Empty for BLAS objects.
-    held_blases: Mutex<Vec<AccelerationStructure<'static>>>,
+    held_blases: Mutex<Vec<Arc<Self>>>,
     /// Set when [`crate::api::CommandEncoder::build_acceleration_structure`] records a GPU build.
     gpu_built: AtomicBool,
 }
 
-impl Drop for AccelerationStructureInner {
+impl Drop for AccelInner {
     fn drop(&mut self) {
         {
             let backend = &self.backend;
@@ -34,7 +34,7 @@ impl Drop for AccelerationStructureInner {
 /// past in-flight work; a TLAS retains its BLASes.
 #[derive(Clone)]
 pub struct AccelerationStructure<'d> {
-    inner: Arc<AccelerationStructureInner>,
+    inner: Arc<AccelInner>,
     pub(crate) handle: AccelerationStructureHandle,
     pub(crate) kind: AccelKind,
     _brand: Brand<'d>,
@@ -101,7 +101,7 @@ pub struct Unbuilt;
 pub struct Recorded;
 
 /// Triangle BLAS with build-state proof `S` (`Unbuilt` by default).
-/// Erase to [`AccelerationStructure<'static>`] for heterogeneous storage.
+/// Erase state to [`AccelerationStructure`] for heterogeneous storage.
 #[derive(Clone)]
 pub struct Blas<'d, S = Unbuilt> {
     inner: AccelerationStructure<'d>,
@@ -132,13 +132,6 @@ macro_rules! accel_wrapper {
                 self.inner
             }
 
-            /// Erase the device brand (and kind/state proof): the
-            /// `'static` form, checked at runtime wherever used.
-            #[must_use]
-            pub fn erase(self) -> AccelerationStructure<'static> {
-                self.inner.erase()
-            }
-
             #[must_use]
             pub const fn kind(&self) -> AccelKind {
                 $kind
@@ -165,11 +158,11 @@ accel_wrapper!(Tlas, AccelKind::Tlas);
 
 impl<'d> Blas<'d, Unbuilt> {
     /// Allocate an empty triangle BLAS; record a build to obtain
-    /// `Blas<'static, Recorded>`, the only form a TLAS instance accepts.
+    /// `Blas<'d, Recorded>`, the only form a TLAS instance accepts.
     ///
     /// # Errors
     /// Operation fails.
-    pub fn triangles(
+    pub(crate) fn triangles(
         device: &Runtime,
         cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
@@ -207,7 +200,7 @@ impl<'d> Tlas<'d, Unbuilt> {
     ///
     /// # Errors
     /// Operation fails.
-    pub fn new(
+    pub(crate) fn new(
         device: &Runtime,
         cap: AccelCap<'d>,
         max_instances: std::num::NonZeroU32,
@@ -252,23 +245,15 @@ impl<'d> AccelerationStructure<'d> {
         &self.inner.device
     }
 
-    /// Erase the device brand: the `'static` form, checked at
-    /// runtime wherever it is used.
-    #[must_use]
-    pub fn erase(self) -> AccelerationStructure<'static> {
-        AccelerationStructure {
-            inner: self.inner,
-            handle: self.handle,
-            kind: self.kind,
-            _brand: Brand::new(),
-        }
+    pub(crate) fn keepalive(&self) -> crate::api::Keepalive {
+        Arc::clone(&self.inner) as crate::api::Keepalive
     }
 
     /// Allocate an empty triangle BLAS sized for `max_triangles` (indexed or not).
     ///
     /// # Errors
     /// Operation fails.
-    pub fn blas_triangles(
+    pub(crate) fn blas_triangles(
         device: &Runtime,
         cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
@@ -288,13 +273,12 @@ impl<'d> AccelerationStructure<'d> {
     pub(crate) fn blas_triangles_with_policy(
         device: &Runtime,
         // Capability proven by the token; no feature check here.
-        cap: AccelCap<'d>,
+        _cap: AccelCap<'d>,
         max_triangles: std::num::NonZeroU32,
         max_vertices: std::num::NonZeroU32,
         vertex_stride: u32,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        cap.check(device)?;
         if !(vertex_stride >= 12 && vertex_stride.is_multiple_of(4)) {
             return Err(crate::error::NgpuError::Validation(
                 "invalid BLAS sizing".to_string(),
@@ -320,7 +304,7 @@ impl<'d> AccelerationStructure<'d> {
             (handle, bindless)
         };
         Ok(Self {
-            inner: Arc::new(AccelerationStructureInner {
+            inner: Arc::new(AccelInner {
                 device: device.clone(),
                 backend: Arc::clone(&device.inner.backend),
                 handle,
@@ -338,7 +322,7 @@ impl<'d> AccelerationStructure<'d> {
     ///
     /// # Errors
     /// Operation fails.
-    pub fn tlas(
+    pub(crate) fn tlas(
         device: &Runtime,
         cap: AccelCap<'d>,
         max_instances: std::num::NonZeroU32,
@@ -348,11 +332,10 @@ impl<'d> AccelerationStructure<'d> {
 
     pub(crate) fn tlas_with_policy(
         device: &Runtime,
-        cap: AccelCap<'d>,
+        _cap: AccelCap<'d>,
         max_instances: std::num::NonZeroU32,
         policy: SlotPolicy,
     ) -> Result<Self> {
-        cap.check(device)?;
         let (handle, bindless) = {
             let backend = &device.inner.backend;
             let handle = device.create_with_slot_policy(
@@ -371,7 +354,7 @@ impl<'d> AccelerationStructure<'d> {
             (handle, bindless)
         };
         Ok(Self {
-            inner: Arc::new(AccelerationStructureInner {
+            inner: Arc::new(AccelInner {
                 device: device.clone(),
                 backend: Arc::clone(&device.inner.backend),
                 handle,
@@ -410,7 +393,7 @@ impl<'d> AccelerationStructure<'d> {
         }
         let mut held = self.inner.held_blases.lock_unpoisoned();
         held.clear();
-        held.extend(instances.iter().map(|inst| inst.blas.clone().erase()));
+        held.extend(instances.iter().map(|inst| Arc::clone(&inst.blas.inner)));
     }
 
     pub(crate) fn retain_erased_blases(&self, blases: &[Self]) {
@@ -419,6 +402,6 @@ impl<'d> AccelerationStructure<'d> {
         }
         let mut held = self.inner.held_blases.lock_unpoisoned();
         held.clear();
-        held.extend(blases.iter().cloned().map(Self::erase));
+        held.extend(blases.iter().map(|blas| Arc::clone(&blas.inner)));
     }
 }

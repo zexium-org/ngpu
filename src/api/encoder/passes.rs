@@ -1,7 +1,7 @@
 use super::super::encoder_pool::BindingSet;
 use super::super::pipeline::{ComputePipeline, ExpectedCategories, RayTracingPipeline};
-use super::super::resource::{BindlessId, Buffer};
-use super::{CommandEncoder, ResourceUse, Stage};
+use super::super::resource::{Buffer, FrameBindlessId};
+use super::{FrameCommandEncoder, ResourceUse, Stage};
 use crate::backend::{BarrierResource, GpuCommand};
 use crate::types::{PushWords, WorkgroupCount};
 use std::marker::PhantomData;
@@ -29,8 +29,8 @@ macro_rules! pass_struct {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
         #[must_use = "bind the pass to a variable; dropping it immediately records nothing"]
-        pub struct $name<'a, 'd, S = NoPipeline> {
-            pub(super) encoder: &'a mut CommandEncoder<'d>,
+        pub struct $name<'a, 'd, 'f, S = NoPipeline> {
+            pub(super) encoder: &'a mut FrameCommandEncoder<'d, 'f>,
             /// Expected kind per slot of the current pipeline.
             pub(super) expected: ExpectedCategories,
             pub(super) state: PhantomData<S>,
@@ -39,22 +39,40 @@ macro_rules! pass_struct {
 }
 
 pass_struct!(
-    ComputePass,
+    FrameComputePass,
     "Compute pass. `set_pipeline` consumes it and returns the bound pass; only the bound pass can bind or dispatch."
 );
 pass_struct!(
-    RayTracingPass,
+    FrameRayTracingPass,
     "Ray-tracing pass. `set_pipeline` consumes it and returns the bound pass; only the bound pass can bind or trace."
 );
 
-impl<'a, 'd, S> ComputePass<'a, 'd, S> {
+/// Ordinary compute pass: no frame borrow.
+pub type ComputePass<'a, 'd, S = NoPipeline> = FrameComputePass<'a, 'd, 'static, S>;
+
+/// Ordinary ray-tracing pass: no frame borrow.
+pub type RayTracingPass<'a, 'd, S = NoPipeline> = FrameRayTracingPass<'a, 'd, 'static, S>;
+
+impl<'a, 'd, 'f, S> FrameComputePass<'a, 'd, 'f, S> {
     /// Declare resources the next dispatch touches.
     ///
     /// The queue derives and inserts barriers just before it at submit. Consumed by the
-    /// next dispatch (including indirect); unconsumed at [`CommandEncoder::finish`] is
+    /// next dispatch (including indirect); unconsumed at [`FrameCommandEncoder::finish`] is
     /// a validation error.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_, 'd>]) {
         self.encoder.stage_declared_uses(uses, Stage::COMPUTE);
+    }
+
+    /// Declare a surface-image use of the next dispatch;
+    /// frame-borrowed (see `FrameCommandEncoder::barrier_surface`).
+    #[cfg(feature = "graphics")]
+    pub fn declare_surface_use(
+        &mut self,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        usage: super::TextureUse,
+    ) {
+        self.encoder
+            .stage_surface_use(texture, usage, Stage::COMPUTE);
     }
 
     /// Bind `pipeline`, returning the bound pass. Rebinding a bound
@@ -62,14 +80,13 @@ impl<'a, 'd, S> ComputePass<'a, 'd, S> {
     pub fn set_pipeline<Sig: super::super::PipelineSignature<'d>>(
         mut self,
         pipeline: &ComputePipeline<'d, Sig>,
-    ) -> ComputePass<'a, 'd, Bound<Sig>> {
-        let outcome = pipeline.check_runtime(&self.encoder.runtime);
-        if self.encoder.check(outcome) {
+    ) -> FrameComputePass<'a, 'd, 'f, Bound<Sig>> {
+        {
             self.encoder.hold(pipeline.keepalive());
             self.encoder.push(GpuCommand::SetPipeline(pipeline.raw()));
             self.expected = pipeline.expected_categories();
         }
-        ComputePass {
+        FrameComputePass {
             encoder: self.encoder,
             expected: self.expected,
             state: PhantomData,
@@ -77,7 +94,7 @@ impl<'a, 'd, S> ComputePass<'a, 'd, S> {
     }
 }
 
-impl<'d, Sig: super::super::PipelineSignature<'d>> ComputePass<'_, 'd, Bound<Sig>> {
+impl<'d, 'f, Sig: super::super::PipelineSignature<'d>> FrameComputePass<'_, 'd, 'f, Bound<Sig>> {
     /// Set push constants (user words, e.g. `BindlessId::get` values).
     /// Empty records nothing; persists until the next set. The word
     /// count is capped by [`PushWords`] at compile time.
@@ -88,12 +105,17 @@ impl<'d, Sig: super::super::PipelineSignature<'d>> ComputePass<'_, 'd, Bound<Sig
     /// Set resources and user words.
     ///
     /// `resources` maps to shader-declared slots in order; frame-table placement
-    /// happens at submit. Both empty records nothing. Foreign,
-    /// kind-mismatched, or expired ids are validation errors returned
-    /// by [`CommandEncoder::finish`].
+    /// happens at submit. Both empty records nothing. Kind-mismatched ids are validation errors returned
+    /// by [`FrameCommandEncoder::finish`]; foreign or expired ids
+    /// cannot be expressed (brand and frame borrow).
     pub fn set_bindings<const N: usize>(
         &mut self,
-        resources: &[BindlessId<'d>],
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            super::super::resource::AnyCategory,
+            super::super::resource::AnyAccess,
+        >],
         words: PushWords<N>,
     ) {
         self.encoder
@@ -111,9 +133,9 @@ impl<'d, Sig: super::super::PipelineSignature<'d>> ComputePass<'_, 'd, Bound<Sig
 
     /// Set bindings matching the pipeline signature proven at
     /// creation. No category/access branches run; device identity
-    /// is proven by the brand and lease expiry is still validated
-    /// (erased ids are checked at record time). For the erased
-    /// signature this falls back to record-time kind validation.
+    /// and frame lifetime are proven by the brand and borrow. For
+    /// the erased signature this falls back to record-time kind
+    /// validation.
     pub fn set_bindings_typed<const N: usize>(
         &mut self,
         resources: Sig::Bindings,
@@ -149,12 +171,7 @@ impl<'d, Sig: super::super::PipelineSignature<'d>> ComputePass<'_, 'd, Bound<Sig
         slice: &super::super::range::BufferSlice<'_, 'd, K, 4>,
     ) {
         let buffer = slice.buffer();
-        if !self
-            .encoder
-            .check(buffer.check_runtime(&self.encoder.runtime))
-        {
-            return;
-        }
+        self.encoder.check_buffer(buffer);
         if slice.len() < 12 {
             self.encoder
                 .fail_validation("dispatch_workgroups_indirect_slice needs at least 12 bytes");
@@ -196,14 +213,26 @@ impl<'d, Sig: super::super::PipelineSignature<'d>> ComputePass<'_, 'd, Bound<Sig
     }
 }
 
-impl<'a, 'd, S> RayTracingPass<'a, 'd, S> {
+impl<'a, 'd, 'f, S> FrameRayTracingPass<'a, 'd, 'f, S> {
     /// Declare resources the next trace touches.
     ///
     /// The queue derives and inserts barriers just before it at submit. Consumed by the
-    /// next trace; unconsumed at [`CommandEncoder::finish`] is a
+    /// next trace; unconsumed at [`FrameCommandEncoder::finish`] is a
     /// validation error.
     pub fn declare_uses(&mut self, uses: &[ResourceUse<'_, 'd>]) {
         self.encoder.stage_declared_uses(uses, Stage::RAY_TRACING);
+    }
+
+    /// Declare a surface-image use of the next trace;
+    /// frame-borrowed (see `FrameCommandEncoder::barrier_surface`).
+    #[cfg(feature = "graphics")]
+    pub fn declare_surface_use(
+        &mut self,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        usage: super::TextureUse,
+    ) {
+        self.encoder
+            .stage_surface_use(texture, usage, Stage::RAY_TRACING);
     }
 
     /// Bind `pipeline`, returning the bound pass. Rebinding a bound
@@ -211,15 +240,14 @@ impl<'a, 'd, S> RayTracingPass<'a, 'd, S> {
     pub fn set_pipeline(
         mut self,
         pipeline: &RayTracingPipeline<'d>,
-    ) -> RayTracingPass<'a, 'd, BoundPipeline> {
-        let outcome = pipeline.check_runtime(&self.encoder.runtime);
-        if self.encoder.check(outcome) {
+    ) -> FrameRayTracingPass<'a, 'd, 'f, BoundPipeline> {
+        {
             self.encoder.hold(pipeline.keepalive());
             self.encoder
                 .push(GpuCommand::SetRayTracingPipeline(pipeline.raw()));
             self.expected = pipeline.expected_categories();
         }
-        RayTracingPass {
+        FrameRayTracingPass {
             encoder: self.encoder,
             expected: self.expected,
             state: PhantomData,
@@ -227,7 +255,7 @@ impl<'a, 'd, S> RayTracingPass<'a, 'd, S> {
     }
 }
 
-impl<'d> RayTracingPass<'_, 'd, BoundPipeline> {
+impl<'d, 'f> FrameRayTracingPass<'_, 'd, 'f, BoundPipeline> {
     /// Set push constants (user words). The word count is capped by
     /// [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
@@ -237,12 +265,17 @@ impl<'d> RayTracingPass<'_, 'd, BoundPipeline> {
     /// Set resources and user words.
     ///
     /// `resources` maps to shader-declared slots in order; frame-table placement
-    /// happens at submit. Both empty records nothing. Foreign,
-    /// kind-mismatched, or expired ids are validation errors returned
-    /// by [`CommandEncoder::finish`].
+    /// happens at submit. Both empty records nothing. Kind-mismatched ids are validation errors returned
+    /// by [`FrameCommandEncoder::finish`]; foreign or expired ids
+    /// cannot be expressed (brand and frame borrow).
     pub fn set_bindings<const N: usize>(
         &mut self,
-        resources: &[BindlessId<'d>],
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            super::super::resource::AnyCategory,
+            super::super::resource::AnyAccess,
+        >],
         words: PushWords<N>,
     ) {
         self.encoder

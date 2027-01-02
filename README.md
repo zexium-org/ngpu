@@ -21,8 +21,9 @@ fn main() -> ngpu::api::Result<()> {
     let instance = Instance::new()?;
     let adapter = instance.request_adapter(&RequestAdapterOptions::default())?;
     let runtime = adapter.request_runtime(&RuntimeDescriptor::default())?;
-    let (device, queue) = Device::new(runtime)?;
-    let _ = (device, queue);
+    Device::with(runtime, |device, queue| {
+        let _ = (device, queue);
+    })?;
     Ok(())
 }
 ```

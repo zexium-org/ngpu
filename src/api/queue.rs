@@ -1,7 +1,7 @@
 //! Submission and host writes.
 
 use super::brand::Brand;
-use super::encoder::CommandBuffer;
+use super::encoder::FrameCommandBuffer;
 use crate::context::Context;
 pub use crate::context::{InFlightBudget, RetainedBudget, RetainedPressure};
 use crate::error::NgpuError;
@@ -38,7 +38,7 @@ pub struct Queue<'d> {
 }
 
 /// Failure of [`Queue::try_submit`].
-pub enum TrySubmitError<'d> {
+pub enum TrySubmitError<'d, 'f> {
     /// The in-flight budget ([`InFlightBudget`]) is exhausted; nothing
     /// was submitted and the buffers are handed back for retry.
     /// Waiting for `retry_after` (e.g. via
@@ -47,14 +47,14 @@ pub enum TrySubmitError<'d> {
     /// issued can still block the retry.
     WouldBlock {
         retry_after: SubmissionIndex<'d>,
-        buffers: Vec<CommandBuffer<'d>>,
+        buffers: Vec<FrameCommandBuffer<'d, 'f>>,
     },
     /// Submission failed for a reason other than the budget; the
     /// buffers were consumed.
     Failed(NgpuError),
 }
 
-impl std::fmt::Debug for TrySubmitError<'_> {
+impl std::fmt::Debug for TrySubmitError<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WouldBlock {
@@ -70,7 +70,7 @@ impl std::fmt::Debug for TrySubmitError<'_> {
     }
 }
 
-impl std::fmt::Display for TrySubmitError<'_> {
+impl std::fmt::Display for TrySubmitError<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WouldBlock { .. } => {
@@ -84,27 +84,11 @@ impl std::fmt::Display for TrySubmitError<'_> {
     }
 }
 
-impl std::error::Error for TrySubmitError<'_> {
+impl std::error::Error for TrySubmitError<'_, '_> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::WouldBlock { .. } => None,
             Self::Failed(error) => Some(error),
         }
-    }
-}
-
-impl SubmissionIndex<'static> {
-    /// Re-enter branded code: one runtime identity check against
-    /// `queue`, then the index carries that queue's brand.
-    ///
-    /// # Errors
-    /// The index was issued by a different queue.
-    pub fn try_brand<'d>(self, queue: &Queue<'d>) -> super::Result<SubmissionIndex<'d>> {
-        if !self.belongs_to(queue.context().id()) {
-            return Err(NgpuError::Validation(
-                "submission index belongs to a different queue".to_owned(),
-            ));
-        }
-        Ok(self.rebrand())
     }
 }

@@ -1,6 +1,6 @@
+use super::super::Result;
 use super::super::brand::{Brand, ExternalTextureCap};
-use super::super::{Device, Result};
-use super::common::{BindlessId, Owned, TextureLease, backend_of};
+use super::common::{BindlessId, FrameBindlessId, Owned, backend_of};
 use super::kind::{
     AnyTextureKind, DirectInterpolatedKind, DirectKind, InterpolatedKind, ReadAccess,
     ReadWriteAccess, StorageImageCategory, TextureCategory, TextureKindMarker, WriteAccess,
@@ -120,27 +120,9 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     pub fn erase_kind(self) -> Texture<'d> {
         Texture::from_shared(self.shared)
     }
-
-    /// Erase the device brand (and kind proof): the `'static`
-    /// form, checked at runtime wherever it is used. Re-enter
-    /// branded code with [`Texture::try_brand`].
-    #[must_use]
-    pub fn erase(self) -> Texture<'static> {
-        Texture::from_shared(self.shared)
-    }
 }
 
-impl<K: TextureKindMarker> Texture<'static, K> {
-    /// Re-enter branded code: one runtime identity check against
-    /// `device`, then the texture carries that device's brand.
-    ///
-    /// # Errors
-    /// The texture was created on a different device.
-    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<Texture<'d, K>> {
-        self.check_runtime(device.runtime())?;
-        Ok(Texture::from_shared(self.shared))
-    }
-}
+impl<K: TextureKindMarker> Texture<'static, K> {}
 
 impl<'d> Texture<'d> {
     pub(in super::super) fn create(runtime: &Runtime, desc: &TextureDesc<'_>) -> Result<Self> {
@@ -268,11 +250,10 @@ impl<'d> Texture<'d> {
     pub(in super::super) fn import_planes_with_policy<const PLANES: usize>(
         runtime: &Runtime,
         // Capability proven by the token; no feature check here.
-        cap: ExternalTextureCap<'d>,
+        _cap: ExternalTextureCap<'d>,
         desc: &ExternalTextureDesc<'_, PLANES>,
         policy: SlotPolicy,
     ) -> Result<[Self; PLANES]> {
-        cap.check(runtime)?;
         // The plane count is a const generic; only the portable
         // upper bound remains a runtime check, because PLANES is
         // caller-chosen.
@@ -394,10 +375,6 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
         self.shared.owned.handle
     }
 
-    pub(in super::super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
-        self.shared.owned.check_runtime(runtime, "texture")
-    }
-
     /// Guard marking this recording as using a pool-managed texture.
     pub(in super::super) fn stamp_guard(&self) -> Option<StampGuard> {
         self.shared.stamp.as_ref().map(UseStamp::acquire)
@@ -485,21 +462,18 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
     /// SRV covers all mips (ignores `mip_level`); UAV is per-level.
     #[must_use]
     pub fn bindless_id(&self, access: ResourceAccess, mip_level: u32) -> Option<BindlessId<'d>> {
-        self.bindless_id_leased(access, mip_level, None)
+        self.bindless_id_frame(access, mip_level)
     }
 
-    /// [`Self::bindless_id`] carrying an expirable lease (surface
-    /// images): the issued id expires with the lease even though
-    /// the texture itself is not cloneable out of its frame.
-    pub(in super::super) fn bindless_id_leased(
+    /// [`Self::bindless_id`] carrying frame borrow `'f` (surface
+    /// images): the id can only be recorded into an encoder with
+    /// the same frame borrow, whose buffer must submit before the
+    /// frame presents. No lease or expiry check remains.
+    pub(in super::super) fn bindless_id_frame<'f>(
         &self,
         access: ResourceAccess,
         mip_level: u32,
-        lease: Option<&Arc<TextureLease>>,
-    ) -> Option<BindlessId<'d>> {
-        if lease.is_some_and(|lease| !lease.is_valid()) {
-            return None;
-        }
+    ) -> Option<FrameBindlessId<'d, 'f, super::kind::AnyCategory, super::kind::AnyAccess>> {
         let storage = || {
             usize::try_from(mip_level)
                 .ok()
@@ -518,13 +492,12 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
                 ResourceAccess::Write | ResourceAccess::ReadWrite,
             ) => (ResourceCategory::StorageImage, storage()),
         };
-        index.and_then(|index| {
-            BindlessId::issue(
+        index.map(|index| {
+            FrameBindlessId::issue(
                 &self.shared.owned.runtime,
                 category,
                 access,
                 index,
-                lease,
                 Some(BarrierResource::Texture(self.raw())),
             )
         })

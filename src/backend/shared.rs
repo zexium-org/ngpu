@@ -12,6 +12,7 @@
 mod deferred;
 mod desc;
 mod push;
+mod registry;
 mod slot;
 mod staging;
 #[cfg(test)]
@@ -68,6 +69,13 @@ pub use push::{FRAME_TABLE_SELECTOR_SLOT_WORD, FRAME_TABLE_TABLE_SLOT_WORD};
 pub use push::{MAX_USER_SLOTS, check_user_word_count};
 #[cfg(any(test, feature = "vulkan", all(feature = "dx12", target_os = "windows")))]
 pub use push::{TOTAL_PUSH_BYTES, patch_dispatch_batch_frame_table_slots};
+#[cfg(any(
+    test,
+    feature = "vulkan",
+    all(feature = "dx12", target_os = "windows"),
+    all(feature = "metal", any(target_os = "macos", target_os = "ios"))
+))]
+pub use registry::{REGISTRY_SHARD_COUNT, registry_shard_index};
 #[cfg(any(
     test,
     feature = "vulkan",

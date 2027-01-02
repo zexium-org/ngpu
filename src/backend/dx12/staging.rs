@@ -16,11 +16,13 @@ use windows::Win32::Graphics::{
     Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
 };
 
-/// Staging write offset alignment. Retained at the historical 256
-/// (`D3D12_TEXTURE_DATA_PITCH_ALIGNMENT`): no queried D3D12 limit
-/// names a buffer-copy offset alignment, so it is not lowered on a
-/// guess. Residual: confirm against the D3D12 spec / debug layer
-/// whether `CopyBufferRegion` source offsets may be tighter.
+/// Staging write offset alignment: 256, the
+/// `D3D12_TEXTURE_DATA_PITCH_ALIGNMENT` value. No queried D3D12
+/// limit names a `CopyBufferRegion` source-offset alignment, so
+/// this is a conservative over-alignment, not a spec requirement:
+/// any tighter true requirement is satisfied, at a bounded cost
+/// of under 256 padding bytes per write. It is not lowered on a
+/// guess; lowering needs a spec citation or debug-layer evidence.
 pub(super) const COPY_ALIGN: std::num::NonZeroU64 =
     std::num::NonZeroU64::new(256).expect("non-zero");
 

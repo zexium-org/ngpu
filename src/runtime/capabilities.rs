@@ -58,8 +58,12 @@ pub struct RuntimeCapabilities {
     /// How costly in-place buffer resize (`resize_to`) is on this device.
     pub buffer_resize_cost: BufferResizeCost,
 
-    /// Sparse / tile page size when applicable; informational for aligning resize hints.
-    pub buffer_page_size: u64,
+    /// Sparse / tile page size when the backend knows it (DX12 tile
+    /// size, Vulkan measured sparse block size after device
+    /// creation, Metal host page size); `None` when unknown or not
+    /// applicable. Informational, for aligning resize hints: no
+    /// placeholder value is ever reported.
+    pub buffer_page_size: Option<std::num::NonZeroU64>,
 
     /// Partition subdivision: backend default on [`super::Adapter`]; descriptor then
     /// env override on [`super::Runtime`].
@@ -110,7 +114,7 @@ impl Default for RuntimeCapabilities {
             ],
             features: RuntimeFeatures::ZERO_COPY_STORAGE_READBACK,
             buffer_resize_cost: BufferResizeCost::Copy,
-            buffer_page_size: 64 * 1024,
+            buffer_page_size: None,
             compute_partition_split: ComputePartitionSplit::BarrierCost,
             subgroup_width: None,
             storage_binding_range: u64::MAX,

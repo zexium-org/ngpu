@@ -1,6 +1,6 @@
 use super::super::brand::Brand;
 use super::super::queue::Queue;
-use super::super::resource::{Texture, TextureLease, backend_of};
+use super::super::resource::{Texture, backend_of};
 use super::super::{Device, Result};
 use super::frame::{SurfaceFrame, SurfaceTexture};
 use super::inner::{SurfaceInner, SurfaceState};
@@ -65,11 +65,7 @@ impl<'w, 'd> Surface<'w, 'd> {
     where
         W: HasWindowHandle + HasDisplayHandle,
     {
-        if !std::sync::Arc::ptr_eq(&device.runtime().inner, &queue.context().runtime().inner) {
-            return Err(NgpuError::Validation(
-                "surface device and queue belong to different devices".to_owned(),
-            ));
-        }
+        // Device/queue identity is proven by the shared brand.
         let runtime = device.runtime().clone();
         let handle = {
             let backend = backend_of(&runtime);
@@ -102,7 +98,7 @@ impl<'w, 'd> Surface<'w, 'd> {
     ///
     /// ```compile_fail
     /// use ngpu::api::{Surface, SurfaceFrame};
-    /// fn twice(surface: &mut Surface<'_, 'static, '_>) {
+    /// fn twice(surface: &mut Surface<'_, '_>) {
     ///     let _frame = surface.begin_frame();
     ///     let _again = surface.begin_frame();
     /// }
@@ -110,7 +106,7 @@ impl<'w, 'd> Surface<'w, 'd> {
     ///
     /// ```compile_fail
     /// use ngpu::api::Surface;
-    /// fn resize_during_frame(surface: &mut Surface<'_, 'static, '_>) {
+    /// fn resize_during_frame(surface: &mut Surface<'_, '_>) {
     ///     let _frame = surface.begin_frame();
     ///     let _ = surface.resize(640, 480);
     /// }
@@ -135,8 +131,6 @@ impl<'w, 'd> Surface<'w, 'd> {
         let suboptimal = backend.surface_take_suboptimal(self.inner.handle);
         let (width, height) = backend.surface_size(self.inner.handle);
         let format = backend.surface_format(self.inner.handle);
-        let lease = TextureLease::new();
-        state.active_lease = Some(Arc::downgrade(&lease));
         state.active_texture = Some(texture_handle);
         drop(state);
         let texture = Texture::borrowed_direct(
@@ -148,7 +142,7 @@ impl<'w, 'd> Surface<'w, 'd> {
         Ok(SurfaceFrame {
             inner: Arc::clone(&self.inner),
             token,
-            texture: SurfaceTexture::new(texture, lease),
+            texture: SurfaceTexture::new(texture),
             suboptimal,
             presented: false,
             _surface: PhantomData,

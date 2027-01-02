@@ -268,7 +268,7 @@ pub trait GpuBackend: Send + Sync + GpuBackendGraphicsShared {
 
     fn max_submission_contexts(&self, device: DeviceHandle) -> u32;
 
-    fn buffer_page_size(&self, device: DeviceHandle) -> Option<u64>;
+    fn buffer_page_size(&self, device: DeviceHandle) -> Option<std::num::NonZeroU64>;
 
     fn deferred_deletion_pending_count(&self, ctx: ContextHandle) -> usize;
 

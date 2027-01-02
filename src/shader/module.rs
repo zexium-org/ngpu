@@ -114,17 +114,6 @@ impl<'d, S> ShaderModule<'d, S> {
         })
     }
 
-    /// Erase the device brand (keeping stage proof): the
-    /// `'static` form, checked at runtime wherever it is used.
-    #[must_use]
-    pub fn erase(self) -> ShaderModule<'static, S> {
-        ShaderModule {
-            inner: self.inner,
-            marker: PhantomData,
-            _brand: Brand::new(),
-        }
-    }
-
     pub(crate) fn handle(&self) -> ShaderHandle {
         self.inner.handle
     }
@@ -202,22 +191,13 @@ impl<'d> ShaderModule<'d, Unstaged> {
     }
 }
 
-impl<'d, S: ShaderStage> ShaderModule<'d, S> {
-    /// Compile Slang source directly as stage `S`.
-    ///
-    /// # Errors
-    /// Compilation fails, or the source declares no `S` entry point.
-    pub fn from_slang_stage(device: &Runtime, source: &str) -> Result<Self> {
-        ShaderModule::<'d, Unstaged>::from_slang(device, source)?.view()
-    }
-}
-
 impl ShaderModule<'_, Unstaged> {
     /// Compile Slang source; registered libraries are importable.
     ///
     /// # Errors
     /// Operation fails.
-    pub fn from_slang(device: &Runtime, source: &str) -> Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn from_slang(device: &Runtime, source: &str) -> Result<Self> {
         Self::from_slang_with_options(device, source, &[], &[], OptimizationLevel::default(), &[])
     }
 
@@ -242,7 +222,7 @@ impl ShaderModule<'_, Unstaged> {
     ///
     /// # Errors
     /// Operation fails.
-    pub fn from_slang_with_gpu_types(
+    pub(crate) fn from_slang_with_gpu_types(
         device: &Runtime,
         source: &str,
         gpu_types: &[GpuType<'_>],
@@ -258,30 +238,12 @@ impl ShaderModule<'_, Unstaged> {
         )
     }
 
-    /// Compile with extra search paths; registered libraries included.
-    ///
-    /// # Errors
-    /// Operation fails.
-    pub fn from_slang_with_paths(
-        device: &Runtime,
-        source: &str,
-        extra_paths: &[&str],
-    ) -> Result<Self> {
-        Self::from_slang_with_options(
-            device,
-            source,
-            extra_paths,
-            &[],
-            OptimizationLevel::default(),
-            &[],
-        )
-    }
-
     /// Create a shader module with search paths and preprocessor defines.
     ///
     /// # Errors
     /// Operation fails.
-    pub fn from_slang_with_paths_and_defines(
+    #[cfg(test)]
+    pub(crate) fn from_slang_with_paths_and_defines(
         device: &Runtime,
         source: &str,
         extra_paths: &[&str],
@@ -302,7 +264,8 @@ impl ShaderModule<'_, Unstaged> {
     ///
     /// # Errors
     /// Operation fails.
-    pub fn from_slang_with_options(
+    #[cfg(test)]
+    pub(crate) fn from_slang_with_options(
         device: &Runtime,
         source: &str,
         extra_paths: &[&str],
@@ -374,7 +337,7 @@ impl ShaderModule<'_, Unstaged> {
 
     /// # Errors
     /// Operation fails.
-    pub fn from_slang_with_gpu_types_and_options(
+    pub(crate) fn from_slang_with_gpu_types_and_options(
         device: &Runtime,
         source: &str,
         extra_paths: &[&str],

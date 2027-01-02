@@ -20,7 +20,7 @@ use std::sync::Arc;
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
@@ -29,16 +29,16 @@ const GRID_WIDTH: u32 = 128;
 const GRID_HEIGHT: u32 = 128;
 const CELL_COUNT: u32 = GRID_WIDTH * GRID_HEIGHT;
 
-fn binding(buffer: &Buffer<'static>, access: ResourceAccess) -> Result<BindlessId<'static>> {
+fn binding<'d>(buffer: &Buffer<'d>, access: ResourceAccess) -> Result<BindlessId<'d>> {
     buffer
         .bindless_id(access)
         .ok_or_else(|| NgpuError::Validation(format!("cell buffer has no {access:?} binding")))
 }
 
-const fn write_to_read<'a>(
-    buffer: &'a Buffer<'static>,
+const fn write_to_read<'a, 'd>(
+    buffer: &'a Buffer<'d>,
     after: BufferUse,
-) -> ResourceBarrier<'a, 'static> {
+) -> ResourceBarrier<'a, 'd> {
     ResourceBarrier::Buffer {
         buffer,
         before: BufferUse::COMPUTE_STORAGE_WRITE,
@@ -119,55 +119,68 @@ fn create_initial_state() -> Vec<u32> {
 fn main() -> Result<()> {
     init_tracing();
 
-    if capture_requested() {
-        let mut state = RenderState::new(None)?;
-        while !state.capture_done() {
-            state.render()?;
+    let instance = Instance::new()?;
+    let runtime = instance
+        .request_adapter(&RequestAdapterOptions::default())?
+        .request_runtime(&RuntimeDescriptor::default())?;
+    Device::with(runtime, |device, queue| {
+        if capture_requested() {
+            let mut state = RenderState::new(&device, &queue, None)?;
+            while !state.capture_done() {
+                state.render()?;
+            }
+        } else {
+            let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+            let mut app = App::new(instance, device, queue);
+            event_loop
+                .run_app(&mut app)
+                .map_err(std::io::Error::other)?;
         }
-        return Ok(());
+        Ok(())
+    })?
+}
+
+struct App<'d> {
+    state: Option<RenderState<'d>>,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    _instance: Instance,
+}
+
+impl<'d> App<'d> {
+    const fn new(instance: Instance, device: Device<'d>, queue: Queue<'d>) -> Self {
+        Self {
+            state: None,
+            device,
+            queue,
+            _instance: instance,
+        }
     }
-
-    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::default();
-    event_loop
-        .run_app(&mut app)
-        .map_err(std::io::Error::other)?;
-
-    Ok(())
 }
 
-#[derive(Default)]
-struct App {
-    state: Option<RenderState>,
-}
-
-struct RenderState {
+struct RenderState<'d> {
     window: Option<Arc<Window>>,
-    device: Device<'static>,
-    queue: Queue<'static>,
-    output: Output<'static>,
-    compute_pipeline: ComputePipeline<'static>,
-    render_pipeline: RenderPipeline<'static>,
-    read_cells: Buffer<'static>,
-    write_cells: Buffer<'static>,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    output: Output<'static, 'd>,
+    compute_pipeline: ComputePipeline<'d>,
+    render_pipeline: RenderPipeline<'d>,
+    read_cells: Buffer<'d>,
+    write_cells: Buffer<'d>,
     frame_count: u32,
     last_update: std::time::Instant,
     start_time: std::time::Instant,
 }
 
-impl RenderState {
+impl<'d> RenderState<'d> {
     fn capture_done(&self) -> bool {
         self.output.finished()
     }
 
-    fn new(window: Option<Arc<Window>>) -> Result<Self> {
-        let instance = Instance::new()?;
-        let runtime = instance
-            .request_adapter(&RequestAdapterOptions::default())?
-            .request_runtime(&RuntimeDescriptor::default())?;
-        let (device, queue) = Device::new(runtime)?;
+    fn new(device: &Device<'d>, queue: &Queue<'d>, window: Option<Arc<Window>>) -> Result<Self> {
+        let device = device.clone();
+        let queue = queue.clone();
 
         let output = match &window {
             Some(window) => Output::window(&device, &queue, leak_window(window.clone()))?,
@@ -285,7 +298,7 @@ impl RenderState {
                 ngpu::api::DrawRange::count(1),
             );
         }
-        let _ = self.output.present(&self.queue, encoder)?;
+        let _ = self.output.present(&self.device, &self.queue, encoder)?;
         std::mem::swap(&mut self.read_cells, &mut self.write_cells);
         Ok(())
     }
@@ -309,20 +322,20 @@ impl RenderState {
     }
 }
 
-impl Drop for RenderState {
+impl Drop for RenderState<'_> {
     fn drop(&mut self) {
         report_average_fps(self.frame_count, self.start_time);
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             let Some(window) = create_hidden_window(event_loop, "Game of Life", 800, 800) else {
                 return;
             };
 
-            match RenderState::new(Some(window.clone())) {
+            match RenderState::new(&self.device, &self.queue, Some(window.clone())) {
                 Ok(mut state) => {
                     if let Err(e) = state.render() {
                         tracing::error!("First frame error: {e}");

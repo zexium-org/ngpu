@@ -8,11 +8,16 @@ use std::borrow::Cow;
 /// with explicit [`BufferDesc::element_stride`](crate::api::BufferDesc)).
 /// `()` allows empty slices. [`GpuType`](struct@crate::slang::GpuType)
 /// packs to the Slang ABI; other types memcpy as `repr(C)`.
-/// Sealed: implement it through `gpu_struct!`, not by hand, so stride
-/// and encoding always match the generated Slang struct.
-pub trait StructuredBufferElement:
-    bytemuck::Pod + crate::__private::StructuredBufferSealed
-{
+/// Implement it through `gpu_struct!`, not by hand, so stride and
+/// encoding always match the generated Slang struct.
+///
+/// # Safety
+/// `gpu_element_stride` must equal the Slang struct stride for
+/// `Self` and `gpu_encode_slice` must produce exactly that layout;
+/// a mismatch makes every structured-buffer view of `Self` read
+/// the wrong bytes. The `gpu_struct!` macro and the primitive
+/// impls in ngpu uphold this; manual impls must prove it.
+pub unsafe trait StructuredBufferElement: bytemuck::Pod {
     /// Element stride used for structured-buffer views.
     #[must_use]
     fn gpu_element_stride() -> usize {
@@ -27,8 +32,7 @@ pub trait StructuredBufferElement:
 
 macro_rules! impl_structured_buffer_element_for_primitives {
     ($($t:ty),+ $(,)?) => {
-        $(impl crate::__private::StructuredBufferSealed for $t {}
-        impl StructuredBufferElement for $t {})+
+        $(unsafe impl StructuredBufferElement for $t {})+
     };
 }
 
@@ -48,15 +52,11 @@ impl_structured_buffer_element_for_primitives!(
     f64,
 );
 
-impl crate::__private::StructuredBufferSealed for crate::types::DispatchShape {}
-impl StructuredBufferElement for crate::types::DispatchShape {}
+// SAFETY: repr(C) three-u32 shape matching the Slang dispatch shape.
+unsafe impl StructuredBufferElement for crate::types::DispatchShape {}
 
-impl<T: StructuredBufferElement, const N: usize> crate::__private::StructuredBufferSealed for [T; N] where
-    [T; N]: bytemuck::Pod
-{
-}
-
-impl<T: StructuredBufferElement, const N: usize> StructuredBufferElement for [T; N] where
+// SAFETY: array of elements keeps the element stride and layout.
+unsafe impl<T: StructuredBufferElement, const N: usize> StructuredBufferElement for [T; N] where
     [T; N]: bytemuck::Pod
 {
 }

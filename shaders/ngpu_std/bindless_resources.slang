@@ -1,14 +1,15 @@
 
 implementing ngpu_std;
 
-// Per-category bindless capacity. The Metal backend injects the
-// device's effective capacity as this define at shader compile time;
-// the fallback is the portable default (DEFAULT_BINDLESS_CAPACITY)
-// for standalone compilation.
-#ifndef NGPU_MAX_RESOURCES
-#define NGPU_MAX_RESOURCES 16384
-#endif
+// Per-category bindless capacity. There is no shader-side default:
+// the single definition is the Rust `DEFAULT_BINDLESS_CAPACITY`,
+// and every compile path injects `NGPU_MAX_RESOURCES` (the Metal
+// backend with the device's effective capacity, the Slang compiler
+// frontend with the portable default for standalone compilation).
 #if defined(__METAL__)
+#ifndef NGPU_MAX_RESOURCES
+#error NGPU_MAX_RESOURCES must be defined by the compiler frontend or Metal backend
+#endif
 
 
 struct NgpuBindlessResources {

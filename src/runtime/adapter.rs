@@ -1,5 +1,5 @@
 use super::capabilities::RuntimeCapabilities;
-use super::device::{DeviceInner, Runtime, next_bindless_device_id};
+use super::device::{DeviceInner, Runtime};
 use super::instance::{AdapterInfo, RuntimeDescriptor};
 use super::partition::resolve_compute_partition_split;
 use super::registry::ShaderLibraryRegistry;
@@ -110,8 +110,6 @@ impl Adapter {
                 storage_binding_range,
                 submit_locks: Mutex::new(HashMap::new()),
                 usage_trackers: Mutex::new(Vec::new()),
-                bindless_device_id: next_bindless_device_id(),
-                bindless_leases: Mutex::new(HashMap::new()),
                 bindless_resources: Mutex::new(HashMap::new()),
                 frontend_contexts: Mutex::new(HashMap::new()),
             }),

@@ -270,7 +270,7 @@ fn test_mesh_pipeline_creation() {
     let shader = create_test_shader(&device);
     let pipeline = MeshPipeline::new(
         &device,
-        crate::api::brand::MeshShadersCap::new(device.bindless_device_id()),
+        crate::api::brand::MeshShadersCap::new(),
         &MeshPipelineDesc {
             mesh: &shader.view().unwrap(),
             fragment: &shader.view().unwrap(),

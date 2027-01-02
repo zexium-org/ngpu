@@ -91,17 +91,17 @@ pub(in crate::backend::metal) fn adapter_capabilities(
     caps
 }
 
-fn host_page_size() -> u64 {
+/// Queried host page size; `None` when the query fails or is
+/// unavailable, never a guessed fallback.
+fn host_page_size() -> Option<std::num::NonZeroU64> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if let Ok(page) = u64::try_from(page)
-            && page > 0
-        {
-            return page;
+        if let Ok(page) = u64::try_from(page) {
+            return std::num::NonZeroU64::new(page);
         }
     }
-    16 * 1024
+    None
 }
 
 pub(super) fn device_facts(

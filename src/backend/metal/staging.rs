@@ -15,10 +15,13 @@ use anyhow::Result;
 use mtl::{MTLBuffer as _, MTLDevice as _};
 use std::collections::VecDeque;
 
-/// Staging write offset alignment. Retained at the historical 256:
-/// Metal exposes no queried blit-copy offset alignment, so it is not
-/// lowered on a guess. Residual: confirm the minimum
-/// `copyFromBuffer` source-offset alignment per GPU family.
+/// Staging write offset alignment: 256. Metal exposes no queried
+/// blit-copy offset alignment, so this is a conservative
+/// over-alignment, not a documented requirement: any tighter true
+/// requirement is satisfied, at a bounded cost of under 256
+/// padding bytes per write. It is not lowered on a guess;
+/// lowering needs the minimum `copyFromBuffer` source-offset
+/// alignment confirmed per GPU family.
 pub(super) const COPY_ALIGN: std::num::NonZeroU64 =
     std::num::NonZeroU64::new(256).expect("non-zero");
 

@@ -9,8 +9,7 @@ mod tests;
 mod texture;
 
 pub use buffer::{Buffer, BufferDesc, BufferInitDesc};
-pub use common::{BindlessId, backend_of};
-pub(super) use common::{TextureLease, check_same_runtime};
+pub use common::{BindlessId, FrameBindlessId, backend_of};
 pub use kind::{
     AccelCategory, AccessMarker, AnyAccess, AnyBufferKind, AnyCategory, AnyTextureKind,
     BroadcastCategory, BroadcastKind, BufferKindMarker, CategoryMarker, DirectInterpolatedKind,

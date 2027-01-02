@@ -16,9 +16,9 @@ use std::collections::HashMap;
 const MAX_HEAP_SLOTS_LOG2: u32 = 5;
 
 /// Empty bytes retained per class: a quarter of the device
-/// retained-memory budget (64 MiB at the 256 MiB default: one 4K
-/// RGBA8 slot, ~33 MiB, with headroom). A larger single slot still
-/// retains one block, subject to the total budget.
+/// retained-memory budget. A larger single slot still retains one
+/// block, subject to the total budget; at budget 0 that single
+/// block is the only retention.
 pub fn retained_empty_cap(stride: u64, retained_budget: u64) -> u64 {
     (retained_budget / 4).max(stride)
 }
@@ -155,14 +155,8 @@ impl<M> SlotHeaps<M> {
     }
 }
 
-impl<M> Default for SlotHeaps<M> {
-    fn default() -> Self {
-        Self::new(crate::runtime::DEFAULT_RETAINED_MEMORY_BUDGET.get())
-    }
-}
-
 /// Slots in the next block: geometric growth, capped so one block
-/// does not exceed the retained budget (256 MiB at the default).
+/// does not exceed the retained budget (one slot at budget 0).
 pub fn next_slot_count(live_blocks: u32, stride: u64, retained_budget: u64) -> u32 {
     let by_growth = 1_u32 << live_blocks.min(MAX_HEAP_SLOTS_LOG2);
     let by_bytes = u32::try_from(retained_budget / stride.max(1))
@@ -376,7 +370,7 @@ mod tests {
 
     #[test]
     fn blocks_grow_geometrically_and_slots_are_distinct() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         let mut sizes = Vec::new();
         let k = key(100, 64);
         let mut offsets = Vec::new();
@@ -408,7 +402,7 @@ mod tests {
 
     #[test]
     fn failed_allocation_changes_nothing() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         let k = key(64, 64);
         assert!(
             heaps
@@ -422,7 +416,7 @@ mod tests {
 
     #[test]
     fn failed_block_creation_shrinks_to_a_single_slot() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         let k = key(64, 64);
         for id in 1..=7 {
             // Occupancy is tracked by `heaps`; dropping the placement releases nothing.
@@ -446,7 +440,7 @@ mod tests {
 
     #[test]
     fn released_slot_is_reused_before_a_new_block() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         let k = key(64, 64);
         let first = heaps.acquire(k, |_| Ok(1)).unwrap();
         assert_eq!(heaps.release(&first.slot), None);
@@ -459,7 +453,7 @@ mod tests {
 
     #[test]
     fn emptied_blocks_are_retained_only_within_the_class_budget() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         // Stride 16 MiB: blocks of 1, 2, 4 slots (16, 32, 64 MiB); the 64 MiB budget retains the first two emptied.
         let k = key(16 << 20, 1 << 20);
         let mut placed = Vec::new();
@@ -481,8 +475,8 @@ mod tests {
 
     #[test]
     fn retained_empty_bytes_are_capped_across_classes() {
-        let mut heaps = SlotHeaps::<u32>::default();
-        // Four classes fill the 256 MiB total budget; the fifth emptied block is freed, class removed.
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
+        // Four classes fill the 256 MiB test budget; the fifth emptied block is freed, class removed.
         let mut placed = Vec::new();
         for class in 0..5_u32 {
             let k = ClassKey::new(class, 64 << 20, 1 << 20);
@@ -499,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_single_oversized_slot_is_still_retained() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         // Stride exceeds the per-class budget, but one slot of reuse is kept.
         let k = key(128 << 20, 1 << 20);
         let placed = heaps.acquire(k, |_| Ok(1)).unwrap();
@@ -509,7 +503,7 @@ mod tests {
 
     #[test]
     fn growth_decays_after_a_peak_instead_of_staying_maximal() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         // A 31-slot peak (blocks of 1..16 slots) far exceeds retention, so releasing it frees the large blocks.
         let k = key(16 << 20, 1 << 20);
         let mut sizes = Vec::new();
@@ -546,7 +540,7 @@ mod tests {
 
     #[test]
     fn class_is_removed_when_its_last_block_is_freed() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         for class in 1..=4_u32 {
             let k = ClassKey::new(class, 64 << 20, 1 << 20);
             let placed = heaps.acquire(k, |_| Ok(class)).unwrap();
@@ -568,7 +562,7 @@ mod tests {
 
     #[test]
     fn reservation_commit_and_cancel() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         let k = key(64, 64);
         // Cancelled reservation leaves no class behind.
         let AcquireOutcome::Reserve(reservation) = heaps.acquire_or_reserve(k) else {
@@ -612,7 +606,7 @@ mod tests {
 
     #[test]
     fn classes_do_not_share_blocks() {
-        let mut heaps = SlotHeaps::<u32>::default();
+        let mut heaps = SlotHeaps::<u32>::new(256 << 20);
         let a = heaps.acquire(key(64, 64), |_| Ok(1)).unwrap();
         let b = heaps.acquire(key(128, 64), |_| Ok(2)).unwrap();
         assert_ne!(a.memory, b.memory);

@@ -8,7 +8,7 @@
 //! ```compile_fail
 //! use ngpu::api::readback::{ReadbackRing, ReadbackTicket, Recorded};
 //! fn read_too_early(
-//!     ring: &mut ReadbackRing,
+//!     ring: &mut ReadbackRing<'static>,
 //!     ticket: ReadbackTicket<'static, Recorded>,
 //!     out: &mut [u8],
 //! ) {

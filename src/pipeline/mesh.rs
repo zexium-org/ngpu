@@ -61,11 +61,11 @@ impl MeshPipeline {
     #[must_use]
     pub fn builder<'a, 'd>(
         device: &'a Runtime,
-        cap: MeshShadersCap<'d>,
+        _cap: MeshShadersCap<'d>,
     ) -> MeshPipelineBuilder<'a, 'd> {
         MeshPipelineBuilder {
             device,
-            cap,
+            _brand: std::marker::PhantomData,
             mesh: None,
             fragment: None,
             amplification: None,
@@ -96,7 +96,7 @@ impl MeshPipeline {
 
 pub struct MeshPipelineBuilder<'a, 'd> {
     device: &'a Runtime,
-    cap: MeshShadersCap<'d>,
+    _brand: std::marker::PhantomData<crate::api::brand::Brand<'d>>,
     mesh: Option<&'a ShaderModule<'d, MeshStage>>,
     fragment: Option<&'a ShaderModule<'d, FragmentStage>>,
     amplification: Option<&'a ShaderModule<'d, AmplificationStage>>,
@@ -180,7 +180,6 @@ impl<'a, 'd> MeshPipelineBuilder<'a, 'd> {
                 "MeshPipeline::builder requires .fragment(&shader)".to_owned(),
             )
         })?;
-        self.cap.check(self.device)?;
         self.check_features()?;
         tracing::debug!(?self.label, "Creating mesh pipeline");
 

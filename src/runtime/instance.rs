@@ -235,12 +235,6 @@ pub enum PowerPreference {
 pub const DEFAULT_BINDLESS_CAPACITY: std::num::NonZeroU32 =
     std::num::NonZeroU32::new(16_384).expect("non-zero");
 
-/// Retained-memory budget used when
-/// [`RuntimeDescriptor::retained_memory_budget`] is `None`: the
-/// single budget retained staging/heap pools trim against.
-pub const DEFAULT_RETAINED_MEMORY_BUDGET: std::num::NonZeroU64 =
-    std::num::NonZeroU64::new(256 << 20).expect("non-zero");
-
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeDescriptor {
     pub label: Option<String>,
@@ -270,6 +264,9 @@ pub struct RuntimeDescriptor {
     pub bindless_capacity: Option<std::num::NonZeroU32>,
 
     /// Total bytes retained staging/heap pools may keep idle.
-    /// `None` uses [`DEFAULT_RETAINED_MEMORY_BUDGET`].
+    /// `None` retains nothing beyond each pool's single-entry
+    /// floor (budget 0): there is no groundless default budget,
+    /// so a caller that wants idle retention states its size.
+    /// Each pool trims against the full budget independently.
     pub retained_memory_budget: Option<std::num::NonZeroU64>,
 }

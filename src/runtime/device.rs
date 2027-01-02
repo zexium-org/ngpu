@@ -9,15 +9,7 @@ use crate::slang::SlangCompiler;
 use crate::types::ResourceCategory;
 use crate::validation_env::Validation;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-
-/// Device identity stamped into bindless ids; starts at 1, 0 is never issued.
-static NEXT_BINDLESS_DEVICE_ID: AtomicU64 = AtomicU64::new(1);
-
-pub(super) fn next_bindless_device_id() -> u64 {
-    NEXT_BINDLESS_DEVICE_ID.fetch_add(1, Ordering::Relaxed)
-}
 
 pub struct Runtime {
     pub(crate) inner: Arc<DeviceInner>,
@@ -41,11 +33,6 @@ pub struct DeviceInner {
     /// Weak refs to context trackers; destruction forgets in all of them.
     /// Dead contexts pruned lazily.
     pub(super) usage_trackers: Mutex<Vec<Weak<Mutex<UsageTracker<BarrierResource>>>>>,
-    /// Identity stamped into bindless ids issued on this device; see `NEXT_BINDLESS_DEVICE_ID`.
-    pub(super) bindless_device_id: u64,
-    /// Weak lease refs by token (`BindlessId` is `Copy`); generation compared
-    /// at record time. Dead entries pruned on register/lookup.
-    pub(super) bindless_leases: Mutex<HashMap<u64, Weak<dyn std::any::Any + Send + Sync>>>,
     /// Slot -> resource for declare-miss validation (`Validation::DECLARE`).
     /// Populated at `bindless_id` issue only when that check is on, so normal
     /// mode never locks or allocates here; empty otherwise.

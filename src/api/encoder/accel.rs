@@ -1,12 +1,11 @@
 //! Acceleration-structure build recording.
 
-use super::{CommandEncoder, Keepalive};
+use super::FrameCommandEncoder;
 use crate::accel::{
     AccelInstance, AccelKind, AccelerationStructure, Blas, Recorded, Tlas, TypedAccelInstance,
     Unbuilt,
 };
 use crate::api::Buffer;
-use crate::api::resource::check_same_runtime;
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};
 use std::sync::Arc;
 
@@ -49,7 +48,7 @@ pub struct BlasGeometry<'a, 'd> {
     pub index_count: u32,
 }
 
-impl<'d> CommandEncoder<'d> {
+impl<'d> FrameCommandEncoder<'d, '_> {
     /// Record a BLAS build, consuming the unbuilt proof. On success
     /// the returned `Blas<'static, Recorded>` is the only form a TLAS instance
     /// accepts; on validation failure the unbuilt BLAS is returned
@@ -93,19 +92,6 @@ impl<'d> CommandEncoder<'d> {
         instances: &[TypedAccelInstance<'_, 'd>],
     ) -> Result<Tlas<'d, Recorded>, Tlas<'d, Unbuilt>> {
         let erased = dest.as_erased();
-        let outcome = check_same_runtime(&self.runtime, erased.runtime(), "acceleration structure")
-            .and_then(|()| {
-                instances.iter().try_for_each(|instance| {
-                    check_same_runtime(
-                        &self.runtime,
-                        instance.blas.as_erased().runtime(),
-                        "acceleration structure",
-                    )
-                })
-            });
-        if !self.check(outcome) {
-            return Err(dest);
-        }
         if instances.is_empty() {
             self.fail_validation("TLAS build requires at least one instance");
             return Err(dest);
@@ -125,9 +111,9 @@ impl<'d> CommandEncoder<'d> {
             .collect();
         erased.retain_erased_blases(&held);
         erased.mark_gpu_built();
-        self.hold(Arc::new(erased.clone().erase()));
+        self.hold(erased.keepalive());
         for blas in held {
-            self.hold(Arc::new(blas.erase()));
+            self.hold(blas.keepalive());
         }
         self.push(GpuCommand::BuildAccelerationStructure(
             AccelBuildCommand::Tlas {
@@ -151,16 +137,6 @@ impl<'d> CommandEncoder<'d> {
                 index_offset,
                 index_count,
             } => {
-                let outcome =
-                    check_same_runtime(&self.runtime, dest.runtime(), "acceleration structure")
-                        .and_then(|()| vertex_buffer.check_runtime(&self.runtime))
-                        .and_then(|()| match index_buffer {
-                            Some(buffer) => buffer.check_runtime(&self.runtime),
-                            None => Ok(()),
-                        });
-                if !self.check(outcome) {
-                    return;
-                }
                 if dest.kind != AccelKind::Blas {
                     self.fail_validation("BLAS build requires a BLAS destination");
                     return;
@@ -176,7 +152,7 @@ impl<'d> CommandEncoder<'d> {
                 ) {
                     return;
                 }
-                self.hold(Arc::new((*dest).clone().erase()) as Keepalive);
+                self.hold(dest.keepalive());
                 self.hold(vertex_buffer.keepalive());
                 if let Some(index) = index_buffer {
                     self.hold(index.keepalive());
@@ -243,19 +219,6 @@ impl<'d> CommandEncoder<'d> {
         dest: &AccelerationStructure<'d>,
         instances: &[AccelInstance<'_, 'd>],
     ) {
-        let outcome = check_same_runtime(&self.runtime, dest.runtime(), "acceleration structure")
-            .and_then(|()| {
-                instances.iter().try_for_each(|instance| {
-                    check_same_runtime(
-                        &self.runtime,
-                        instance.blas.runtime(),
-                        "acceleration structure",
-                    )
-                })
-            });
-        if !self.check(outcome) {
-            return;
-        }
         if dest.kind != AccelKind::Tlas {
             self.fail_validation("TLAS build requires a TLAS destination");
             return;
@@ -289,9 +252,9 @@ impl<'d> CommandEncoder<'d> {
             .collect();
         dest.retain_blases(instances);
         dest.mark_gpu_built();
-        self.hold(Arc::new(dest.clone().erase()));
+        self.hold(dest.keepalive());
         for instance in instances {
-            self.hold(Arc::new(instance.blas.clone().erase()));
+            self.hold(instance.blas.keepalive());
         }
         self.push(GpuCommand::BuildAccelerationStructure(
             AccelBuildCommand::Tlas {

@@ -348,7 +348,7 @@ fn derive_feedback_loop_declaration_is_rejected() {
 
 #[test]
 fn wait_timeout_returns_submit_timeout_for_incomplete_submission() -> Result<()> {
-    let (_device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (_device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let completed = queue.submit([])?;
     queue.wait_timeout(completed, Duration::ZERO)?;
 

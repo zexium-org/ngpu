@@ -19,10 +19,7 @@ struct PendingFree {
     sampler: Vec<(u32, TimelineValue)>,
 }
 
-const REGISTRY_SHARD_BITS: u32 = 4;
-const REGISTRY_SHARD_COUNT: usize = 1 << REGISTRY_SHARD_BITS;
-/// 2^64 / golden ratio, spreading handles across shards.
-const SHARD_HASH_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+use super::super::super::shared::{REGISTRY_SHARD_COUNT, registry_shard_index};
 
 /// Bindless registry; layout matches `NgpuBindlessResources` in
 /// `bindless_resources.slang`: six categories of `capacity` slots
@@ -101,10 +98,9 @@ impl ResourceRegistry {
 
     /// Top hash bits index the shard; fallback to shard 0 is unreachable.
     fn shard(&self, handle: u64) -> std::sync::MutexGuard<'_, HandleShard> {
-        let hash = handle.wrapping_mul(SHARD_HASH_MULTIPLIER) >> (u64::BITS - REGISTRY_SHARD_BITS);
         let [first, ..] = &self.shards;
         self.shards
-            .get(usize::try_from(hash).unwrap_or(0))
+            .get(registry_shard_index(handle))
             .unwrap_or(first)
             .lock_unpoisoned()
     }

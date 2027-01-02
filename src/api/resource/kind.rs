@@ -1,11 +1,11 @@
 //! Kind, category, and access markers (stage 8).
 //!
-//! Markers are zero-sized proof tokens: `Buffer<'static, ScatteredKind>` can
-//! only issue scattered ids, `BindlessId<'static, ScatteredCategory,
+//! Markers are zero-sized proof tokens: `Buffer<'d, ScatteredKind>` can
+//! only issue scattered ids, `BindlessId<'d, ScatteredCategory,
 //! WriteAccess>` can only fill a scattered write slot. The erased
 //! forms (`AnyBufferKind`, `AnyCategory`, ...) are the default type
 //! arguments, so heterogeneous collections keep working; erasing is
-//! explicit via `erase()` and the erased `set_bindings` path keeps
+//! explicit via `erase_kind()` and the erased `set_bindings` path keeps
 //! its runtime category/access validation, because the shader
 //! signature is a runtime fact there. Signature-typed pipelines
 //! ([`crate::api::ComputePipeline`]) check once at creation.
@@ -14,7 +14,7 @@
 //!
 //! ```compile_fail
 //! use ngpu::api::{BroadcastKind, Buffer};
-//! fn f(buffer: &Buffer<'static, BroadcastKind>) {
+//! fn f(buffer: &Buffer<'_, BroadcastKind>) {
 //!     let _ = buffer.write_id();
 //! }
 //! ```
@@ -23,7 +23,7 @@
 //!
 //! ```compile_fail
 //! use ngpu::api::{InterpolatedKind, Texture};
-//! fn f(texture: &Texture<'static, InterpolatedKind>) {
+//! fn f(texture: &Texture<'_, InterpolatedKind>) {
 //!     let _ = texture.write_id(0);
 //! }
 //! ```
@@ -34,8 +34,8 @@
 //! use ngpu::api::{
 //!     BindlessId, BroadcastCategory, ReadAccess, ScatteredCategory, WriteAccess,
 //! };
-//! fn f(id: BindlessId<'static, ScatteredCategory, WriteAccess>) {
-//!     let _: BindlessId<'static, BroadcastCategory, ReadAccess> = id;
+//! fn f(id: BindlessId<'_, ScatteredCategory, WriteAccess>) {
+//!     let _: BindlessId<'_, BroadcastCategory, ReadAccess> = id;
 //! }
 //! ```
 

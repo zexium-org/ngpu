@@ -206,6 +206,10 @@ impl PushWord for f32 {
 /// ```compile_fail
 /// let words = ngpu::api::PushWords::new([0u32; 9]);
 /// ```
+///
+/// ```compile_fail
+/// let words = ngpu::api::PushWords::<9>::default();
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PushWords<const N: usize>([u32; N]);
 
@@ -266,6 +270,7 @@ impl PushWords<MAX_PUSH_WORDS> {
 
 impl<const N: usize> Default for PushWords<N> {
     fn default() -> Self {
+        const { assert!(N <= MAX_PUSH_WORDS, "push words exceed MAX_PUSH_WORDS") };
         Self([0; N])
     }
 }

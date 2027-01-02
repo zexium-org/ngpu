@@ -445,12 +445,13 @@ impl GpuBackendMut for VulkanBackend {
             .map_or(0, |ld| ld.resource_registry.capacity())
     }
 
-    fn buffer_page_size(&self, device_handle: DeviceHandle) -> Option<u64> {
+    fn buffer_page_size(&self, device_handle: DeviceHandle) -> Option<std::num::NonZeroU64> {
         self.state
             .devices
             .logical
             .get(&device_handle)
             .and_then(|ld| ld.sparse_buffer_block_size)
+            .and_then(std::num::NonZeroU64::new)
     }
 
     fn limit_storage_binding_range(&mut self, device_handle: DeviceHandle, bytes: u64) {

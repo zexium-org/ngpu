@@ -44,7 +44,7 @@ fn srgb_storage_texture_is_unrepresentable() -> Result<()> {
         assert!(SampledFormat::from_texture_format(format).is_some());
     }
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, _queue) = Device::new(runtime.clone())?;
+    let (device, _queue) = Device::new_for_test(runtime.clone())?;
     let mut kept = Vec::new();
     for format in [SampledFormat::Rgba8UnormSrgb, SampledFormat::Bgra8UnormSrgb] {
         kept.push(device.create_texture(&texture_desc(TextureKindDesc::Interpolated { format }))?);
@@ -66,7 +66,7 @@ fn srgb_storage_texture_is_unrepresentable() -> Result<()> {
 #[test]
 fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Result<()> {
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, _queue) = Device::new(runtime.clone())?;
+    let (device, _queue) = Device::new_for_test(runtime.clone())?;
     let buffer = device.create_buffer(&desc())?;
     let texture = device.create_texture(&TextureDesc {
         label: None,
@@ -99,7 +99,7 @@ fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Resul
 #[test]
 fn drop_while_backend_lock_held_on_another_thread_does_not_block() -> Result<()> {
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, _queue) = Device::new(runtime.clone())?;
+    let (device, _queue) = Device::new_for_test(runtime.clone())?;
     let buffer = device.create_buffer(&desc())?;
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -123,7 +123,7 @@ fn drop_while_backend_lock_held_on_another_thread_does_not_block() -> Result<()>
 /// Concurrent creation and cross-thread drop of buffers.
 #[test]
 fn concurrent_buffer_create_and_cross_thread_drop() -> Result<()> {
-    let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, _queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let handles: Vec<_> = (0..THREADS)
         .map(|_| {
             let device = device.clone();

@@ -47,23 +47,21 @@ pub(crate) mod validation_env;
 pub mod __private {
     pub use bytemuck::{Pod, Zeroable};
 
-    /// Sealing supertrait for `StructuredBufferElement`; only ngpu and
-    /// the `gpu_struct!` macro implement it.
-    pub trait StructuredBufferSealed {}
-
     /// Headless mock device/queue (`mock` only, unsupported API); executes
-    /// nothing, validates barriers in software.
+    /// nothing, validates barriers in software. Branded closure form,
+    /// like `Device::with`: values cannot escape.
     ///
     /// # Errors
     /// Mock device or context creation fails.
     #[cfg(feature = "mock")]
-    pub fn mock_device()
-    -> crate::api::Result<(crate::api::Device<'static>, crate::api::Queue<'static>)> {
+    pub fn mock_device_with<R>(
+        f: impl for<'brand> FnOnce(crate::api::Device<'brand>, crate::api::Queue<'brand>) -> R,
+    ) -> crate::api::Result<R> {
         let runtime = crate::runtime::Runtime::from_backend(Box::new(
             crate::backend::mock::MockBackend::new(),
         ))
         .map_err(crate::error::NgpuError::from_backend)?;
-        crate::api::Device::new(runtime)
+        crate::api::Device::with(runtime, f)
     }
 }
 
