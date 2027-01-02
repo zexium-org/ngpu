@@ -1,8 +1,8 @@
-use super::buffer::{Buffer, BufferDesc};
+use super::buffer::BufferDesc;
 use super::texture::TextureDesc;
 use crate::api::{
-    BufferKindDesc, BufferUsage, Device, Extent2D, MemoryPlacement, MipLevels, Result,
-    StorageFormat, TextureKindDesc,
+    BufferKindDesc, BufferUsage, Extent2D, MemoryPlacement, MipLevels, Result, StorageFormat,
+    TextureKindDesc,
 };
 use crate::types::{ResourceAccess, SampledFormat, TextureFlags, TextureFormat};
 
@@ -44,113 +44,122 @@ fn srgb_storage_texture_is_unrepresentable() -> Result<()> {
         assert!(SampledFormat::from_texture_format(format).is_some());
     }
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, _queue) = Device::new_for_test(runtime.clone())?;
-    let mut kept = Vec::new();
-    for format in [SampledFormat::Rgba8UnormSrgb, SampledFormat::Bgra8UnormSrgb] {
-        kept.push(device.create_texture(&texture_desc(TextureKindDesc::Interpolated { format }))?);
-    }
-    for format in [StorageFormat::Rgba8Unorm, StorageFormat::Bgra8Unorm] {
-        for kind in [
-            TextureKindDesc::Direct { format },
-            TextureKindDesc::DirectInterpolated { format },
-        ] {
-            kept.push(device.create_texture(&texture_desc(kind))?);
+    crate::test_support::with_device(runtime.clone(), |device, _queue| -> Result<()> {
+        let mut kept = Vec::new();
+        for format in [SampledFormat::Rgba8UnormSrgb, SampledFormat::Bgra8UnormSrgb] {
+            kept.push(
+                device.create_texture(&texture_desc(TextureKindDesc::Interpolated { format }))?,
+            );
         }
-    }
-    assert_eq!(kept.len(), 6);
-    runtime.with_mock_backend(|mock| assert_eq!(mock.texture_count(), 6))?;
-    Ok(())
+        for format in [StorageFormat::Rgba8Unorm, StorageFormat::Bgra8Unorm] {
+            for kind in [
+                TextureKindDesc::Direct { format },
+                TextureKindDesc::DirectInterpolated { format },
+            ] {
+                kept.push(device.create_texture(&texture_desc(kind))?);
+            }
+        }
+        assert_eq!(kept.len(), 6);
+        runtime.with_mock_backend(|mock| assert_eq!(mock.texture_count(), 6))?;
+        Ok(())
+    })
 }
 
 /// Dropping inside `with_mock_backend` defers destroy until closure exit.
 #[test]
 fn drop_inside_with_mock_backend_defers_destroy_until_closure_returns() -> Result<()> {
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, _queue) = Device::new_for_test(runtime.clone())?;
-    let buffer = device.create_buffer(&desc())?;
-    let texture = device.create_texture(&TextureDesc {
-        label: None,
-        extent: Extent2D::new(
-            crate::types::nonzero_u32::<4>(),
-            crate::types::nonzero_u32::<4>(),
-        ),
-        kind: TextureKindDesc::Direct {
-            format: StorageFormat::Rgba8Unorm,
-        },
-        flags: TextureFlags::empty(),
-        mip_levels: MipLevels::ONE,
-    })?;
-    runtime.with_mock_backend(|mock| {
-        assert_eq!(mock.buffer_count(), 1);
-        assert_eq!(mock.texture_count(), 1);
-        drop(buffer);
-        drop(texture);
-        assert_eq!(mock.buffer_count(), 1);
-        assert_eq!(mock.texture_count(), 1);
-    })?;
-    runtime.with_mock_backend(|mock| {
-        assert_eq!(mock.buffer_count(), 0);
-        assert_eq!(mock.texture_count(), 0);
-    })?;
-    Ok(())
+    crate::test_support::with_device(runtime.clone(), |device, _queue| -> Result<()> {
+        let buffer = device.create_buffer(&desc())?;
+        let texture = device.create_texture(&TextureDesc {
+            label: None,
+            extent: Extent2D::new(
+                crate::types::nonzero_u32::<4>(),
+                crate::types::nonzero_u32::<4>(),
+            ),
+            kind: TextureKindDesc::Direct {
+                format: StorageFormat::Rgba8Unorm,
+            },
+            flags: TextureFlags::empty(),
+            mip_levels: MipLevels::ONE,
+        })?;
+        runtime.with_mock_backend(|mock| {
+            assert_eq!(mock.buffer_count(), 1);
+            assert_eq!(mock.texture_count(), 1);
+            drop(buffer);
+            drop(texture);
+            assert_eq!(mock.buffer_count(), 1);
+            assert_eq!(mock.texture_count(), 1);
+        })?;
+        runtime.with_mock_backend(|mock| {
+            assert_eq!(mock.buffer_count(), 0);
+            assert_eq!(mock.texture_count(), 0);
+        })?;
+        Ok(())
+    })
 }
 
 /// Drop while another thread holds the backend lock must not block.
 #[test]
 fn drop_while_backend_lock_held_on_another_thread_does_not_block() -> Result<()> {
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, _queue) = Device::new_for_test(runtime.clone())?;
-    let buffer = device.create_buffer(&desc())?;
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let holder = {
-        let runtime = runtime.clone();
-        std::thread::spawn(move || {
-            runtime.with_mock_backend(|_mock| {
-                entered_tx.send(()).expect("entered signal");
-                release_rx.recv().expect("release signal");
+    crate::test_support::with_device(runtime.clone(), |device, _queue| -> Result<()> {
+        let buffer = device.create_buffer(&desc())?;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let runtime = runtime.clone();
+            std::thread::spawn(move || {
+                runtime.with_mock_backend(|_mock| {
+                    entered_tx.send(()).expect("entered signal");
+                    release_rx.recv().expect("release signal");
+                })
             })
-        })
-    };
-    entered_rx.recv().expect("lock holder entered");
-    drop(buffer);
-    release_tx.send(()).expect("release lock holder");
-    holder.join().expect("lock holder panicked")?;
-    runtime.with_mock_backend(|mock| assert_eq!(mock.buffer_count(), 0))?;
-    Ok(())
+        };
+        entered_rx.recv().expect("lock holder entered");
+        drop(buffer);
+        release_tx.send(()).expect("release lock holder");
+        holder.join().expect("lock holder panicked")?;
+        runtime.with_mock_backend(|mock| assert_eq!(mock.buffer_count(), 0))?;
+        Ok(())
+    })
 }
 
 /// Concurrent creation and cross-thread drop of buffers.
 #[test]
 fn concurrent_buffer_create_and_cross_thread_drop() -> Result<()> {
-    let (device, _queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let handles: Vec<_> = (0..THREADS)
-        .map(|_| {
-            let device = device.clone();
-            std::thread::spawn(move || -> Result<Vec<Buffer<'static>>> {
-                let mut kept = Vec::new();
-                for index in 0..BUFFERS_PER_THREAD {
-                    let buffer = device.create_buffer(&desc())?;
-                    if index % 2 == 0 {
-                        kept.push(buffer);
-                    }
-                }
-                Ok(kept)
-            })
-        })
-        .collect();
-    let mut kept = Vec::new();
-    for handle in handles {
-        kept.extend(handle.join().expect("worker thread panicked")?);
-    }
-    assert_eq!(kept.len(), THREADS * BUFFERS_PER_THREAD / 2);
-    let ids: Vec<_> = kept
-        .iter()
-        .filter_map(|buffer| buffer.bindless_id(ResourceAccess::ReadWrite))
-        .collect();
-    let unique: std::collections::HashSet<_> = ids.iter().collect();
-    assert_eq!(unique.len(), ids.len(), "live buffers share a bindless id");
-    drop(kept);
-    device.create_buffer(&desc())?;
-    Ok(())
+    crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
+        let mut kept = Vec::new();
+        std::thread::scope(|scope| -> Result<()> {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    let device = device.clone();
+                    scope.spawn(move || -> Result<Vec<_>> {
+                        let mut kept = Vec::new();
+                        for index in 0..BUFFERS_PER_THREAD {
+                            let buffer = device.create_buffer(&desc())?;
+                            if index % 2 == 0 {
+                                kept.push(buffer);
+                            }
+                        }
+                        Ok(kept)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                kept.extend(handle.join().expect("worker thread panicked")?);
+            }
+            Ok(())
+        })?;
+        assert_eq!(kept.len(), THREADS * BUFFERS_PER_THREAD / 2);
+        let ids: Vec<_> = kept
+            .iter()
+            .filter_map(|buffer| buffer.bindless_id(ResourceAccess::ReadWrite))
+            .collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "live buffers share a bindless id");
+        drop(kept);
+        device.create_buffer(&desc())?;
+        Ok(())
+    })
 }

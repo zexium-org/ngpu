@@ -5,7 +5,7 @@ use super::{BindlessId, Buffer, BufferDesc, Device, FrameCommandEncoder, Queue, 
 use crate::error::NgpuError;
 use crate::frame_arena::{ArenaAlign, ArenaError, ArenaRange, FrameRing, RingError};
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
-use crate::types::{BufferKindDesc, BufferUsage, MemoryPlacement, ResourceAccess};
+use crate::types::{BufferKindDesc, BufferUsage, MemoryPlacement, PushWords, ResourceAccess};
 use crate::use_stamp::{StampGuard, UseStamp};
 use std::sync::Arc;
 
@@ -266,19 +266,18 @@ impl<'d> FrameSlice<'_, 'd> {
 
     /// Push words `[buffer bindless ID, slice start offset]` for shaders.
     ///
-    /// Raw slot numbers bypass `set_bindings` validation; use only while
-    /// this slice and the arena are alive.
+    /// The id enters as a typed word; no raw slot number is exposed.
     ///
     /// # Errors
     /// The buffer is not bindless-registered.
-    pub fn push_words(&self) -> Result<[u32; 2]> {
+    pub fn push_words(&self) -> Result<PushWords<2>> {
         let id: BindlessId<'d> =
             self.buffer
                 .bindless_id(ResourceAccess::Read)
                 .ok_or_else(|| {
                     NgpuError::Validation("frame arena buffer has no bindless id".to_owned())
                 })?;
-        Ok([id.get(), self.range.offset])
+        Ok(PushWords::from((id, self.range.offset)))
     }
 
     pub(super) const fn buffer(&self) -> &Buffer<'d> {
@@ -294,8 +293,8 @@ impl<'d> FrameSlice<'_, 'd> {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Device<'static>, Queue<'static>) {
-        Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+    fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
+        crate::test_support::with_mock_device(f)
     }
 
     fn desc(capacity: u32, frames_in_flight: u32) -> FrameArenaDesc<'static> {
@@ -309,74 +308,80 @@ mod tests {
 
     #[test]
     fn invalid_descriptors_are_rejected() {
-        // Zero capacity / frames are unrepresentable (`NonZeroU32`);
-        // only the multiple-of-4 rule remains a runtime check.
-        let (device, _queue) = fixture();
-        assert!(FrameArena::new(&device, &desc(10, 2)).is_err());
+        fixture(|device, _queue| {
+            // Zero capacity / frames are unrepresentable (`NonZeroU32`);
+            // only the multiple-of-4 rule remains a runtime check.
+            assert!(FrameArena::new(&device, &desc(10, 2)).is_err());
+        });
     }
 
     #[test]
     fn frame_reopens_after_scope_drop() {
-        // A second concurrent frame does not compile (`begin` takes
-        // `&mut self`, covered by the doctest); after drop it reopens.
-        let (device, queue) = fixture();
-        let mut arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
-        let scope = arena.begin(&queue).unwrap();
-        drop(scope);
-        assert!(arena.begin(&queue).is_ok());
+        fixture(|device, queue| {
+            // A second concurrent frame does not compile (`begin` takes
+            // `&mut self`, covered by the doctest); after drop it reopens.
+            let mut arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
+            let scope = arena.begin(&queue).unwrap();
+            drop(scope);
+            assert!(arena.begin(&queue).is_ok());
+        });
     }
 
     #[test]
     fn allocation_follows_usage_alignment_and_capacity() {
-        let (device, queue) = fixture();
-        let mut arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
-        let scope = arena.begin(&queue).unwrap();
-        assert_eq!(scope.alloc(1, ArenaUsage::Storage).unwrap().offset(), 0);
-        assert_eq!(scope.alloc(1, ArenaUsage::Index).unwrap().offset(), 4);
-        assert_eq!(scope.alloc(1, ArenaUsage::Vertex).unwrap().offset(), 16);
-        assert!(scope.alloc(64, ArenaUsage::Storage).is_err());
-        assert!(scope.alloc(0, ArenaUsage::Storage).is_err());
-        assert_eq!(scope.high_water(), 96);
+        fixture(|device, queue| {
+            let mut arena = FrameArena::new(&device, &desc(64, 2)).unwrap();
+            let scope = arena.begin(&queue).unwrap();
+            assert_eq!(scope.alloc(1, ArenaUsage::Storage).unwrap().offset(), 0);
+            assert_eq!(scope.alloc(1, ArenaUsage::Index).unwrap().offset(), 4);
+            assert_eq!(scope.alloc(1, ArenaUsage::Vertex).unwrap().offset(), 16);
+            assert!(scope.alloc(64, ArenaUsage::Storage).is_err());
+            assert!(scope.alloc(0, ArenaUsage::Storage).is_err());
+            assert_eq!(scope.high_water(), 96);
+        });
     }
 
     #[test]
     fn write_longer_than_slice_is_rejected() {
-        let (device, queue) = fixture();
-        let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
-        let scope = arena.begin(&queue).unwrap();
-        let slice = scope.alloc(8, ArenaUsage::Storage).unwrap();
-        let mut encoder = device.create_command_encoder(Some("frame_write"));
-        assert!(slice.write(&mut encoder, &[0; 9]).is_err());
-        assert!(slice.write(&mut encoder, &[1; 8]).is_ok());
-        assert!(slice.write_sync(&[0; 9]).is_err());
+        fixture(|device, queue| {
+            let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
+            let scope = arena.begin(&queue).unwrap();
+            let slice = scope.alloc(8, ArenaUsage::Storage).unwrap();
+            let mut encoder = device.create_command_encoder(Some("frame_write"));
+            assert!(slice.write(&mut encoder, &[0; 9]).is_err());
+            assert!(slice.write(&mut encoder, &[1; 8]).is_ok());
+            assert!(slice.write_sync(&[0; 9]).is_err());
+        });
     }
 
     #[test]
     fn unsubmitted_recording_blocks_slot_reuse_until_dropped() {
-        let (device, queue) = fixture();
-        let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
-        let mut encoder = device.create_command_encoder(Some("frame_use"));
-        {
-            let scope = arena.begin(&queue).unwrap();
-            let slice = scope.alloc(16, ArenaUsage::Storage).unwrap();
-            encoder.use_frame_slice(&slice);
-        }
-        assert!(arena.begin(&queue).is_err(), "recording still pending");
-        drop(encoder);
-        assert!(arena.begin(&queue).is_ok());
+        fixture(|device, queue| {
+            let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
+            let mut encoder = device.create_command_encoder(Some("frame_use"));
+            {
+                let scope = arena.begin(&queue).unwrap();
+                let slice = scope.alloc(16, ArenaUsage::Storage).unwrap();
+                encoder.use_frame_slice(&slice);
+            }
+            assert!(arena.begin(&queue).is_err(), "recording still pending");
+            drop(encoder);
+            assert!(arena.begin(&queue).is_ok());
+        });
     }
 
     #[test]
     fn submitted_recording_releases_slot() {
-        let (device, queue) = fixture();
-        let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
-        let mut encoder = device.create_command_encoder(Some("frame_submit"));
-        {
-            let scope = arena.begin(&queue).unwrap();
-            let slice = scope.alloc(16, ArenaUsage::Storage).unwrap();
-            encoder.use_frame_slice(&slice);
-        }
-        let _ = queue.submit([encoder.finish().unwrap()]).unwrap();
-        assert!(arena.begin(&queue).is_ok());
+        fixture(|device, queue| {
+            let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
+            let mut encoder = device.create_command_encoder(Some("frame_submit"));
+            {
+                let scope = arena.begin(&queue).unwrap();
+                let slice = scope.alloc(16, ArenaUsage::Storage).unwrap();
+                encoder.use_frame_slice(&slice);
+            }
+            let _ = queue.submit([encoder.finish().unwrap()]).unwrap();
+            assert!(arena.begin(&queue).is_ok());
+        });
     }
 }

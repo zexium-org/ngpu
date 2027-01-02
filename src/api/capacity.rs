@@ -516,8 +516,8 @@ impl Drop for PooledBuffer<'_> {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Device<'static>, Queue<'static>) {
-        Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+    fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
+        crate::test_support::with_mock_device(f)
     }
 
     fn desc(len: u64, growth: GrowthPolicy) -> CapacityBufferDesc<'static> {
@@ -561,185 +561,195 @@ mod tests {
     /// Size-only changes inside capacity keep the same allocation.
     #[test]
     fn resize_within_capacity_keeps_allocation() {
-        let (device, _queue) = fixture();
-        let mut buffer =
-            CapacityBuffer::new(&device, &desc(1024, GrowthPolicy::Geometric)).unwrap();
-        let raw = buffer.buffer().unwrap().raw();
-        buffer.resize(512).unwrap();
-        assert_eq!((buffer.len(), buffer.capacity()), (512, 1024));
-        buffer.resize(1024).unwrap();
-        assert_eq!(buffer.buffer().unwrap().raw(), raw);
-        // Growth past capacity doubles; the doubled capacity then
-        // absorbs the next size-only change.
-        buffer.resize(1025).unwrap();
-        assert_eq!((buffer.len(), buffer.capacity()), (1025, 2048));
-        let grown_raw = buffer.buffer().unwrap().raw();
-        assert_ne!(grown_raw, raw);
-        buffer.resize(2048).unwrap();
-        assert_eq!(buffer.buffer().unwrap().raw(), grown_raw);
+        fixture(|device, _queue| {
+            let mut buffer =
+                CapacityBuffer::new(&device, &desc(1024, GrowthPolicy::Geometric)).unwrap();
+            let raw = buffer.buffer().unwrap().raw();
+            buffer.resize(512).unwrap();
+            assert_eq!((buffer.len(), buffer.capacity()), (512, 1024));
+            buffer.resize(1024).unwrap();
+            assert_eq!(buffer.buffer().unwrap().raw(), raw);
+            // Growth past capacity doubles; the doubled capacity then
+            // absorbs the next size-only change.
+            buffer.resize(1025).unwrap();
+            assert_eq!((buffer.len(), buffer.capacity()), (1025, 2048));
+            let grown_raw = buffer.buffer().unwrap().raw();
+            assert_ne!(grown_raw, raw);
+            buffer.resize(2048).unwrap();
+            assert_eq!(buffer.buffer().unwrap().raw(), grown_raw);
+        });
     }
 
     #[test]
     fn exact_growth_keeps_no_spare_capacity() {
-        let (device, _queue) = fixture();
-        let mut buffer = CapacityBuffer::new(&device, &desc(0, GrowthPolicy::Exact)).unwrap();
-        assert!(buffer.buffer().is_none());
-        assert_eq!((buffer.len(), buffer.capacity()), (0, 0));
-        buffer.resize(100).unwrap();
-        assert_eq!((buffer.len(), buffer.capacity()), (100, 100));
-        buffer.resize(50).unwrap();
-        assert_eq!((buffer.len(), buffer.capacity()), (50, 100));
+        fixture(|device, _queue| {
+            let mut buffer = CapacityBuffer::new(&device, &desc(0, GrowthPolicy::Exact)).unwrap();
+            assert!(buffer.buffer().is_none());
+            assert_eq!((buffer.len(), buffer.capacity()), (0, 0));
+            buffer.resize(100).unwrap();
+            assert_eq!((buffer.len(), buffer.capacity()), (100, 100));
+            buffer.resize(50).unwrap();
+            assert_eq!((buffer.len(), buffer.capacity()), (50, 100));
+        });
     }
 
     #[test]
     fn resize_preserving_copies_across_reallocation() {
-        let (device, queue) = fixture();
-        let mut buffer =
-            CapacityBuffer::new(&device, &desc(1024, GrowthPolicy::Geometric)).unwrap();
-        let raw = buffer.buffer().unwrap().raw();
-        buffer.resize_preserving(&queue, 4096).unwrap();
-        assert_eq!((buffer.len(), buffer.capacity()), (4096, 4096));
-        assert_ne!(buffer.buffer().unwrap().raw(), raw);
-        // Within capacity: no reallocation.
-        let raw = buffer.buffer().unwrap().raw();
-        buffer.resize_preserving(&queue, 2048).unwrap();
-        assert_eq!(buffer.buffer().unwrap().raw(), raw);
+        fixture(|device, queue| {
+            let mut buffer =
+                CapacityBuffer::new(&device, &desc(1024, GrowthPolicy::Geometric)).unwrap();
+            let raw = buffer.buffer().unwrap().raw();
+            buffer.resize_preserving(&queue, 4096).unwrap();
+            assert_eq!((buffer.len(), buffer.capacity()), (4096, 4096));
+            assert_ne!(buffer.buffer().unwrap().raw(), raw);
+            // Within capacity: no reallocation.
+            let raw = buffer.buffer().unwrap().raw();
+            buffer.resize_preserving(&queue, 2048).unwrap();
+            assert_eq!(buffer.buffer().unwrap().raw(), raw);
+        });
     }
 
     #[test]
     fn resize_preserving_without_copy_usage_is_rejected() {
-        let (device, queue) = fixture();
-        let mut no_copy = desc(1024, GrowthPolicy::Geometric);
-        no_copy.usage = BufferUsage::empty();
-        let mut buffer = CapacityBuffer::new(&device, &no_copy).unwrap();
-        let raw = buffer.buffer().unwrap().raw();
-        assert!(buffer.resize_preserving(&queue, 4096).is_err());
-        assert_eq!((buffer.len(), buffer.capacity()), (1024, 1024));
-        assert_eq!(buffer.buffer().unwrap().raw(), raw);
+        fixture(|device, queue| {
+            let mut no_copy = desc(1024, GrowthPolicy::Geometric);
+            no_copy.usage = BufferUsage::empty();
+            let mut buffer = CapacityBuffer::new(&device, &no_copy).unwrap();
+            let raw = buffer.buffer().unwrap().raw();
+            assert!(buffer.resize_preserving(&queue, 4096).is_err());
+            assert_eq!((buffer.len(), buffer.capacity()), (1024, 1024));
+            assert_eq!(buffer.buffer().unwrap().raw(), raw);
+        });
     }
 
     /// A smaller request reuses the retained larger buffer instead
     /// of recreating at the new size.
     #[test]
     fn pool_absorbs_size_only_change() {
-        let (device, queue) = fixture();
-        let pool = BufferPool::new(&device, &queue, unbounded());
-        let first = pool.acquire(&pool_desc(1024)).unwrap();
-        let raw = first.buffer().raw();
-        assert_eq!((first.len(), first.capacity()), (1024, 1024));
-        drop(first);
-        let second = pool.acquire(&pool_desc(512)).unwrap();
-        assert_eq!(second.buffer().raw(), raw);
-        assert_eq!((second.len(), second.capacity()), (512, 1024));
-        let stats = pool.stats();
-        assert_eq!((stats.hits, stats.misses), (1, 1));
-        assert_eq!(stats.live_bytes, 1024);
+        fixture(|device, queue| {
+            let pool = BufferPool::new(&device, &queue, unbounded());
+            let first = pool.acquire(&pool_desc(1024)).unwrap();
+            let raw = first.buffer().raw();
+            assert_eq!((first.len(), first.capacity()), (1024, 1024));
+            drop(first);
+            let second = pool.acquire(&pool_desc(512)).unwrap();
+            assert_eq!(second.buffer().raw(), raw);
+            assert_eq!((second.len(), second.capacity()), (512, 1024));
+            let stats = pool.stats();
+            assert_eq!((stats.hits, stats.misses), (1, 1));
+            assert_eq!(stats.live_bytes, 1024);
+        });
     }
 
     #[test]
     fn pool_picks_smallest_sufficient_capacity() {
-        let (device, queue) = fixture();
-        let pool = BufferPool::new(&device, &queue, unbounded());
-        let big = pool.acquire(&pool_desc(4096)).unwrap();
-        let big_raw = big.buffer().raw();
-        let small = pool.acquire(&pool_desc(1024)).unwrap();
-        let small_raw = small.buffer().raw();
-        drop((big, small));
-        let picked = pool.acquire(&pool_desc(512)).unwrap();
-        assert_eq!(picked.buffer().raw(), small_raw);
-        drop(picked);
-        let picked = pool.acquire(&pool_desc(2048)).unwrap();
-        assert_eq!(picked.buffer().raw(), big_raw);
+        fixture(|device, queue| {
+            let pool = BufferPool::new(&device, &queue, unbounded());
+            let big = pool.acquire(&pool_desc(4096)).unwrap();
+            let big_raw = big.buffer().raw();
+            let small = pool.acquire(&pool_desc(1024)).unwrap();
+            let small_raw = small.buffer().raw();
+            drop((big, small));
+            let picked = pool.acquire(&pool_desc(512)).unwrap();
+            assert_eq!(picked.buffer().raw(), small_raw);
+            drop(picked);
+            let picked = pool.acquire(&pool_desc(2048)).unwrap();
+            assert_eq!(picked.buffer().raw(), big_raw);
+        });
     }
 
     #[test]
     fn pool_requires_kind_and_usage_match() {
-        let (device, queue) = fixture();
-        let pool = BufferPool::new(&device, &queue, unbounded());
-        let first = pool.acquire(&pool_desc(1024)).unwrap();
-        let raw = first.buffer().raw();
-        drop(first);
-        let mut other_usage = pool_desc(512);
-        other_usage.usage = BufferUsage::COPY_DST;
-        let other = pool.acquire(&other_usage).unwrap();
-        assert_ne!(other.buffer().raw(), raw);
-        drop(other);
-        let mut other_kind = pool_desc(512);
-        other_kind.kind = BufferKindDesc::BROADCAST;
-        let other = pool.acquire(&other_kind).unwrap();
-        assert_ne!(other.buffer().raw(), raw);
+        fixture(|device, queue| {
+            let pool = BufferPool::new(&device, &queue, unbounded());
+            let first = pool.acquire(&pool_desc(1024)).unwrap();
+            let raw = first.buffer().raw();
+            drop(first);
+            let mut other_usage = pool_desc(512);
+            other_usage.usage = BufferUsage::COPY_DST;
+            let other = pool.acquire(&other_usage).unwrap();
+            assert_ne!(other.buffer().raw(), raw);
+            drop(other);
+            let mut other_kind = pool_desc(512);
+            other_kind.kind = BufferKindDesc::BROADCAST;
+            let other = pool.acquire(&other_kind).unwrap();
+            assert_ne!(other.buffer().raw(), raw);
+        });
     }
 
     #[test]
     fn recording_in_progress_blocks_pool_reuse() {
-        let (device, queue) = fixture();
-        let pool = BufferPool::new(&device, &queue, unbounded());
-        let pooled = pool.acquire(&pool_desc(1024)).unwrap();
-        let raw = pooled.buffer().raw();
-        let mut encoder = device.create_command_encoder(Some("pooled_use"));
-        encoder.write_buffer(pooled.buffer(), 0, &[0_u8; 4]);
-        drop(pooled);
-        let other = pool.acquire(&pool_desc(1024)).unwrap();
-        assert_ne!(other.buffer().raw(), raw, "unsubmitted recording holds it");
-        // Once the recording is dropped, the buffer is reusable.
-        drop((encoder, other));
-        let reused = pool.acquire(&pool_desc(1024)).unwrap();
-        assert_eq!(reused.buffer().raw(), raw);
+        fixture(|device, queue| {
+            let pool = BufferPool::new(&device, &queue, unbounded());
+            let pooled = pool.acquire(&pool_desc(1024)).unwrap();
+            let raw = pooled.buffer().raw();
+            let mut encoder = device.create_command_encoder(Some("pooled_use"));
+            encoder.write_buffer(pooled.buffer(), 0, &[0_u8; 4]);
+            drop(pooled);
+            let other = pool.acquire(&pool_desc(1024)).unwrap();
+            assert_ne!(other.buffer().raw(), raw, "unsubmitted recording holds it");
+            // Once the recording is dropped, the buffer is reusable.
+            drop((encoder, other));
+            let reused = pool.acquire(&pool_desc(1024)).unwrap();
+            assert_eq!(reused.buffer().raw(), raw);
+        });
     }
 
     #[test]
     fn retained_budget_evicts_least_recently_released() {
-        let (device, queue) = fixture();
-        let pool = BufferPool::new(
-            &device,
-            &queue,
-            RetainedBudget {
-                max_bytes: Some(2048),
-                max_count: None,
-            },
-        );
-        let first = pool.acquire(&pool_desc(1024)).unwrap();
-        let first_raw = first.buffer().raw();
-        drop(first);
-        let second = pool.acquire(&pool_desc(1024)).unwrap();
-        assert_eq!(second.buffer().raw(), first_raw, "reuse before eviction");
-        // Hold two distinct buffers, release both: 2048 retained fits.
-        let third = pool.acquire(&pool_desc(1024)).unwrap();
-        drop(second);
-        drop(third);
-        assert_eq!(pool.stats().retained_bytes, 2048);
-        // A third distinct buffer pushes retention over budget; the
-        // least recently released (first_raw) is evicted.
-        let a = pool.acquire(&pool_desc(1024)).unwrap();
-        let b = pool.acquire(&pool_desc(1024)).unwrap();
-        let c = pool.acquire(&pool_desc(1024)).unwrap();
-        assert!([a.buffer().raw(), b.buffer().raw()].contains(&first_raw));
-        drop(a);
-        drop(b);
-        drop(c);
-        let stats = pool.stats();
-        assert_eq!(stats.retained_bytes, 2048);
-        assert_eq!(stats.retained_count, 2);
-        assert_eq!(stats.evictions, 1);
+        fixture(|device, queue| {
+            let pool = BufferPool::new(
+                &device,
+                &queue,
+                RetainedBudget {
+                    max_bytes: Some(2048),
+                    max_count: None,
+                },
+            );
+            let first = pool.acquire(&pool_desc(1024)).unwrap();
+            let first_raw = first.buffer().raw();
+            drop(first);
+            let second = pool.acquire(&pool_desc(1024)).unwrap();
+            assert_eq!(second.buffer().raw(), first_raw, "reuse before eviction");
+            // Hold two distinct buffers, release both: 2048 retained fits.
+            let third = pool.acquire(&pool_desc(1024)).unwrap();
+            drop(second);
+            drop(third);
+            assert_eq!(pool.stats().retained_bytes, 2048);
+            // A third distinct buffer pushes retention over budget; the
+            // least recently released (first_raw) is evicted.
+            let a = pool.acquire(&pool_desc(1024)).unwrap();
+            let b = pool.acquire(&pool_desc(1024)).unwrap();
+            let c = pool.acquire(&pool_desc(1024)).unwrap();
+            assert!([a.buffer().raw(), b.buffer().raw()].contains(&first_raw));
+            drop(a);
+            drop(b);
+            drop(c);
+            let stats = pool.stats();
+            assert_eq!(stats.retained_bytes, 2048);
+            assert_eq!(stats.retained_count, 2);
+            assert_eq!(stats.evictions, 1);
+        });
     }
 
     #[test]
     fn retained_count_budget_bounds_retention() {
-        let (device, queue) = fixture();
-        let pool = BufferPool::new(
-            &device,
-            &queue,
-            RetainedBudget {
-                max_bytes: None,
-                max_count: Some(1),
-            },
-        );
-        let a = pool.acquire(&pool_desc(256)).unwrap();
-        let b = pool.acquire(&pool_desc(256)).unwrap();
-        drop(a);
-        drop(b);
-        let stats = pool.stats();
-        assert_eq!(stats.retained_count, 1);
-        assert_eq!(stats.evictions, 1);
+        fixture(|device, queue| {
+            let pool = BufferPool::new(
+                &device,
+                &queue,
+                RetainedBudget {
+                    max_bytes: None,
+                    max_count: Some(1),
+                },
+            );
+            let a = pool.acquire(&pool_desc(256)).unwrap();
+            let b = pool.acquire(&pool_desc(256)).unwrap();
+            drop(a);
+            drop(b);
+            let stats = pool.stats();
+            assert_eq!(stats.retained_count, 1);
+            assert_eq!(stats.evictions, 1);
+        });
     }
 }

@@ -8,11 +8,23 @@ use crate::types::{Extent2D, MipLevels, TextureKindDesc};
 mod a;
 mod b;
 
-pub(super) fn device() -> Result<Device<'static>> {
-    Ok(Device::new_for_test((*crate::test_support::mock_runtime()).clone())?.0)
+/// Run `f` inside a fresh mock device's brand.
+pub(super) fn with_device<R>(f: impl for<'d> FnOnce(Device<'d>) -> R) -> R {
+    crate::test_support::with_mock_device(|device, _queue| f(device))
 }
 
-pub(super) fn buffer(device: &Device<'static>, size: u64) -> Result<Buffer<'static>> {
+/// [`with_device`] over a validation-configured mock runtime.
+pub(super) fn with_device_with<R>(
+    validation: crate::validation_env::Validation,
+    f: impl for<'d> FnOnce(Device<'d>) -> R,
+) -> R {
+    crate::test_support::with_device(
+        (*crate::test_support::mock_runtime_with_validation(validation)).clone(),
+        |device, _queue| f(device),
+    )
+}
+
+pub(super) fn buffer<'d>(device: &Device<'d>, size: u64) -> Result<Buffer<'d>> {
     device.create_buffer(&BufferDesc {
         label: None,
         size: std::num::NonZeroU64::new(size).unwrap_or(std::num::NonZeroU64::MIN),
@@ -24,11 +36,11 @@ pub(super) fn buffer(device: &Device<'static>, size: u64) -> Result<Buffer<'stat
     })
 }
 
-pub(super) fn mip_texture(
-    device: &Device<'static>,
+pub(super) fn mip_texture<'d>(
+    device: &Device<'d>,
     kind: TextureKindDesc,
     mip_levels: MipLevels,
-) -> Result<Texture<'static>> {
+) -> Result<Texture<'d>> {
     device.create_texture(&crate::api::TextureDesc {
         label: None,
         extent: Extent2D::new(
@@ -41,7 +53,7 @@ pub(super) fn mip_texture(
     })
 }
 
-pub(super) fn scattered_pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static>> {
+pub(super) fn scattered_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
     let shader = device.create_compute_shader(&crate::api::ShaderDesc {
         label: None,
         source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
@@ -54,11 +66,11 @@ pub(super) fn scattered_pipeline(device: &Device<'static>) -> Result<ComputePipe
     })
 }
 
-pub(super) fn record_binding(
-    device: &Device<'static>,
-    pipeline: &ComputePipeline<'static>,
-    id: BindlessId<'static>,
-) -> Result<CommandBuffer<'static>> {
+pub(super) fn record_binding<'d>(
+    device: &Device<'d>,
+    pipeline: &ComputePipeline<'d>,
+    id: BindlessId<'d>,
+) -> Result<CommandBuffer<'d>> {
     let mut encoder = device.create_command_encoder(None);
     {
         let pass = encoder.begin_compute_pass(None);
@@ -71,13 +83,4 @@ pub(super) fn record_binding(
         );
     }
     encoder.finish()
-}
-
-pub(super) fn device_with(
-    validation: crate::validation_env::Validation,
-) -> Result<Device<'static>> {
-    Ok(Device::new_for_test(
-        (*crate::test_support::mock_runtime_with_validation(validation)).clone(),
-    )?
-    .0)
 }

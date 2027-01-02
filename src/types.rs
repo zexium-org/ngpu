@@ -26,6 +26,7 @@ pub use render::{
 };
 #[cfg(all(feature = "dx12", target_os = "windows"))]
 pub use resource::BindlessSlotKind;
+pub use resource::push_sealed;
 pub use resource::{
     BroadcastPlacement, BufferFlags, BufferKind, BufferKindDesc, BufferResizeCost, BufferUsage,
     DispatchShape, MAX_PUSH_WORDS, MemoryPlacement, PushWord, PushWords, ResourceAccess,

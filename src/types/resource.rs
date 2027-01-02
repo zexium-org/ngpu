@@ -159,14 +159,17 @@ pub struct WorkgroupCountTooLarge(pub u32);
 /// reserves. Not a specification value.
 pub const MAX_PUSH_WORDS: usize = 8;
 
-mod push_sealed {
+pub mod push_sealed {
     pub trait Sealed {}
 }
 
 /// One user push-constant word.
 ///
-/// Sealed so only ngpu-approved word types enter a [`PushWords`];
-/// typed bindless ids join here when they gain category types.
+/// Sealed so only ngpu-approved word types enter a [`PushWords`]:
+/// scalars and typed bindless ids. A bindless id enters only as a
+/// whole word through this trait; its raw slot number is not
+/// exposed, so a word cannot be detached from the branded id that
+/// proves which device issued it.
 pub trait PushWord: Copy + push_sealed::Sealed {
     /// The raw word written to the push block.
     fn into_word(self) -> u32;
@@ -200,7 +203,7 @@ impl PushWord for f32 {
 ///
 /// ```rust
 /// let words = ngpu::api::PushWords::new([1u32, 2]);
-/// assert_eq!(words.as_slice(), &[1, 2]);
+/// assert_eq!(words.len(), 2);
 /// ```
 ///
 /// ```compile_fail
@@ -228,9 +231,10 @@ impl<const N: usize> PushWords<N> {
         Self(words.map(PushWord::into_word))
     }
 
-    /// The words as a slice.
+    /// The words as a slice, crate-internal only: a public readback
+    /// would detach a bindless slot from its branded id.
     #[must_use]
-    pub const fn as_slice(&self) -> &[u32] {
+    pub(crate) const fn as_slice(&self) -> &[u32] {
         &self.0
     }
 
@@ -274,6 +278,28 @@ impl<const N: usize> Default for PushWords<N> {
         Self([0; N])
     }
 }
+
+/// Heterogeneous typed words: `(bindless_id, offset)` and the like
+/// convert without either side exposing a raw word.
+macro_rules! push_words_from_tuple {
+    ($n:expr; $($t:ident : $v:ident),+) => {
+        impl<$($t: PushWord),+> From<($($t,)+)> for PushWords<$n> {
+            fn from(words: ($($t,)+)) -> Self {
+                let ($($v,)+) = words;
+                Self([$($v.into_word()),+])
+            }
+        }
+    };
+}
+
+push_words_from_tuple!(1; A: a);
+push_words_from_tuple!(2; A: a, B: b);
+push_words_from_tuple!(3; A: a, B: b, C: c);
+push_words_from_tuple!(4; A: a, B: b, C: c, D: d);
+push_words_from_tuple!(5; A: a, B: b, C: c, D: d, E: e);
+push_words_from_tuple!(6; A: a, B: b, C: c, D: d, E: e, F: f);
+push_words_from_tuple!(7; A: a, B: b, C: c, D: d, E: e, F: f, G: g);
+push_words_from_tuple!(8; A: a, B: b, C: c, D: d, E: e, F: f, G: g, H: h);
 
 impl From<(u32, u32, u32)> for DispatchShape {
     fn from((x, y, z): (u32, u32, u32)) -> Self {

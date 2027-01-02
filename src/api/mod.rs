@@ -3,8 +3,9 @@
 //! Recording preserves order with no DAG analysis or barrier inference.
 //! [`BindlessId`]s bind via `set_bindings`, which validates kind;
 //! device identity and surface-frame lifetime are proven by the
-//! brand and borrow, never checked at runtime. [`BindlessId::get`]
-//! is the raw escape.
+//! brand and borrow, never checked at runtime. No raw slot
+//! escape exists: push constants take a [`BindlessId`] itself as
+//! a typed [`crate::types::PushWord`].
 
 pub mod brand;
 mod capacity;

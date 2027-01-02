@@ -87,16 +87,6 @@ impl<'d> Device<'d> {
         ))
     }
 
-    /// Unit-test fixture constructor. Not public API: branded
-    /// values cannot escape `with` in real code, but unit tests
-    /// build fixtures returning a device. Cross-device mixing in
-    /// tests is a compile error only via distinct `with` brands;
-    /// tests must not mix two fixtures.
-    #[cfg(test)]
-    pub(crate) fn new_for_test(runtime: Runtime) -> Result<(Device<'static>, Queue<'static>)> {
-        Self::new_branded(runtime)
-    }
-
     fn features(&self) -> crate::runtime::RuntimeFeatures {
         self.runtime.capabilities().features
     }
@@ -903,63 +893,64 @@ mod tests {
     use super::*;
     use crate::types::{AddressMode, FilterMode};
 
-    fn fixture() -> Device<'static> {
-        Device::new_for_test((*crate::test_support::mock_runtime()).clone())
-            .expect("mock device")
-            .0
+    fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>) -> R) -> R {
+        crate::test_support::with_mock_device(|device, _queue| f(device))
     }
 
     #[test]
     fn equal_descriptor_samplers_share_one_slot() {
-        let device = fixture();
-        let desc = SamplerDesc {
-            mag_filter: FilterMode::Linear,
-            ..SamplerDesc::default()
-        };
-        let first = device.create_sampler(&desc).unwrap();
-        // A device clone shares the interning cache.
-        let cloned = device.clone();
-        drop(device);
-        let second = cloned.try_create_sampler(&desc).unwrap();
-        assert_eq!(second.bindless_id(), first.bindless_id());
-        assert!(first.bindless_id().is_some());
+        fixture(|device| {
+            let desc = SamplerDesc {
+                mag_filter: FilterMode::Linear,
+                ..SamplerDesc::default()
+            };
+            let first = device.create_sampler(&desc).unwrap();
+            // A device clone shares the interning cache.
+            let cloned = device.clone();
+            drop(device);
+            let second = cloned.try_create_sampler(&desc).unwrap();
+            assert_eq!(second.bindless_id(), first.bindless_id());
+            assert!(first.bindless_id().is_some());
+        });
     }
 
     #[test]
     fn different_descriptor_gets_its_own_slot() {
-        let device = fixture();
-        let first = device.create_sampler(&SamplerDesc::default()).unwrap();
-        let other = device
-            .create_sampler(&SamplerDesc {
-                address_mode_u: AddressMode::Repeat,
-                ..SamplerDesc::default()
-            })
-            .unwrap();
-        assert_ne!(other.bindless_id(), first.bindless_id());
-        // Float fields key on bits: a different LOD bound is a
-        // different sampler even with all modes equal.
-        let lod = device
-            .create_sampler(&SamplerDesc {
-                lod: crate::types::LodRange::new(0.0, 4.0).unwrap(),
-                ..SamplerDesc::default()
-            })
-            .unwrap();
-        assert_ne!(lod.bindless_id(), first.bindless_id());
+        fixture(|device| {
+            let first = device.create_sampler(&SamplerDesc::default()).unwrap();
+            let other = device
+                .create_sampler(&SamplerDesc {
+                    address_mode_u: AddressMode::Repeat,
+                    ..SamplerDesc::default()
+                })
+                .unwrap();
+            assert_ne!(other.bindless_id(), first.bindless_id());
+            // Float fields key on bits: a different LOD bound is a
+            // different sampler even with all modes equal.
+            let lod = device
+                .create_sampler(&SamplerDesc {
+                    lod: crate::types::LodRange::new(0.0, 4.0).unwrap(),
+                    ..SamplerDesc::default()
+                })
+                .unwrap();
+            assert_ne!(lod.bindless_id(), first.bindless_id());
+        });
     }
 
     #[test]
     fn sampler_is_recreated_after_every_clone_drops() {
-        let device = fixture();
-        let desc = SamplerDesc::default();
-        let first_id = device.create_sampler(&desc).unwrap().bindless_id();
-        // The weak entry must not keep the sampler alive: after
-        // the drop above, recreation allocates again (a fresh
-        // slot or a reused one, but a live sampler either way),
-        // and interning resumes from the new instance.
-        let recreated = device.create_sampler(&desc).unwrap();
-        let again = device.create_sampler(&desc).unwrap();
-        assert_eq!(again.bindless_id(), recreated.bindless_id());
-        assert!(first_id.is_some());
+        fixture(|device| {
+            let desc = SamplerDesc::default();
+            let first_id = device.create_sampler(&desc).unwrap().bindless_id();
+            // The weak entry must not keep the sampler alive: after
+            // the drop above, recreation allocates again (a fresh
+            // slot or a reused one, but a live sampler either way),
+            // and interning resumes from the new instance.
+            let recreated = device.create_sampler(&desc).unwrap();
+            let again = device.create_sampler(&desc).unwrap();
+            assert_eq!(again.bindless_id(), recreated.bindless_id());
+            assert!(first_id.is_some());
+        });
     }
     /// Branded path execution: the only entry point runs a full
     /// create/record/submit/wait cycle inside `Device::with`.

@@ -229,7 +229,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
         self.track_bound(resources);
         if !resources.is_empty() || !words.is_empty() {
             self.push(GpuCommand::BindResourcesRaw {
-                indices: resources.iter().map(|id| id.get()).collect(),
+                indices: resources.iter().map(|id| id.index()).collect(),
                 user: words.to_vec(),
                 frame_table_base: 0,
             });
@@ -249,7 +249,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     ) -> Vec<BarrierResource> {
         let slots: Vec<_> = resources
             .iter()
-            .map(|id| (id.category(), id.get()))
+            .map(|id| (id.category(), id.index()))
             .collect();
         self.runtime.bindless_resources(&slots)
     }

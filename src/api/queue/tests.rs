@@ -11,7 +11,7 @@ use crate::types::TextureFlags;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) fn buffer(device: &Device<'static>) -> Result<Buffer<'static>> {
+pub(super) fn buffer<'d>(device: &Device<'d>) -> Result<Buffer<'d>> {
     device.create_buffer(&BufferDesc {
         label: None,
         size: crate::types::nonzero_u64::<64>(),
@@ -23,7 +23,7 @@ pub(super) fn buffer(device: &Device<'static>) -> Result<Buffer<'static>> {
     })
 }
 
-pub(super) fn pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static>> {
+pub(super) fn pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
     let shader = device.create_compute_shader(&ShaderDesc {
         label: None,
         source: crate::shaders::GENERATE_MIPMAP,
@@ -35,10 +35,10 @@ pub(super) fn pipeline(device: &Device<'static>) -> Result<ComputePipeline<'stat
     })
 }
 
-pub(super) fn submit_declared_buffer(
-    device: &Device<'static>,
-    queue: &Queue<'static>,
-    buffer: &Buffer<'static>,
+pub(super) fn submit_declared_buffer<'d>(
+    device: &Device<'d>,
+    queue: &Queue<'d>,
+    buffer: &Buffer<'d>,
     usage: BufferUse,
 ) -> Result<()> {
     let mut encoder = device.create_command_encoder(None);
@@ -56,21 +56,21 @@ pub(super) fn submit_declared_buffer(
     Ok(())
 }
 
-pub(super) fn submit_declared_texture(
-    device: &Device<'static>,
-    queue: &Queue<'static>,
-    texture: &Texture<'static>,
+pub(super) fn submit_declared_texture<'d>(
+    device: &Device<'d>,
+    queue: &Queue<'d>,
+    texture: &Texture<'d>,
     usage: TextureUse,
 ) -> Result<()> {
     let _ = queue.submit([record_declared_texture(device, texture, usage)?])?;
     Ok(())
 }
 
-pub(super) fn record_declared_texture(
-    device: &Device<'static>,
-    texture: &Texture<'static>,
+pub(super) fn record_declared_texture<'d>(
+    device: &Device<'d>,
+    texture: &Texture<'d>,
     usage: TextureUse,
-) -> Result<CommandBuffer<'static>> {
+) -> Result<CommandBuffer<'d>> {
     let mut encoder = device.create_command_encoder(None);
     {
         let pass = encoder.begin_compute_pass(None);
@@ -85,7 +85,7 @@ pub(super) fn record_declared_texture(
     encoder.finish()
 }
 
-pub(super) fn test_texture(device: &Device<'static>) -> Result<Texture<'static>> {
+pub(super) fn test_texture<'d>(device: &Device<'d>) -> Result<Texture<'d>> {
     device.create_texture(&TextureDesc {
         label: None,
         extent: Extent2D::new(

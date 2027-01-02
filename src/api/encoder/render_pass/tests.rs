@@ -13,22 +13,31 @@ use crate::types::{
     TextureFlags, VertexBufferLayout,
 };
 
-pub(super) struct Fixture {
-    pub(super) device: Device<'static>,
-    pub(super) queue: Queue<'static>,
-    pub(super) target: RenderTarget<'static>,
-    pub(super) render_pipeline: RenderPipeline<'static>,
-    pub(super) compute_pipeline: ComputePipeline<'static>,
+pub(super) struct Fixture<'d> {
+    pub(super) device: Device<'d>,
+    pub(super) queue: Queue<'d>,
+    pub(super) target: RenderTarget<'d>,
+    pub(super) render_pipeline: RenderPipeline<'d>,
+    pub(super) compute_pipeline: ComputePipeline<'d>,
 }
 
-pub(super) fn make_fixture() -> Result<Fixture> {
-    make_fixture_with(crate::validation_env::Validation::from_env())
+/// Run `f` with a fresh fixture inside its device's brand.
+pub(super) fn with_fixture<R>(f: impl for<'d> FnOnce(Fixture<'d>) -> R) -> R {
+    with_fixture_with(crate::validation_env::Validation::from_env(), f)
 }
 
-pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -> Result<Fixture> {
-    let (device, queue) = Device::new_for_test(
+/// [`with_fixture`] over a validation-configured mock runtime.
+pub(super) fn with_fixture_with<R>(
+    validation: crate::validation_env::Validation,
+    f: impl for<'d> FnOnce(Fixture<'d>) -> R,
+) -> R {
+    crate::test_support::with_device(
         (*crate::test_support::mock_runtime_with_validation(validation)).clone(),
-    )?;
+        |device, queue| f(build_fixture(device, queue).expect("render pass fixture")),
+    )
+}
+
+fn build_fixture<'d>(device: Device<'d>, queue: Queue<'d>) -> Result<Fixture<'d>> {
     let target = device.create_render_target(&RenderTargetDesc {
         extent: Extent2D::new(
             crate::types::nonzero_u32::<8>(),
@@ -76,7 +85,7 @@ pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -
     })
 }
 
-pub(super) fn texture(device: &Device<'static>) -> Result<Texture<'static>> {
+pub(super) fn texture<'d>(device: &Device<'d>) -> Result<Texture<'d>> {
     device.create_texture(&TextureDesc {
         label: None,
         extent: Extent2D::new(
@@ -91,13 +100,13 @@ pub(super) fn texture(device: &Device<'static>) -> Result<Texture<'static>> {
     })
 }
 
-impl Fixture {
+impl<'d> Fixture<'d> {
     /// Record a one-draw pass, optionally declaring/binding sampled use.
     pub(super) fn record_draw(
         &self,
-        encoder: &mut CommandEncoder<'static>,
-        declared: Option<&Texture<'static>>,
-        bound: Option<&Texture<'static>>,
+        encoder: &mut CommandEncoder<'d>,
+        declared: Option<&Texture<'d>>,
+        bound: Option<&Texture<'d>>,
     ) {
         let colors = [ColorAttachment {
             target: &self.target,
@@ -132,9 +141,9 @@ impl Fixture {
 
     pub(super) fn record_dispatch(
         &self,
-        encoder: &mut CommandEncoder<'static>,
-        declared: Option<(&Texture<'static>, TextureUse)>,
-        bound: Option<&Texture<'static>>,
+        encoder: &mut CommandEncoder<'d>,
+        declared: Option<(&Texture<'d>, TextureUse)>,
+        bound: Option<&Texture<'d>>,
     ) {
         let pass = encoder.begin_compute_pass(None);
         let mut pass = pass.set_pipeline(&self.compute_pipeline);

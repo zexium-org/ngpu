@@ -33,7 +33,7 @@ pub enum AccelBuild<'a, 'd> {
     },
 }
 
-/// Triangle geometry for [`CommandEncoder::record_blas_build`].
+/// Triangle geometry for [`FrameCommandEncoder::record_blas_build`].
 pub struct BlasGeometry<'a, 'd> {
     pub vertex_buffer: &'a Buffer<'d>,
     /// Byte offset in the vertex buffer.
