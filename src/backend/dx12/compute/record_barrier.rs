@@ -226,11 +226,18 @@ pub(in crate::backend::dx12) fn record_barrier_command(
                 let upload_src = belt_entry.0.clone();
                 let upload_off = belt_entry.1;
 
+                // The backend does not track a buffer's current access:
+                // a fresh storage buffer rests in COMMON, and prior use
+                // may have been SRV/copy/indirect. Asserting UAV as
+                // AccessBefore is a state mismatch strict drivers reject
+                // at Close (Madoka first frame, encoder upload batching);
+                // COMMON is the honest wildcard, as in clear_buffer and
+                // the synchronous upload path.
                 let mut b_to_copy = [barriers::buffer_barrier_full(
                     &resource,
                     D3D12_BARRIER_SYNC_ALL,
                     D3D12_BARRIER_SYNC_COPY,
-                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                    D3D12_BARRIER_ACCESS_COMMON,
                     D3D12_BARRIER_ACCESS_COPY_DEST,
                 )];
                 unsafe {
