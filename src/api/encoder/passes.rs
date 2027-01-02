@@ -95,7 +95,7 @@ impl<'a, 'd, 'f, S> FrameComputePass<'a, 'd, 'f, S> {
 }
 
 impl<'d, 'f, Sig: super::super::PipelineSignature<'d>> FrameComputePass<'_, 'd, 'f, Bound<Sig>> {
-    /// Set push constants (user words, e.g. `BindlessId::get` values).
+    /// Set push constants (typed user words; a `BindlessId` is one).
     /// Empty records nothing; persists until the next set. The word
     /// count is capped by [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {

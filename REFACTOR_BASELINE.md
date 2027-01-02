@@ -197,9 +197,9 @@ instead of adding:
 
 - Erased path deleted: `Device::new`, every brand `erase()` and
   `try_brand()`. `Device::with` is the only entry point; examples,
-  tests, benches, and README run inside its closure. A
-  `#[cfg(test)] pub(crate) Device::new_for_test` remains for src
-  unit-test fixtures only and is not public API.
+  tests, benches, and README run inside its closure. Unit-test
+  fixtures are closure-shaped too (`test_support::with_mock_device`);
+  no test-only erased constructor remains.
 - Identity checks deleted: `check_same_runtime` sites 12 -> 0.
   Capability tokens carry only the brand (no device field, no
   `check`). Brand-forgery constructors (`ShaderModule::from_slang*`,
@@ -211,7 +211,9 @@ instead of adding:
   recording surface work into an ordinary encoder, does not
   compile (compile-fail doctests). Ordinary types keep their names
   as `'static`-frame aliases (`CommandEncoder`, `BindlessId`, ...).
-  `BindlessId::get()` remains the documented raw-slot escape.
+  No raw-slot escape remains: `BindlessId::get()` is deleted, ids
+  enter push constants as typed `PushWord`s (heterogeneous tuples
+  included), and `PushWords::as_slice` is crate-internal.
 - Stage 2 defaults are encoder-recorded: `PlanarVideoFrame::upload`
   and `FrameSlice::write` take an encoder; the synchronous forms
   are the explicitly named `upload_sync` / `write_sync`.

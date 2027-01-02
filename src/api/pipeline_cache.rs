@@ -328,16 +328,14 @@ mod tests {
     use super::*;
     use crate::api::{Device, ShaderDesc};
 
-    fn fixture() -> Device<'static> {
-        Device::new_for_test((*crate::test_support::mock_runtime()).clone())
-            .expect("mock device")
-            .0
+    fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>) -> R) -> R {
+        crate::test_support::with_mock_device(|device, _queue| f(device))
     }
 
-    fn compute_shader(
-        device: &Device<'static>,
+    fn compute_shader<'d>(
+        device: &Device<'d>,
         variant: u32,
-    ) -> crate::api::ShaderModule<'static, crate::api::ComputeStage> {
+    ) -> crate::api::ShaderModule<'d, crate::api::ComputeStage> {
         device
             .create_compute_shader(&ShaderDesc {
                 label: None,
@@ -352,137 +350,141 @@ mod tests {
 
     #[test]
     fn hit_returns_same_pipeline_and_ignores_label() {
-        let device = fixture();
-        let cache = device.pipeline_cache();
-        cache.set_capacity(4);
-        let shader = compute_shader(&device, 0);
-        let first = cache
-            .get_or_create_compute(&ComputePipelineDesc {
-                label: Some("first"),
-                shader: &shader,
-            })
-            .unwrap();
-        // A separately compiled module with equal source also hits.
-        let same_source = compute_shader(&device, 0);
-        let second = cache
-            .get_or_create_compute(&ComputePipelineDesc {
-                label: Some("second"),
-                shader: &same_source,
-            })
-            .unwrap();
-        assert_eq!(second.raw(), first.raw());
-        assert_eq!(
-            cache.stats(),
-            PipelineCacheStats {
-                hits: 1,
-                misses: 1,
-                entries: 1,
-                capacity: 4,
-            }
-        );
+        fixture(|device| {
+            let cache = device.pipeline_cache();
+            cache.set_capacity(4);
+            let shader = compute_shader(&device, 0);
+            let first = cache
+                .get_or_create_compute(&ComputePipelineDesc {
+                    label: Some("first"),
+                    shader: &shader,
+                })
+                .unwrap();
+            // A separately compiled module with equal source also hits.
+            let same_source = compute_shader(&device, 0);
+            let second = cache
+                .get_or_create_compute(&ComputePipelineDesc {
+                    label: Some("second"),
+                    shader: &same_source,
+                })
+                .unwrap();
+            assert_eq!(second.raw(), first.raw());
+            assert_eq!(
+                cache.stats(),
+                PipelineCacheStats {
+                    hits: 1,
+                    misses: 1,
+                    entries: 1,
+                    capacity: 4,
+                }
+            );
+        });
     }
 
     #[test]
     fn lru_eviction_drops_least_recently_used() {
-        let device = fixture();
-        let cache = device.pipeline_cache();
-        cache.set_capacity(2);
-        let shaders: Vec<_> = (0..3)
-            .map(|variant| compute_shader(&device, variant))
-            .collect();
-        let get = |index: usize| {
-            cache
-                .get_or_create_compute(&ComputePipelineDesc {
-                    label: None,
-                    shader: &shaders[index],
-                })
-                .unwrap()
-                .raw()
-        };
-        let a = get(0);
-        let b = get(1);
-        assert_eq!(get(0), a, "hit refreshes recency");
-        let c = get(2);
-        assert_ne!(c, a);
-        assert_ne!(c, b);
-        assert_eq!(cache.stats().entries, 2);
-        assert_eq!(get(0), a, "recently used entry survives eviction");
-        assert_ne!(get(1), b, "least recently used entry was evicted");
-        let stats = cache.stats();
-        assert_eq!(stats.misses, 4);
-        assert_eq!(stats.hits, 2);
+        fixture(|device| {
+            let cache = device.pipeline_cache();
+            cache.set_capacity(2);
+            let shaders: Vec<_> = (0..3)
+                .map(|variant| compute_shader(&device, variant))
+                .collect();
+            let get = |index: usize| {
+                cache
+                    .get_or_create_compute(&ComputePipelineDesc {
+                        label: None,
+                        shader: &shaders[index],
+                    })
+                    .unwrap()
+                    .raw()
+            };
+            let a = get(0);
+            let b = get(1);
+            assert_eq!(get(0), a, "hit refreshes recency");
+            let c = get(2);
+            assert_ne!(c, a);
+            assert_ne!(c, b);
+            assert_eq!(cache.stats().entries, 2);
+            assert_eq!(get(0), a, "recently used entry survives eviction");
+            assert_ne!(get(1), b, "least recently used entry was evicted");
+            let stats = cache.stats();
+            assert_eq!(stats.misses, 4);
+            assert_eq!(stats.hits, 2);
+        });
     }
 
     #[test]
     fn zero_capacity_retains_nothing() {
-        let device = fixture();
-        let cache = device.pipeline_cache();
-        let shader = compute_shader(&device, 0);
-        let desc = ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        };
-        let first = cache.get_or_create_compute(&desc).unwrap();
-        let second = cache.get_or_create_compute(&desc).unwrap();
-        assert_ne!(second.raw(), first.raw());
-        assert_eq!(
-            cache.stats(),
-            PipelineCacheStats {
-                hits: 0,
-                misses: 2,
-                entries: 0,
-                capacity: 0,
-            }
-        );
-        // Shrinking capacity evicts down to the new budget.
-        cache.set_capacity(2);
-        let _ = cache.get_or_create_compute(&desc).unwrap();
-        assert_eq!(cache.stats().entries, 1);
-        cache.set_capacity(0);
-        assert_eq!(cache.stats().entries, 0);
+        fixture(|device| {
+            let cache = device.pipeline_cache();
+            let shader = compute_shader(&device, 0);
+            let desc = ComputePipelineDesc {
+                label: None,
+                shader: &shader,
+            };
+            let first = cache.get_or_create_compute(&desc).unwrap();
+            let second = cache.get_or_create_compute(&desc).unwrap();
+            assert_ne!(second.raw(), first.raw());
+            assert_eq!(
+                cache.stats(),
+                PipelineCacheStats {
+                    hits: 0,
+                    misses: 2,
+                    entries: 0,
+                    capacity: 0,
+                }
+            );
+            // Shrinking capacity evicts down to the new budget.
+            cache.set_capacity(2);
+            let _ = cache.get_or_create_compute(&desc).unwrap();
+            assert_eq!(cache.stats().entries, 1);
+            cache.set_capacity(0);
+            assert_eq!(cache.stats().entries, 0);
+        });
     }
 
     #[cfg(feature = "graphics")]
     #[test]
     fn render_hit_and_descriptor_miss() {
-        use crate::types::{
-            ColorTargetState, PrimitiveTopology, RenderFormat, SampleCount, VertexBufferLayout,
-        };
-        let device = fixture();
-        let cache = device.pipeline_cache();
-        cache.set_capacity(4);
-        let shader = device
-            .create_shader(&ShaderDesc {
-                label: None,
-                source: crate::shaders::TRIANGLE,
-                gpu_types: &[],
-            })
-            .unwrap();
-        let vertex = shader.view().unwrap();
-        let fragment = shader.view().unwrap();
-        let targets = [ColorTargetState {
-            format: RenderFormat::Rgba8Unorm,
-            ..Default::default()
-        }];
-        let desc = RenderPipelineDesc {
-            vertex: &vertex,
-            fragment: &fragment,
-            vertex_layout: VertexBufferLayout::empty(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &targets,
-            depth_stencil: None,
-            sample_count: SampleCount::X1,
-        };
-        let first = cache.get_or_create_render(&desc).unwrap();
-        let second = cache.get_or_create_render(&desc).unwrap();
-        assert_eq!(second.raw(), first.raw());
-        let mut other = desc.clone();
-        other.topology = PrimitiveTopology::LineList;
-        let third = cache.get_or_create_render(&other).unwrap();
-        assert_ne!(third.raw(), first.raw());
-        let stats = cache.stats();
-        assert_eq!(stats.hits, 1);
-        assert_eq!(stats.misses, 2);
-        assert_eq!(stats.entries, 2);
+        fixture(|device| {
+            use crate::types::{
+                ColorTargetState, PrimitiveTopology, RenderFormat, SampleCount, VertexBufferLayout,
+            };
+            let cache = device.pipeline_cache();
+            cache.set_capacity(4);
+            let shader = device
+                .create_shader(&ShaderDesc {
+                    label: None,
+                    source: crate::shaders::TRIANGLE,
+                    gpu_types: &[],
+                })
+                .unwrap();
+            let vertex = shader.view().unwrap();
+            let fragment = shader.view().unwrap();
+            let targets = [ColorTargetState {
+                format: RenderFormat::Rgba8Unorm,
+                ..Default::default()
+            }];
+            let desc = RenderPipelineDesc {
+                vertex: &vertex,
+                fragment: &fragment,
+                vertex_layout: VertexBufferLayout::empty(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: &targets,
+                depth_stencil: None,
+                sample_count: SampleCount::X1,
+            };
+            let first = cache.get_or_create_render(&desc).unwrap();
+            let second = cache.get_or_create_render(&desc).unwrap();
+            assert_eq!(second.raw(), first.raw());
+            let mut other = desc.clone();
+            other.topology = PrimitiveTopology::LineList;
+            let third = cache.get_or_create_render(&other).unwrap();
+            assert_ne!(third.raw(), first.raw());
+            let stats = cache.stats();
+            assert_eq!(stats.hits, 1);
+            assert_eq!(stats.misses, 2);
+            assert_eq!(stats.entries, 2);
+        });
     }
 }

@@ -17,7 +17,7 @@ use crate::error::NgpuError;
 use crate::runtime::RuntimeFeatures;
 use crate::types::{
     Extent2D, ExternalFence, ExternalHandle, ExternalPlane, ExternalTextureDesc, MipLevels,
-    ResourceAccess, SampledFormat, TextureFlags, TextureKindDesc,
+    PushWord, PushWords, ResourceAccess, SampledFormat, TextureFlags, TextureKindDesc,
 };
 
 /// Push word for unused plane slots; 0 is reserved, never a valid id.
@@ -444,17 +444,17 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
             .map_err(|_| NgpuError::Validation("plane count mismatch".to_owned()))
     }
 
-    /// Fixed push words; unused slots are [`UNUSED_PLANE_WORD`]. Raw slots
-    /// bypass `set_bindings` validation: use only while the frame lives.
+    /// Fixed push words; unused slots are [`UNUSED_PLANE_WORD`]. Plane
+    /// ids enter as typed words; no raw slot number is exposed.
     ///
     /// # Errors
     /// As [`Self::bindless_ids`].
-    pub fn push_words(&self) -> Result<[u32; MAX_PLANES]> {
+    pub fn push_words(&self) -> Result<PushWords<MAX_PLANES>> {
         let mut words = [UNUSED_PLANE_WORD; MAX_PLANES];
         for (word, id) in words.iter_mut().zip(self.bindless_ids()?) {
-            *word = id.get();
+            *word = id.into_word();
         }
-        Ok(words)
+        Ok(PushWords::new(words))
     }
 }
 
@@ -494,119 +494,119 @@ mod tests {
 
     #[test]
     fn mock_device_uses_manual_shader_conversion() -> Result<()> {
-        let (device, _queue) =
-            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-        assert!(
-            !device
-                .runtime()
-                .capabilities()
-                .features
-                .contains(RuntimeFeatures::YCBCR_SAMPLER)
-        );
-        assert_eq!(
-            YcbcrConversion::for_device(&device),
-            YcbcrConversion::ManualShader
-        );
-        Ok(())
+        crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
+            assert!(
+                !device
+                    .runtime()
+                    .capabilities()
+                    .features
+                    .contains(RuntimeFeatures::YCBCR_SAMPLER)
+            );
+            assert_eq!(
+                YcbcrConversion::for_device(&device),
+                YcbcrConversion::ManualShader
+            );
+            Ok(())
+        })
     }
 
     #[test]
     fn rejects_odd_extent() -> Result<()> {
-        let (device, _queue) =
-            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-        assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 3, 2).is_err());
-        assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 0, 2).is_err());
-        assert!(PlanarVideoFrame::<'_, 2>::new_p010(&device, 3, 2).is_err());
-        assert!(PlanarVideoFrame::<'_, 3>::new_yuv420p(&device, 2, 3).is_err());
-        Ok(())
+        crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
+            assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 3, 2).is_err());
+            assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 0, 2).is_err());
+            assert!(PlanarVideoFrame::<'_, 2>::new_p010(&device, 3, 2).is_err());
+            assert!(PlanarVideoFrame::<'_, 3>::new_yuv420p(&device, 2, 3).is_err());
+            Ok(())
+        })
     }
 
     #[cfg(unix)]
     #[test]
     fn nv12_import_yields_two_bindless_planes() -> Result<()> {
-        use crate::types::{DmaBufPlane, ExternalHandle};
-        let (device, _queue) =
-            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-        let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
-        let plane = DmaBufPlane {
-            fd_index: 0,
-            offset: 0,
-            row_pitch: 4,
-        };
-        let handle = ExternalHandle::DmaBuf {
-            fds: vec![file.into()],
-            modifier: 0,
-            planes: vec![plane, plane],
-        };
-        let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
-            &device,
-            device.require_external_texture().unwrap(),
-            (4, 2),
-            (&handle, None),
-        )?;
-        assert_eq!(frame.planes().len(), 2);
-        assert_eq!(frame.planes()[1].width(), 2);
-        assert_eq!(frame.bindless_ids()?.len(), 2);
-        assert!(frame.push_words()?[0] != UNUSED_PLANE_WORD);
-        assert_eq!(frame.push_words()?[2], UNUSED_PLANE_WORD);
-        Ok(())
+        crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
+            use crate::types::{DmaBufPlane, ExternalHandle};
+            let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
+            let plane = DmaBufPlane {
+                fd_index: 0,
+                offset: 0,
+                row_pitch: 4,
+            };
+            let handle = ExternalHandle::DmaBuf {
+                fds: vec![file.into()],
+                modifier: 0,
+                planes: vec![plane, plane],
+            };
+            let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
+                &device,
+                device.require_external_texture().unwrap(),
+                (4, 2),
+                (&handle, None),
+            )?;
+            assert_eq!(frame.planes().len(), 2);
+            assert_eq!(frame.planes()[1].width(), 2);
+            assert_eq!(frame.bindless_ids()?.len(), 2);
+            assert!(frame.push_words()?.as_slice()[0] != UNUSED_PLANE_WORD);
+            assert_eq!(frame.push_words()?.as_slice()[2], UNUSED_PLANE_WORD);
+            Ok(())
+        })
     }
 
     #[cfg(unix)]
     #[test]
     fn odd_nv12_import_uses_ceil_chroma() -> Result<()> {
-        use crate::types::{DmaBufPlane, ExternalHandle};
-        let (device, _queue) =
-            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-        let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
-        let plane = DmaBufPlane {
-            fd_index: 0,
-            offset: 0,
-            row_pitch: 8,
-        };
-        let handle = ExternalHandle::DmaBuf {
-            fds: vec![file.into()],
-            modifier: 0,
-            planes: vec![plane, plane],
-        };
-        let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
-            &device,
-            device.require_external_texture().unwrap(),
-            (5, 3),
-            (&handle, None),
-        )?;
-        assert_eq!(
-            (frame.planes()[1].width(), frame.planes()[1].height()),
-            (3, 2)
-        );
-        Ok(())
+        crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
+            use crate::types::{DmaBufPlane, ExternalHandle};
+            let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
+            let plane = DmaBufPlane {
+                fd_index: 0,
+                offset: 0,
+                row_pitch: 8,
+            };
+            let handle = ExternalHandle::DmaBuf {
+                fds: vec![file.into()],
+                modifier: 0,
+                planes: vec![plane, plane],
+            };
+            let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
+                &device,
+                device.require_external_texture().unwrap(),
+                (5, 3),
+                (&handle, None),
+            )?;
+            assert_eq!(
+                (frame.planes()[1].width(), frame.planes()[1].height()),
+                (3, 2)
+            );
+            Ok(())
+        })
     }
 
     #[cfg(unix)]
     #[test]
     fn p010_import_yields_16_bit_planes() -> Result<()> {
-        use crate::types::{DmaBufPlane, ExternalHandle};
-        let (device, _queue) =
-            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-        let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
-        let plane = DmaBufPlane {
-            fd_index: 0,
-            offset: 0,
-            row_pitch: 8,
-        };
-        let handle = ExternalHandle::DmaBuf {
-            fds: vec![file.into()],
-            modifier: 0,
-            planes: vec![plane, plane],
-        };
-        let frame = PlanarVideoFrame::<'_, 2>::from_external_p010(
-            &device,
-            device.require_external_texture().unwrap(),
-            (4, 2),
-            (&handle, None),
-        )?;
-        assert_eq!(frame.planes()[0].format(), SampledFormat::R16Unorm.get());
-        assert_eq!(frame.planes()[1].format(), SampledFormat::Rg16Unorm.get());
-        Ok(())
+        crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
+            use crate::types::{DmaBufPlane, ExternalHandle};
+            let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
+            let plane = DmaBufPlane {
+                fd_index: 0,
+                offset: 0,
+                row_pitch: 8,
+            };
+            let handle = ExternalHandle::DmaBuf {
+                fds: vec![file.into()],
+                modifier: 0,
+                planes: vec![plane, plane],
+            };
+            let frame = PlanarVideoFrame::<'_, 2>::from_external_p010(
+                &device,
+                device.require_external_texture().unwrap(),
+                (4, 2),
+                (&handle, None),
+            )?;
+            assert_eq!(frame.planes()[0].format(), SampledFormat::R16Unorm.get());
+            assert_eq!(frame.planes()[1].format(), SampledFormat::Rg16Unorm.get());
+            Ok(())
+        })
     }
 }

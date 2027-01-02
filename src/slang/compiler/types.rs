@@ -209,7 +209,6 @@ impl StructLayout {
 
 /// Opt-in Rust vs Slang struct layout checks run during the same compile as GPU codegen.
 ///
-/// Pass a slice to [`ShaderModule::from_slang_with_options`](crate::api::ShaderModule::from_slang_with_options).
 /// Checks only run when `NGPU_VALIDATE_LAYOUTS=1` is set.
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutCheck<'a> {

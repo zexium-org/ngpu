@@ -87,4 +87,23 @@ pub(crate) mod test_support {
         backend.validation = validation;
         Arc::new(Runtime::from_backend(Box::new(backend)).expect("mock device"))
     }
+
+    /// Run `f` inside a fresh mock device's brand. Unit tests use
+    /// this instead of a fixture constructor returning a device:
+    /// branded values cannot escape the closure, exactly as in
+    /// real code.
+    pub fn with_mock_device<R>(
+        f: impl for<'d> FnOnce(crate::api::Device<'d>, crate::api::Queue<'d>) -> R,
+    ) -> R {
+        with_device((*mock_runtime()).clone(), f)
+    }
+
+    /// [`with_mock_device`] over a caller-built runtime (shared
+    /// runtime, validation-enabled mock, ...).
+    pub fn with_device<R>(
+        runtime: Runtime,
+        f: impl for<'d> FnOnce(crate::api::Device<'d>, crate::api::Queue<'d>) -> R,
+    ) -> R {
+        crate::api::Device::with(runtime, f).expect("mock device")
+    }
 }

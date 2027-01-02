@@ -71,13 +71,12 @@ impl<'d, 'f, C: CategoryMarker, A: AccessMarker> FrameBindlessId<'d, 'f, C, A> {
         }
     }
 
-    /// Raw slot number for push constants.
-    ///
-    /// This bypasses validation: the caller must guarantee issuing device and resource
-    /// lifetime, or a reused slot silently references another resource. Prefer passing
-    /// the id itself to `set_bindings`.
+    /// Raw slot number, crate-internal only: recording paths turn
+    /// ids into backend indices here. No public accessor exists;
+    /// push constants take the id itself as a
+    /// [`PushWord`](crate::types::PushWord).
     #[must_use]
-    pub const fn get(self) -> u32 {
+    pub(crate) const fn index(self) -> u32 {
         self.index
     }
 
@@ -143,6 +142,19 @@ impl<'d, 'f, C: CategoryMarker, A: AccessMarker> FrameBindlessId<'d, 'f, C, A> {
             }
         }
         Ok(())
+    }
+}
+
+impl<C: CategoryMarker, A: AccessMarker> crate::types::push_sealed::Sealed
+    for FrameBindlessId<'_, '_, C, A>
+{
+}
+
+impl<C: CategoryMarker + Copy, A: AccessMarker + Copy> crate::types::PushWord
+    for FrameBindlessId<'_, '_, C, A>
+{
+    fn into_word(self) -> u32 {
+        self.index
     }
 }
 

@@ -1,6 +1,6 @@
 use super::super::Result;
 use super::Surface;
-use crate::api::{Device, TextureUse};
+use crate::api::TextureUse;
 use crate::backend::BarrierResource;
 use crate::error::{NgpuError, SurfaceError};
 use crate::types::{PresentMode, SurfaceConfig};
@@ -49,55 +49,58 @@ fn surface_config() -> SurfaceConfig {
 
 #[test]
 fn creates_resizes_and_presents_on_mock() -> Result<()> {
-    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let window = MockWindow;
-    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
-    assert_eq!(surface.size()?, (800, 600));
-    surface.resize(640, 480)?;
-    assert_eq!(surface.size()?, (640, 480));
+    crate::test_support::with_mock_device(|device, queue| {
+        let window = MockWindow;
+        let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
+        assert_eq!(surface.size()?, (800, 600));
+        surface.resize(640, 480)?;
+        assert_eq!(surface.size()?, (640, 480));
 
-    let frame = surface.begin_frame()?;
-    assert_eq!(
-        (frame.texture().width(), frame.texture().height()),
-        (640, 480)
-    );
-    assert!(!frame.suboptimal());
-    let _ = frame.present(None)?;
-    Ok(())
+        let frame = surface.begin_frame()?;
+        assert_eq!(
+            (frame.texture().width(), frame.texture().height()),
+            (640, 480)
+        );
+        assert!(!frame.suboptimal());
+        let _ = frame.present(None)?;
+        Ok(())
+    })
 }
 
 #[test]
 fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
-    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let window = MockWindow;
-    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
+    crate::test_support::with_mock_device(|device, queue| {
+        let window = MockWindow;
+        let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
 
-    surface.resize(0, 480)?;
-    assert!(matches!(
-        surface.begin_frame(),
-        Err(NgpuError::Surface(SurfaceError::Occluded))
-    ));
-    assert_eq!(surface.size()?, (800, 600));
+        surface.resize(0, 480)?;
+        assert!(matches!(
+            surface.begin_frame(),
+            Err(NgpuError::Surface(SurfaceError::Occluded))
+        ));
+        assert_eq!(surface.size()?, (800, 600));
 
-    surface.resize(640, 480)?;
-    let _ = surface.begin_frame()?.present(None)?;
-    Ok(())
+        surface.resize(640, 480)?;
+        let _ = surface.begin_frame()?.present(None)?;
+        Ok(())
+    })
 }
 
 #[test]
 fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
-    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let window = MockWindow;
-    let mut surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
-    assert_eq!(surface.size()?, (0, 0));
-    assert!(matches!(
-        surface.begin_frame(),
-        Err(NgpuError::Surface(SurfaceError::Occluded))
-    ));
-    surface.resize(640, 480)?;
-    assert_eq!(surface.size()?, (640, 480));
-    let _ = surface.begin_frame()?.present(None)?;
-    Ok(())
+    crate::test_support::with_mock_device(|device, queue| {
+        let window = MockWindow;
+        let mut surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+        assert_eq!(surface.size()?, (0, 0));
+        assert!(matches!(
+            surface.begin_frame(),
+            Err(NgpuError::Surface(SurfaceError::Occluded))
+        ));
+        surface.resize(640, 480)?;
+        assert_eq!(surface.size()?, (640, 480));
+        let _ = surface.begin_frame()?.present(None)?;
+        Ok(())
+    })
 }
 
 /// Frame-borrowed recording: surface work records only into an
@@ -108,108 +111,111 @@ fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
 /// lease or expiry check left to test at runtime.
 #[test]
 fn frame_encoder_records_submits_and_presents() -> Result<()> {
-    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let window = MockWindow;
-    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
-    let frame = surface.begin_frame()?;
-    let id = frame
-        .texture()
-        .bindless_id(ResourceAccess::Write, 0)
-        .expect("surface bindless id");
-    assert_eq!(id.category(), ResourceCategory::StorageImage);
+    crate::test_support::with_mock_device(|device, queue| {
+        let window = MockWindow;
+        let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
+        let frame = surface.begin_frame()?;
+        let id = frame
+            .texture()
+            .bindless_id(ResourceAccess::Write, 0)
+            .expect("surface bindless id");
+        assert_eq!(id.category(), ResourceCategory::StorageImage);
 
-    let mut encoder = frame.create_encoder(&device);
-    encoder.barrier_surface(
-        frame.texture(),
-        TextureUse::COMPUTE_STORAGE_WRITE,
-        TextureUse::COMPUTE_SHADER_READ,
-    );
-    let recorded = encoder.finish()?;
-    let index = queue.submit([recorded])?;
-    let _ = frame.present(Some(index))?;
+        let mut encoder = frame.create_encoder(&device);
+        encoder.barrier_surface(
+            frame.texture(),
+            TextureUse::COMPUTE_STORAGE_WRITE,
+            TextureUse::COMPUTE_SHADER_READ,
+        );
+        let recorded = encoder.finish()?;
+        let index = queue.submit([recorded])?;
+        let _ = frame.present(Some(index))?;
 
-    // A forgotten frame is retired by the next resize; borrowed
-    // ids/encoders of it cannot be used afterwards (forgetting
-    // moves the frame against their live borrow).
-    let frame = surface.begin_frame()?;
-    std::mem::forget(frame);
-    surface.resize(640, 480)?;
-    let _ = surface.begin_frame()?.present(None)?;
-    Ok(())
+        // A forgotten frame is retired by the next resize; borrowed
+        // ids/encoders of it cannot be used afterwards (forgetting
+        // moves the frame against their live borrow).
+        let frame = surface.begin_frame()?;
+        std::mem::forget(frame);
+        surface.resize(640, 480)?;
+        let _ = surface.begin_frame()?.present(None)?;
+        Ok(())
+    })
 }
 
 /// Present/resize forget the frame handle from the queue tracker.
 #[test]
 fn present_and_resize_forget_frame_texture() -> Result<()> {
-    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let window = MockWindow;
-    let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
-    let shader = device.create_compute_shader(&crate::api::ShaderDesc {
-        label: None,
-        source: crate::shaders::GENERATE_MIPMAP,
-        gpu_types: &[],
-    })?;
-    let pipeline = device.create_compute_pipeline(&crate::api::ComputePipelineDesc {
-        label: None,
-        shader: &shader,
-    })?;
-    let tracked = |raw: crate::handles::TextureHandle| {
-        queue
-            .context()
-            .lock_usage_tracker()
-            .synced_usage(&BarrierResource::Texture(raw))
-    };
+    crate::test_support::with_mock_device(|device, queue| {
+        let window = MockWindow;
+        let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
+        let shader = device.create_compute_shader(&crate::api::ShaderDesc {
+            label: None,
+            source: crate::shaders::GENERATE_MIPMAP,
+            gpu_types: &[],
+        })?;
+        let pipeline = device.create_compute_pipeline(&crate::api::ComputePipelineDesc {
+            label: None,
+            shader: &shader,
+        })?;
+        let tracked = |raw: crate::handles::TextureHandle| {
+            queue
+                .context()
+                .lock_usage_tracker()
+                .synced_usage(&BarrierResource::Texture(raw))
+        };
 
-    let frame = surface.begin_frame()?;
-    let raw = frame.texture().raw();
-    {
-        let mut encoder = frame.create_encoder(&device);
-        let pass = encoder.begin_compute_pass(None);
-        let mut pass = pass.set_pipeline(&pipeline);
-        pass.declare_surface_use(frame.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
-        pass.dispatch_workgroups(
-            crate::types::WorkgroupCount::ONE,
-            crate::types::WorkgroupCount::ONE,
-            crate::types::WorkgroupCount::ONE,
-        );
-        drop(pass);
-        let _ = queue.submit([encoder.finish()?])?;
-    }
-    assert!(tracked(raw).is_some());
-    let _ = frame.present(None)?;
-    assert_eq!(tracked(raw), None, "present must forget the image");
+        let frame = surface.begin_frame()?;
+        let raw = frame.texture().raw();
+        {
+            let mut encoder = frame.create_encoder(&device);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
+            pass.declare_surface_use(frame.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
+            drop(pass);
+            let _ = queue.submit([encoder.finish()?])?;
+        }
+        assert!(tracked(raw).is_some());
+        let _ = frame.present(None)?;
+        assert_eq!(tracked(raw), None, "present must forget the image");
 
-    let frame = surface.begin_frame()?;
-    let raw = frame.texture().raw();
-    {
-        let mut encoder = frame.create_encoder(&device);
-        let pass = encoder.begin_compute_pass(None);
-        let mut pass = pass.set_pipeline(&pipeline);
-        pass.declare_surface_use(frame.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
-        pass.dispatch_workgroups(
-            crate::types::WorkgroupCount::ONE,
-            crate::types::WorkgroupCount::ONE,
-            crate::types::WorkgroupCount::ONE,
-        );
-        drop(pass);
-        let _ = queue.submit([encoder.finish()?])?;
-    }
-    assert!(tracked(raw).is_some());
-    // Resize during a live frame does not compile; a forgotten frame
-    // is retired (and its image forgotten) by the resize.
-    std::mem::forget(frame);
-    surface.resize(640, 480)?;
-    assert_eq!(tracked(raw), None, "resize must forget the image");
-    Ok(())
+        let frame = surface.begin_frame()?;
+        let raw = frame.texture().raw();
+        {
+            let mut encoder = frame.create_encoder(&device);
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(&pipeline);
+            pass.declare_surface_use(frame.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
+            drop(pass);
+            let _ = queue.submit([encoder.finish()?])?;
+        }
+        assert!(tracked(raw).is_some());
+        // Resize during a live frame does not compile; a forgotten frame
+        // is retired (and its image forgotten) by the resize.
+        std::mem::forget(frame);
+        surface.resize(640, 480)?;
+        assert_eq!(tracked(raw), None, "resize must forget the image");
+        Ok(())
+    })
 }
 
 #[test]
 fn capabilities_list_the_surface_format() -> Result<()> {
-    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let window = MockWindow;
-    let surface = Surface::new(&device, &queue, &window, &surface_config())?;
-    let capabilities = surface.capabilities()?;
-    assert!(capabilities.formats.contains(&surface.format()?.get()));
-    assert!(!capabilities.present_modes.contains(&PresentMode::Auto));
-    Ok(())
+    crate::test_support::with_mock_device(|device, queue| {
+        let window = MockWindow;
+        let surface = Surface::new(&device, &queue, &window, &surface_config())?;
+        let capabilities = surface.capabilities()?;
+        assert!(capabilities.formats.contains(&surface.format()?.get()));
+        assert!(!capabilities.present_modes.contains(&PresentMode::Auto));
+        Ok(())
+    })
 }

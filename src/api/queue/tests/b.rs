@@ -348,17 +348,18 @@ fn derive_feedback_loop_declaration_is_rejected() {
 
 #[test]
 fn wait_timeout_returns_submit_timeout_for_incomplete_submission() -> Result<()> {
-    let (_device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
-    let completed = queue.submit([])?;
-    queue.wait_timeout(completed, Duration::ZERO)?;
+    crate::test_support::with_mock_device(|_device, queue| {
+        let completed = queue.submit([])?;
+        queue.wait_timeout(completed, Duration::ZERO)?;
 
-    let incomplete = SubmissionIndex::new(queue.context.id(), u64::MAX);
-    let error = queue
-        .wait_timeout(incomplete, Duration::from_millis(1))
-        .expect_err("future submission cannot complete");
-    assert!(matches!(
-        error,
-        NgpuError::SubmitTimeout { timeout } if timeout == Duration::from_millis(1)
-    ));
-    Ok(())
+        let incomplete = SubmissionIndex::new(queue.context.id(), u64::MAX);
+        let error = queue
+            .wait_timeout(incomplete, Duration::from_millis(1))
+            .expect_err("future submission cannot complete");
+        assert!(matches!(
+            error,
+            NgpuError::SubmitTimeout { timeout } if timeout == Duration::from_millis(1)
+        ));
+        Ok(())
+    })
 }

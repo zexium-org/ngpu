@@ -263,8 +263,30 @@ mod tests {
     use super::*;
     use crate::types::{Extent2D, MipLevels, SampledFormat, TextureFlags, TextureKindDesc};
 
-    fn fixture() -> (Device<'static>, Queue<'static>) {
-        Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+    fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
+        crate::test_support::with_mock_device(f)
+    }
+
+    fn submit_pooled<'d>(
+        device: &Device<'d>,
+        queue: &Queue<'d>,
+        pipeline: &crate::api::ComputePipeline<'d>,
+        texture: &Texture<'d>,
+        usage: crate::api::TextureUse,
+    ) {
+        use crate::api::ResourceUse;
+        let mut encoder = device.create_command_encoder(None);
+        {
+            let pass = encoder.begin_compute_pass(None);
+            let mut pass = pass.set_pipeline(pipeline);
+            pass.declare_uses(&[ResourceUse::texture(texture, usage)]);
+            pass.dispatch_workgroups(
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+                crate::types::WorkgroupCount::ONE,
+            );
+        }
+        let _ = queue.submit([encoder.finish().unwrap()]).unwrap();
     }
 
     fn desc(width: u32) -> TextureDesc<'static> {
@@ -284,182 +306,189 @@ mod tests {
 
     #[test]
     fn dropped_texture_is_reused_for_equal_descriptor() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 1 << 20);
-        let first = pool.acquire(&desc(8)).unwrap();
-        let first_raw = first.texture().raw();
-        drop(first);
-        let second = pool.acquire(&desc(8)).unwrap();
-        assert_eq!(second.texture().raw(), first_raw);
+        fixture(|device, queue| {
+            let pool = TexturePool::new(&device, &queue, 1 << 20);
+            let first = pool.acquire(&desc(8)).unwrap();
+            let first_raw = first.texture().raw();
+            drop(first);
+            let second = pool.acquire(&desc(8)).unwrap();
+            assert_eq!(second.texture().raw(), first_raw);
+        });
     }
 
     /// Tracker state must survive checkout: write in one checkout, read in
     /// the next, and the queue must still derive the write->read barrier.
     #[test]
     fn pooled_reuse_keeps_tracker_state_for_barrier_derivation() {
-        use crate::api::{ComputePipelineDesc, ResourceUse, ShaderDesc, TextureUse};
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 1 << 20);
-        let shader = device
-            .create_compute_shader(&ShaderDesc {
-                label: None,
-                source: crate::shaders::GENERATE_MIPMAP,
-                gpu_types: &[],
-            })
-            .unwrap();
-        let pipeline = device
-            .create_compute_pipeline(&ComputePipelineDesc {
-                label: None,
-                shader: &shader,
-            })
-            .unwrap();
-        let submit = |texture: &Texture<'static>, usage: TextureUse| {
-            let mut encoder = device.create_command_encoder(None);
-            {
-                let pass = encoder.begin_compute_pass(None);
-                let mut pass = pass.set_pipeline(&pipeline);
-                pass.declare_uses(&[ResourceUse::texture(texture, usage)]);
-                pass.dispatch_workgroups(
-                    crate::types::WorkgroupCount::ONE,
-                    crate::types::WorkgroupCount::ONE,
-                    crate::types::WorkgroupCount::ONE,
-                );
-            }
-            let _ = queue.submit([encoder.finish().unwrap()]).unwrap();
-        };
-        let first = pool.acquire(&desc(8)).unwrap();
-        let raw = first.texture().raw();
-        submit(first.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
-        drop(first);
-        let second = pool.acquire(&desc(8)).unwrap();
-        assert_eq!(second.texture().raw(), raw);
-        submit(second.texture(), TextureUse::COMPUTE_SHADER_READ);
+        fixture(|device, queue| {
+            use crate::api::{ComputePipelineDesc, ShaderDesc, TextureUse};
+            let pool = TexturePool::new(&device, &queue, 1 << 20);
+            let shader = device
+                .create_compute_shader(&ShaderDesc {
+                    label: None,
+                    source: crate::shaders::GENERATE_MIPMAP,
+                    gpu_types: &[],
+                })
+                .unwrap();
+            let pipeline = device
+                .create_compute_pipeline(&ComputePipelineDesc {
+                    label: None,
+                    shader: &shader,
+                })
+                .unwrap();
+            let first = pool.acquire(&desc(8)).unwrap();
+            let raw = first.texture().raw();
+            submit_pooled(
+                &device,
+                &queue,
+                &pipeline,
+                first.texture(),
+                TextureUse::COMPUTE_STORAGE_WRITE,
+            );
+            drop(first);
+            let second = pool.acquire(&desc(8)).unwrap();
+            assert_eq!(second.texture().raw(), raw);
+            submit_pooled(
+                &device,
+                &queue,
+                &pipeline,
+                second.texture(),
+                TextureUse::COMPUTE_SHADER_READ,
+            );
+        });
     }
 
     #[test]
     fn different_descriptor_gets_new_texture() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 1 << 20);
-        let first = pool.acquire(&desc(8)).unwrap();
-        let first_raw = first.texture().raw();
-        drop(first);
-        let other = pool.acquire(&desc(16)).unwrap();
-        assert_ne!(other.texture().raw(), first_raw);
+        fixture(|device, queue| {
+            let pool = TexturePool::new(&device, &queue, 1 << 20);
+            let first = pool.acquire(&desc(8)).unwrap();
+            let first_raw = first.texture().raw();
+            drop(first);
+            let other = pool.acquire(&desc(16)).unwrap();
+            assert_ne!(other.texture().raw(), first_raw);
+        });
     }
 
     #[test]
     fn recording_in_progress_blocks_reuse() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 1 << 20);
-        let pooled = pool.acquire(&desc(8)).unwrap();
-        let raw = pooled.texture().raw();
-        let mut encoder = device.create_command_encoder(Some("pooled_use"));
-        encoder.generate_mipmaps(pooled.texture());
-        drop(pooled);
-        let other = pool.acquire(&desc(8)).unwrap();
-        assert_ne!(other.texture().raw(), raw, "unsubmitted recording holds it");
+        fixture(|device, queue| {
+            let pool = TexturePool::new(&device, &queue, 1 << 20);
+            let pooled = pool.acquire(&desc(8)).unwrap();
+            let raw = pooled.texture().raw();
+            let mut encoder = device.create_command_encoder(Some("pooled_use"));
+            encoder.generate_mipmaps(pooled.texture());
+            drop(pooled);
+            let other = pool.acquire(&desc(8)).unwrap();
+            assert_ne!(other.texture().raw(), raw, "unsubmitted recording holds it");
+        });
     }
 
     #[test]
     fn oversized_mip_levels_are_rejected_before_budget_check() {
-        let (device, queue) = fixture();
-        // Oversized mip count must surface as validation, not pool exhaustion,
-        // and must return instead of looping over the estimate.
-        let pool = TexturePool::new(&device, &queue, 1);
-        for mip_levels in [5, u32::MAX] {
-            let mut invalid = desc(8);
-            invalid.mip_levels = MipLevels::Count(
-                std::num::NonZeroU32::new(mip_levels).unwrap_or(std::num::NonZeroU32::MIN),
-            );
-            let Err(error) = pool.acquire(&invalid) else {
-                panic!("mip_levels {mip_levels} must be rejected");
-            };
-            assert!(
-                matches!(&error, NgpuError::Validation(message)
-                    if message.contains("exceeds the full chain of 4 for 8x8")),
-                "mip_levels {mip_levels}: {error:?}"
-            );
-        }
-        assert_eq!(
-            pool.stats(),
-            TexturePoolStats {
-                live_bytes: 0,
-                pooled_bytes: 0,
-                live_count: 0,
-                pooled_count: 0
+        fixture(|device, queue| {
+            // Oversized mip count must surface as validation, not pool exhaustion,
+            // and must return instead of looping over the estimate.
+            let pool = TexturePool::new(&device, &queue, 1);
+            for mip_levels in [5, u32::MAX] {
+                let mut invalid = desc(8);
+                invalid.mip_levels = MipLevels::Count(
+                    std::num::NonZeroU32::new(mip_levels).unwrap_or(std::num::NonZeroU32::MIN),
+                );
+                let Err(error) = pool.acquire(&invalid) else {
+                    panic!("mip_levels {mip_levels} must be rejected");
+                };
+                assert!(
+                    matches!(&error, NgpuError::Validation(message)
+                        if message.contains("exceeds the full chain of 4 for 8x8")),
+                    "mip_levels {mip_levels}: {error:?}"
+                );
             }
-        );
+            assert_eq!(
+                pool.stats(),
+                TexturePoolStats {
+                    live_bytes: 0,
+                    pooled_bytes: 0,
+                    live_count: 0,
+                    pooled_count: 0
+                }
+            );
+        });
     }
 
     #[test]
     fn zero_mip_levels_resolve_to_full_chain() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 1 << 20);
-        let mut automatic = desc(8);
-        automatic.mip_levels = MipLevels::Full;
-        let pooled = pool.acquire(&automatic).unwrap();
-        assert_eq!(pooled.texture().mip_levels(), 4);
-        let raw = pooled.texture().raw();
-        drop(pooled);
-        // Explicit full-chain count keys identically to Full.
-        let mut explicit = desc(8);
-        explicit.mip_levels = MipLevels::Count(crate::types::nonzero_u32::<4>());
-        let reused = pool.acquire(&explicit).unwrap();
-        assert_eq!(reused.texture().raw(), raw);
+        fixture(|device, queue| {
+            let pool = TexturePool::new(&device, &queue, 1 << 20);
+            let mut automatic = desc(8);
+            automatic.mip_levels = MipLevels::Full;
+            let pooled = pool.acquire(&automatic).unwrap();
+            assert_eq!(pooled.texture().mip_levels(), 4);
+            let raw = pooled.texture().raw();
+            drop(pooled);
+            // Explicit full-chain count keys identically to Full.
+            let mut explicit = desc(8);
+            explicit.mip_levels = MipLevels::Count(crate::types::nonzero_u32::<4>());
+            let reused = pool.acquire(&explicit).unwrap();
+            assert_eq!(reused.texture().raw(), raw);
+        });
     }
 
     #[test]
     fn size_change_within_class_is_absorbed() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 1 << 20);
-        // 12 rounds up to the 16 size class at creation.
-        let first = pool.acquire_at_least(&desc(12)).unwrap();
-        assert_eq!(first.texture().width(), 16);
-        let raw = first.texture().raw();
-        drop(first);
-        // A size-only change within the class reuses, no recreation.
-        let second = pool.acquire_at_least(&desc(9)).unwrap();
-        assert_eq!(second.texture().raw(), raw);
-        drop(second);
-        // Beyond the class creates the next class.
-        let third = pool.acquire_at_least(&desc(17)).unwrap();
-        assert_eq!(third.texture().width(), 32);
-        assert_ne!(third.texture().raw(), raw);
+        fixture(|device, queue| {
+            let pool = TexturePool::new(&device, &queue, 1 << 20);
+            // 12 rounds up to the 16 size class at creation.
+            let first = pool.acquire_at_least(&desc(12)).unwrap();
+            assert_eq!(first.texture().width(), 16);
+            let raw = first.texture().raw();
+            drop(first);
+            // A size-only change within the class reuses, no recreation.
+            let second = pool.acquire_at_least(&desc(9)).unwrap();
+            assert_eq!(second.texture().raw(), raw);
+            drop(second);
+            // Beyond the class creates the next class.
+            let third = pool.acquire_at_least(&desc(17)).unwrap();
+            assert_eq!(third.texture().width(), 32);
+            assert_ne!(third.texture().raw(), raw);
+        });
     }
 
     #[test]
     fn count_budget_caps_retained_textures() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::with_budget(
-            &device,
-            &queue,
-            RetainedBudget {
-                max_bytes: None,
-                max_count: Some(1),
-            },
-        );
-        let held = pool.acquire(&desc(8)).unwrap();
-        assert!(
-            pool.acquire(&desc(16)).is_err(),
-            "one live texture caps count"
-        );
-        drop(held);
-        // Pooled entry is evicted to make room for a different size.
-        let other = pool.acquire(&desc(16)).unwrap();
-        assert_eq!(pool.stats().live_count, 1);
-        assert_eq!(pool.stats().pooled_count, 0);
-        drop(other);
-        assert_eq!(pool.stats().pooled_count, 1);
+        fixture(|device, queue| {
+            let pool = TexturePool::with_budget(
+                &device,
+                &queue,
+                RetainedBudget {
+                    max_bytes: None,
+                    max_count: Some(1),
+                },
+            );
+            let held = pool.acquire(&desc(8)).unwrap();
+            assert!(
+                pool.acquire(&desc(16)).is_err(),
+                "one live texture caps count"
+            );
+            drop(held);
+            // Pooled entry is evicted to make room for a different size.
+            let other = pool.acquire(&desc(16)).unwrap();
+            assert_eq!(pool.stats().live_count, 1);
+            assert_eq!(pool.stats().pooled_count, 0);
+            drop(other);
+            assert_eq!(pool.stats().pooled_count, 1);
+        });
     }
 
     #[test]
     fn budget_counts_checked_out_textures() {
-        let (device, queue) = fixture();
-        let pool = TexturePool::new(&device, &queue, 8 * 8 * 4);
-        let held = pool.acquire(&desc(8)).unwrap();
-        assert!(pool.acquire(&desc(8)).is_err());
-        assert_eq!(pool.stats().live_bytes, 8 * 8 * 4);
-        drop(held);
-        assert_eq!(pool.stats().pooled_bytes, 8 * 8 * 4);
+        fixture(|device, queue| {
+            let pool = TexturePool::new(&device, &queue, 8 * 8 * 4);
+            let held = pool.acquire(&desc(8)).unwrap();
+            assert!(pool.acquire(&desc(8)).is_err());
+            assert_eq!(pool.stats().live_bytes, 8 * 8 * 4);
+            drop(held);
+            assert_eq!(pool.stats().pooled_bytes, 8 * 8 * 4);
+        });
     }
 }

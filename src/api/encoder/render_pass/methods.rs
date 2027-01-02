@@ -303,7 +303,7 @@ impl<'d, 'f, K, const C: usize> FrameRenderPass<'_, 'd, 'f, Bound<K>, C> {
         }
         if !resources.is_empty() || !words.is_empty() {
             inner.commands.push(RenderCommand::BindResourcesRaw {
-                indices: resources.iter().map(|id| id.get()).collect(),
+                indices: resources.iter().map(|id| id.index()).collect(),
                 user: words.to_vec(),
                 frame_table_base: 0,
             });
