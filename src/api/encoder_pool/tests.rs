@@ -5,7 +5,7 @@ use crate::api::{
 };
 
 fn fixture() -> (Device<'static>, Queue<'static>) {
-    Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+    Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
 }
 
 fn budget(max_retained_encoders: usize, max_reserved_entries: usize) -> EncoderPoolBudget {

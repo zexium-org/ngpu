@@ -2,7 +2,7 @@
 use ngpu::api::BackendType;
 use ngpu::api::shader_cache::{NGPU_SHADER_CACHE_MAGIC, ShaderBytecodeDiskCache};
 use ngpu::api::{
-    ComputePipelineDesc, Device, Instance, RequestAdapterOptions, RuntimeDescriptor, ShaderModule,
+    ComputePipelineDesc, Device, Instance, RequestAdapterOptions, RuntimeDescriptor, ShaderDesc,
 };
 const CACHE_TEST_COMPUTE: &str = r"
 import ngpu_std;
@@ -13,6 +13,29 @@ void cs_main(Scattered<uint> data, ThreadId id) {
     data[id.x] = data[id.x] * 2;
 }
 ";
+
+/// Compile the test shader and create (then drop) a compute
+/// pipeline on a branded device over `runtime`; the caller drops
+/// its runtime clone afterwards to trigger device teardown.
+fn create_pipeline_on(runtime: ngpu::api::Runtime) {
+    Device::with(runtime, |api_device, _queue| {
+        let shader = api_device
+            .create_compute_shader(&ShaderDesc {
+                label: None,
+                source: CACHE_TEST_COMPUTE,
+                gpu_types: &[],
+            })
+            .expect("compile CACHE_TEST_COMPUTE");
+        let pipeline = api_device
+            .create_compute_pipeline(&ComputePipelineDesc {
+                label: None,
+                shader: &shader,
+            })
+            .expect("compute pipeline");
+        drop(pipeline);
+    })
+    .expect("api device");
+}
 
 #[cfg(feature = "vulkan")]
 fn try_vulkan_gpu() -> Option<(Instance, ngpu::api::Runtime)> {
@@ -40,19 +63,7 @@ fn vk_pipeline_cache_file_written_on_drop() {
         .join("ngpu")
         .join(format!("pipeline_cache_{adapter_id}.bin"));
 
-    let shader = ShaderModule::from_slang_stage(&device, CACHE_TEST_COMPUTE)
-        .expect("compile CACHE_TEST_COMPUTE");
-    let (api_device, _queue) = Device::new(device.clone()).expect("api device");
-    let pipeline = api_device
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        })
-        .expect("compute pipeline");
-
-    drop(pipeline);
-    drop(api_device);
-    drop(shader);
+    create_pipeline_on(device.clone());
     drop(device);
 
     assert!(
@@ -69,18 +80,7 @@ fn vk_pipeline_cache_survives_reload() {
     let Some((instance, device)) = try_vulkan_gpu() else {
         return;
     };
-    let shader = ShaderModule::from_slang_stage(&device, CACHE_TEST_COMPUTE)
-        .expect("compile CACHE_TEST_COMPUTE");
-    let (api_device, _queue) = Device::new(device.clone()).expect("api device");
-    let pipeline = api_device
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        })
-        .expect("compute pipeline");
-    drop(pipeline);
-    drop(api_device);
-    drop(shader);
+    create_pipeline_on(device.clone());
     drop(device);
 
     let device2 = instance
@@ -93,15 +93,7 @@ fn vk_pipeline_cache_survives_reload() {
         BackendType::Vulkan,
         "second device backend mismatch"
     );
-    let shader2 =
-        ShaderModule::from_slang_stage(&device2, CACHE_TEST_COMPUTE).expect("compile phase 2");
-    let (api_device2, _queue2) = Device::new(device2).expect("api device 2");
-    let _pipeline2 = api_device2
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader2,
-        })
-        .expect("compute pipeline after reload");
+    create_pipeline_on(device2);
 }
 
 /// Compiled shaders flush `shader_cache.bin.zst` on teardown; a fresh runtime loads it.
@@ -122,19 +114,7 @@ fn shader_cache_survives_runtime_reload() {
         return;
     };
 
-    let shader = ShaderModule::from_slang_stage(&device, CACHE_TEST_COMPUTE)
-        .expect("compile CACHE_TEST_COMPUTE");
-    let (api_device, _queue) = Device::new(device.clone()).expect("api device");
-    let pipeline = api_device
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        })
-        .expect("compute pipeline");
-
-    drop(pipeline);
-    drop(api_device);
-    drop(shader);
+    create_pipeline_on(device.clone());
     drop(device);
 
     assert!(
@@ -154,18 +134,7 @@ fn shader_cache_survives_runtime_reload() {
         .request_adapter(&RequestAdapterOptions::default())
         .and_then(|a| a.request_runtime(&RuntimeDescriptor::default()))
         .expect("second runtime");
-    let shader2 = ShaderModule::from_slang_stage(&device2, CACHE_TEST_COMPUTE)
-        .expect("compile from persisted cache");
-    let (api_device2, _queue2) = Device::new(device2.clone()).expect("api device 2");
-    let pipeline2 = api_device2
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: None,
-            shader: &shader2,
-        })
-        .expect("pipeline after cache reload");
-    drop(pipeline2);
-    drop(api_device2);
-    drop(shader2);
+    create_pipeline_on(device2.clone());
     drop(device2);
     drop(instance);
 

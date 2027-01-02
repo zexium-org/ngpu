@@ -30,34 +30,38 @@ const BACKGROUND: Color = Color {
     a: 1.0,
 };
 
-struct Gpu {
-    device: Device<'static>,
-    queue: Queue<'static>,
-    output: Output<'static>,
-    vertex_buffer: Buffer<'static>,
-    pipeline: RenderPipeline<'static>,
+struct Gpu<'d> {
+    device: Device<'d>,
+    queue: Queue<'d>,
+    output: Output<'static, 'd>,
+    vertex_buffer: Buffer<'d>,
+    pipeline: RenderPipeline<'d>,
 }
 
-struct App {
-    instance: Instance,
-    gpu: Option<Gpu>,
+struct App<'d> {
+    gpu: Option<Gpu<'d>>,
     window: Option<Arc<Window>>,
     frame_count: u64,
     /// Set after GPU init; FPS excludes startup and shader compile.
     perf_start: Option<Instant>,
     fps_window: FpsWindow,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    _instance: Instance,
 }
 
-impl App {
-    fn new() -> ngpu::api::Result<Self> {
-        Ok(Self {
-            instance: Instance::new()?,
+impl<'d> App<'d> {
+    fn new(instance: Instance, device: Device<'d>, queue: Queue<'d>) -> Self {
+        Self {
             gpu: None,
             window: None,
             frame_count: 0,
             perf_start: None,
             fps_window: FpsWindow::new(5.0),
-        })
+            device,
+            queue,
+            _instance: instance,
+        }
     }
 
     const fn fps_window_secs() -> f64 {
@@ -70,11 +74,8 @@ impl App {
     }
 
     fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
-        let runtime = self
-            .instance
-            .request_adapter(&RequestAdapterOptions::default())?
-            .request_runtime(&RuntimeDescriptor::default())?;
-        let (device, queue) = Device::new(runtime)?;
+        let device = self.device.clone();
+        let queue = self.queue.clone();
         let output = match window {
             Some(window) => Output::window(&device, &queue, leak_window(window))?,
             None => Output::capture(&device, &queue)?,
@@ -154,7 +155,7 @@ impl App {
                 ngpu::api::DrawRange::count(1),
             );
         }
-        let _ = gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;
 
         self.frame_count += 1;
         if self.perf_start.is_some() {
@@ -181,7 +182,7 @@ impl App {
     }
 }
 
-impl Drop for App {
+impl Drop for App<'_> {
     fn drop(&mut self) {
         let Some(perf_start) = self.perf_start else {
             return;
@@ -200,7 +201,7 @@ impl Drop for App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -256,30 +257,34 @@ impl ApplicationHandler for App {
 fn main() -> ngpu::api::Result<()> {
     init_tracing();
 
-    if capture_requested() {
-        let mut app = App::new()?;
-        app.init_gpu(None)?;
-        while !app.capture_done() {
-            app.render_frame()?;
+    let instance = Instance::new()?;
+    let runtime = instance
+        .request_adapter(&RequestAdapterOptions::default())?
+        .request_runtime(&RuntimeDescriptor::default())?;
+    Device::with(runtime, |device, queue| {
+        let mut app = App::new(instance, device, queue);
+        if capture_requested() {
+            app.init_gpu(None)?;
+            while !app.capture_done() {
+                app.render_frame()?;
+            }
+        } else {
+            println!("Ngpu Triangle Example");
+            println!(
+                "PresentMode::Auto (vsync). Auto-exits after {:.0}s soak.",
+                App::soak_secs()
+            );
+            println!(
+                "Reports FPS over the last {:.0}s window at exit.",
+                App::fps_window_secs()
+            );
+            println!("Press Escape or close window to exit early.\n");
+            let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
+            event_loop.set_control_flow(ControlFlow::Poll);
+            event_loop
+                .run_app(&mut app)
+                .map_err(std::io::Error::other)?;
         }
-        return Ok(());
-    }
-
-    println!("Ngpu Triangle Example");
-    println!(
-        "PresentMode::Auto (vsync). Auto-exits after {:.0}s soak.",
-        App::soak_secs()
-    );
-    println!(
-        "Reports FPS over the last {:.0}s window at exit.",
-        App::fps_window_secs()
-    );
-    println!("Press Escape or close window to exit early.\n");
-
-    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop
-        .run_app(&mut App::new()?)
-        .map_err(std::io::Error::other)?;
-    Ok(())
+        Ok(())
+    })?
 }

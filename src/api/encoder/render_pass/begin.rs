@@ -1,6 +1,6 @@
-use super::super::CommandEncoder;
+use super::super::FrameCommandEncoder;
 use super::super::passes::NoPipeline;
-use super::{ColorAttachment, RenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
+use super::{ColorAttachment, FrameRenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
 use crate::api::pipeline::{PassProof, RenderTargetN};
 use crate::backend::RenderCommand;
 use crate::handles::{RenderTargetHandle, TextureHandle};
@@ -42,16 +42,13 @@ fn validate_colors(
     Ok((target, formats))
 }
 
-impl<'d> CommandEncoder<'d> {
+impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// Begin a render pass; dropping it finalizes the pass.
-    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_, 'd>) -> RenderPass<'_, 'd> {
+    pub fn begin_render_pass(
+        &mut self,
+        desc: &RenderPassDesc<'_, 'd>,
+    ) -> FrameRenderPass<'_, 'd, 'f, super::super::passes::NoPipeline, 0> {
         tracing::trace!(label = ?desc.label, "begin render pass");
-        for attachment in desc.colors {
-            let outcome = attachment.target.check_runtime(&self.runtime);
-            if !self.check(outcome) {
-                break;
-            }
-        }
         let validated = validate_colors(desc.colors);
         let (target, slot_formats, attachments, valid) = match validated {
             Ok((target, formats)) => {
@@ -109,7 +106,7 @@ impl<'d> CommandEncoder<'d> {
         );
         state.set(RenderPassState::DEPTH_CLEAR, desc.depth_clear.is_some());
         state.set(RenderPassState::VALID, valid);
-        RenderPass {
+        FrameRenderPass {
             marker: std::marker::PhantomData,
             inner: RenderPassInner {
                 depth_format: desc
@@ -119,9 +116,6 @@ impl<'d> CommandEncoder<'d> {
                 sample_count,
                 encoder: self,
                 target,
-                extent: desc.colors.first().map_or([0; 2], |first| {
-                    [first.target.width(), first.target.height()]
-                }),
                 colors,
                 attachments,
                 state,
@@ -149,9 +143,19 @@ impl<'d> CommandEncoder<'d> {
         colors: &[ColorAttachment<'_, 'd>; N],
         depth_clear: Option<f32>,
         proof: &PassProof<'d, N>,
-    ) -> RenderPass<'_, 'd, NoPipeline, N> {
+    ) -> FrameRenderPass<'_, 'd, 'f, NoPipeline, N> {
         if proof.target_raw != target.as_erased().raw() {
             self.fail_validation("pass proof was minted for a different render target");
+        }
+        // The proof binds target+pipeline specs in attachment order;
+        // the pass must present the same attachments in the same
+        // order, or pipeline target i would draw into attachment j.
+        let ordered = colors.iter().enumerate().all(|(slot, color)| {
+            color.index == u32::try_from(slot).unwrap_or(u32::MAX)
+                && color.target.raw() == proof.target_raw
+        });
+        if !ordered {
+            self.fail_validation("proven pass attachments must be the proof target in index order");
         }
         let pass = self.begin_render_pass(&RenderPassDesc {
             label: None,

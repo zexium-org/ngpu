@@ -152,42 +152,43 @@ fn build_frame(cube: &[Face], time: f32) -> ngpu::api::Result<(Vec<Vertex2D>, Ve
     Ok((vertices, indices))
 }
 
-struct Gpu {
-    device: Device<'static>,
-    queue: Queue<'static>,
-    output: Output<'static>,
-    pipeline: RenderPipeline<'static>,
-    vertex_buffer: Buffer<'static>,
-    index_buffer: Buffer<'static>,
+struct Gpu<'d> {
+    device: Device<'d>,
+    queue: Queue<'d>,
+    output: Output<'static, 'd>,
+    pipeline: RenderPipeline<'d>,
+    vertex_buffer: Buffer<'d>,
+    index_buffer: Buffer<'d>,
 }
 
-struct App {
-    instance: Instance,
-    gpu: Option<Gpu>,
+struct App<'d> {
+    gpu: Option<Gpu<'d>>,
     window: Option<Arc<Window>>,
     cube: Vec<Face>,
     start_time: Instant,
     frame_count: u32,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    _instance: Instance,
 }
 
-impl App {
-    fn new() -> ngpu::api::Result<Self> {
-        Ok(Self {
-            instance: Instance::new()?,
+impl<'d> App<'d> {
+    fn new(instance: Instance, device: Device<'d>, queue: Queue<'d>) -> Self {
+        Self {
             gpu: None,
             window: None,
             cube: cube_faces(),
             start_time: Instant::now(),
             frame_count: 0,
-        })
+            device,
+            queue,
+            _instance: instance,
+        }
     }
 
     fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
-        let runtime = self
-            .instance
-            .request_adapter(&RequestAdapterOptions::default())?
-            .request_runtime(&RuntimeDescriptor::default())?;
-        let (device, queue) = Device::new(runtime)?;
+        let device = self.device.clone();
+        let queue = self.queue.clone();
         let output = match window {
             Some(window) => Output::window(&device, &queue, leak_window(window))?,
             None => Output::capture(&device, &queue)?,
@@ -284,7 +285,7 @@ impl App {
                 ngpu::api::DrawRange::count(1),
             );
         }
-        let _ = gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;
         self.frame_count += 1;
         Ok(())
     }
@@ -307,13 +308,13 @@ impl App {
     }
 }
 
-impl Drop for App {
+impl Drop for App<'_> {
     fn drop(&mut self) {
         report_average_fps(self.frame_count, self.start_time);
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -368,20 +369,25 @@ impl ApplicationHandler for App {
 fn main() -> ngpu::api::Result<()> {
     init_tracing();
 
-    if capture_requested() {
-        let mut app = App::new()?;
-        app.init_gpu(None)?;
-        while !app.capture_done() {
-            app.render_frame()?;
+    let instance = Instance::new()?;
+    let runtime = instance
+        .request_adapter(&RequestAdapterOptions::default())?
+        .request_runtime(&RuntimeDescriptor::default())?;
+    Device::with(runtime, |device, queue| {
+        let mut app = App::new(instance, device, queue);
+        if capture_requested() {
+            app.init_gpu(None)?;
+            while !app.capture_done() {
+                app.render_frame()?;
+            }
+        } else {
+            println!("Ngpu Solid Cube Example - Press Escape to exit");
+            let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
+            event_loop.set_control_flow(ControlFlow::Poll);
+            event_loop
+                .run_app(&mut app)
+                .map_err(std::io::Error::other)?;
         }
-        return Ok(());
-    }
-
-    println!("Ngpu Solid Cube Example - Press Escape to exit");
-    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop
-        .run_app(&mut App::new()?)
-        .map_err(std::io::Error::other)?;
-    Ok(())
+        Ok(())
+    })?
 }

@@ -34,6 +34,13 @@ pub(in super::super) struct UploadStager<'s> {
 }
 
 impl UploadStager<'_> {
+    /// Largest host-mapped write taken as a direct CPU write
+    /// instead of staging through the belt. Correctness rests on
+    /// the fast-path conditions (GPU idle, no prior GPU work in
+    /// the submission, host-mapped target), not on this size: the
+    /// threshold only bounds submit-thread memcpy/`didModifyRange`
+    /// work per write against the belt copy plus blit it saves.
+    /// Heuristic, unmeasured on real hardware.
     const SMALL_WRITE_THRESHOLD: usize = 4096;
 
     pub(in super::super) fn context(

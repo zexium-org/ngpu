@@ -7,13 +7,13 @@ while its target count is unchanged.
 
 ## Counts
 
-| Metric | Baseline | After stage 10 | Counted by |
+| Metric | Baseline | After deletion stage | Counted by |
 | --- | ---: | ---: | --- |
-| `src/` files / lines | 520 / 114,262 | 528 / 125,410 | `find src -name '*.rs'`, line sum |
-| `fail_validation` sites | 48 | 51 | `grep -rn fail_validation src` |
-| `NgpuError::Validation` constructions | 115 | 128 | `grep -rn 'NgpuError::Validation' src` |
-| named constants in `src/` | 264 | 325 | `grep -rn 'const [A-Z_]*:' src` |
-| compile-fail doctests | 4 | 23 | `cargo test --doc` (paired `no_run` counterparts) |
+| `src/` files / lines | 520 / 114,262 | 529 / 124,994 | `find src -name '*.rs'`, line sum |
+| `fail_validation` sites | 48 | 52 | `grep -rn fail_validation src` |
+| `NgpuError::Validation` constructions | 115 | 119 | `grep -rn 'NgpuError::Validation' src` |
+| named constants in `src/` | 264 | 315 | `grep -rn 'const [A-Z_]*:' src` |
+| compile-fail doctests | 4 | 27 | `cargo test --doc` (paired `no_run` counterparts) |
 
 Already guaranteed by types (keep, covered by compile-fail doctests):
 `Surface<'w>`/`SurfaceFrame<'w>` window borrow, `present(self)`,
@@ -85,11 +85,12 @@ RTV/DSV heap 256 (now the D3D12 specification maximum), retained
 Capacities are caller-supplied through `RuntimeDescriptor`
 (`bindless_capacity`, `retained_memory_budget`), `SurfaceConfig`
 (`frames_in_flight`, present-mode-derived when unspecified), and
-`ReadbackRing` (slot count argument). The two remaining defaults are
-single definitions in `runtime/instance.rs`
-(`DEFAULT_BINDLESS_CAPACITY`, `DEFAULT_RETAINED_MEMORY_BUDGET`), lowered
-to queried device limits where those exist (Vulkan bindless) and
-overridable per device. Spec-derived values carry provenance comments:
+`ReadbackRing` (slot count argument). The one remaining default is
+the single definition in `runtime/instance.rs`
+(`DEFAULT_BINDLESS_CAPACITY`), lowered to queried device limits
+where those exist (Vulkan bindless) and overridable per device.
+`retained_memory_budget: None` retains nothing beyond each pool's
+single-entry floor (budget 0); there is no default budget. Spec-derived values carry provenance comments:
 DX12 sampler heap 2048, CBV/SRV/UAV heap 1,000,000, RTV/DSV heap 65,536,
 tile 64 KiB, color targets 8, dispatch 65535/dim, trace total 2^30,
 Metal texture extent 16384, vertex stride 2048, anisotropy 16, depth
@@ -104,14 +105,14 @@ Residual, explicitly not closed by stage 5:
   only Vulkan derives it from
   `optimalBufferCopyOffsetAlignment`. Lowering the other two needs
   specification confirmation, not a guess.
-- `bindless_resources.slang` keeps a standalone-compilation fallback
-  equal to `DEFAULT_BINDLESS_CAPACITY`; device compilation always
-  injects the effective capacity.
+- `bindless_resources.slang` has no capacity fallback: standalone
+  Metal compilation gets `DEFAULT_BINDLESS_CAPACITY` injected by the
+  compiler frontend, device compilation the effective capacity.
 - Vulkan compute contexts share queues round-robin past the queried
   queue count; context/queue separation is not done.
-- Adapter-stage `buffer_page_size` is a placeholder until device
-  creation measures it (Vulkan sparse alignment, Metal host page,
-  DX12 tile size); `Runtime::capabilities` reports the measured value.
+- `buffer_page_size` is `Option<NonZeroU64>`: `None` until known
+  (Vulkan sparse alignment after device creation, Metal host page,
+  DX12 specification tile size); no placeholder value is reported.
 
 ## Churn scenario
 
@@ -186,3 +187,60 @@ capability checks added theirs back. Named constants 315 -> 325 and
 types and the new `src/api/brand.rs`; the typed paths stay additive
 until downstream follow-up deletes the erased forms, which is not
 claimed here.
+
+## Deletion stage outcome
+
+The final audit found stages 0-10 additive: typed/branded paths
+existed while erased paths stayed the default, so the runtime
+branches they were meant to remove remained. This stage deletes
+instead of adding:
+
+- Erased path deleted: `Device::new`, every brand `erase()` and
+  `try_brand()`. `Device::with` is the only entry point; examples,
+  tests, benches, and README run inside its closure. A
+  `#[cfg(test)] pub(crate) Device::new_for_test` remains for src
+  unit-test fixtures only and is not public API.
+- Identity checks deleted: `check_same_runtime` sites 12 -> 0.
+  Capability tokens carry only the brand (no device field, no
+  `check`). Brand-forgery constructors (`ShaderModule::from_slang*`,
+  accel constructors taking `&Runtime`) are `pub(crate)`.
+- Lease machinery deleted (132 lines): surface ids are
+  `FrameBindlessId<'d, 'f, ..>` and surface work records only into
+  `frame.create_encoder(..)`'s `FrameCommandEncoder<'d, 'f>`; the
+  command buffer carries `'f`, so presenting before submitting, or
+  recording surface work into an ordinary encoder, does not
+  compile (compile-fail doctests). Ordinary types keep their names
+  as `'static`-frame aliases (`CommandEncoder`, `BindlessId`, ...).
+  `BindlessId::get()` remains the documented raw-slot escape.
+- Stage 2 defaults are encoder-recorded: `PlanarVideoFrame::upload`
+  and `FrameSlice::write` take an encoder; the synchronous forms
+  are the explicitly named `upload_sync` / `write_sync`.
+- Stage 5 single definitions: bindless capacity (above), registry
+  shard constants shared by the three backends, retained default
+  removed (above).
+- Bypasses sealed: `StructuredBufferElement` is an `unsafe trait`
+  (manual impl is an explicit unsafe opt-out; `gpu_struct!` is
+  unchanged for users), `PushWords::default` carries the same const
+  assert as `new`, `AttachmentSpec` fields are private with
+  getters, `begin_render_pass_proven` checks attachment order and
+  target identity, and scissor recording requires a
+  `ProvenScissor` minted by the target.
+- Hollow compile-fail doctests fixed (surface lifetime arity,
+  readback brand argument); compile-fail doctests 23 -> 27 with the
+  surface-escape cases. A branded-path execution test runs
+  create/record/submit/wait inside `Device::with` on the mock.
+- `RayQueryCap` is required by `create_ray_query_compute_pipeline`
+  (and its typed form); the ordinary compute path rejects
+  accel-slot shaders. `AmplificationCap` gates amplification
+  shader and mesh-pipeline creation.
+- Ungrounded constants: `MAX_SPIN` deleted (time-budget spin),
+  `ATTEMPTS` / `CHAN_CAP` x2 / `SMALL_WRITE_THRESHOLD` documented
+  as heuristics correctness does not depend on.
+
+Counts: `NgpuError::Validation` constructions 128 -> 119 and named
+constants 325 -> 315 as identity/feature branches and duplicated
+definitions were deleted; `fail_validation` sites 51 -> 52 (the
+accel-slot rejection and PassProof order check are new, identity
+failures are gone). Downstream (contixion/ephekta/Zexium/Madoka)
+follow-up is not done and will break until migrated; hosted CI and
+real-device verdicts are not claimed here.

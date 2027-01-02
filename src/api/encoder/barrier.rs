@@ -1,7 +1,7 @@
-use super::{CommandEncoder, ResourceBarrier, ResourceUse, Stage};
+use super::{FrameCommandEncoder, ResourceBarrier, ResourceUse, Stage};
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, coalesce_barriers};
 
-impl<'d> CommandEncoder<'d> {
+impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// Insert explicit barriers.
     ///
     /// Adjacent barriers merge (same resource: oldest `before`, union
@@ -14,10 +14,6 @@ impl<'d> CommandEncoder<'d> {
             let valid = match barrier {
                 ResourceBarrier::Buffer { buffer, .. } => self.check_buffer(buffer),
                 ResourceBarrier::Texture { texture, .. } => self.check_texture(texture),
-                #[cfg(feature = "graphics")]
-                ResourceBarrier::SurfaceTexture { texture, .. } => {
-                    self.check_surface_texture(texture)
-                }
             };
             if !valid {
                 return;
@@ -65,17 +61,6 @@ impl<'d> CommandEncoder<'d> {
                 before.usage(),
                 after.usage(),
             ),
-            #[cfg(feature = "graphics")]
-            ResourceBarrier::SurfaceTexture {
-                texture,
-                before,
-                after,
-            } => (
-                BarrierResource::Texture(texture.texture().raw()),
-                texture.texture().keepalive(),
-                before.usage(),
-                after.usage(),
-            ),
         };
         self.hold(keepalive);
         crate::backend::ResourceBarrier {
@@ -83,6 +68,84 @@ impl<'d> CommandEncoder<'d> {
             before,
             after,
         }
+    }
+
+    /// Insert a barrier on the surface image. Only a
+    /// frame-borrowed encoder can call this with a live frame
+    /// texture: the reference lifetime must be the encoder's
+    /// frame borrow `'f`.
+    #[cfg(feature = "graphics")]
+    pub fn barrier_surface(
+        &mut self,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        before: super::TextureUse,
+        after: super::TextureUse,
+    ) {
+        if !self.check_surface_texture(texture) {
+            return;
+        }
+        let inner = texture.texture();
+        self.hold(inner.keepalive());
+        let lowered = crate::backend::ResourceBarrier {
+            resource: BarrierResource::Texture(inner.raw()),
+            before: before.usage(),
+            after: after.usage(),
+        };
+        if let Some(GraphCommand::Compute(GpuCommand::ResourceBarrier(existing))) =
+            self.commands.last_mut()
+        {
+            coalesce_barriers(existing, vec![lowered]);
+            return;
+        }
+        let mut batched = Vec::new();
+        coalesce_barriers(&mut batched, vec![lowered]);
+        if !batched.is_empty() {
+            self.push(GpuCommand::ResourceBarrier(batched));
+        }
+    }
+
+    /// Stage a declared surface-image use for the next
+    /// dispatch/trace/draw; frame-borrowed as in
+    /// [`Self::barrier_surface`].
+    #[cfg(feature = "graphics")]
+    pub(super) fn stage_surface_use(
+        &mut self,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        usage: super::TextureUse,
+        stage: Stage,
+    ) {
+        if let Some(declared) = self.surface_declared_use(texture, usage, stage) {
+            self.declared_uses.push(declared);
+        }
+    }
+
+    pub(in super::super) fn stage_surface_use_into(
+        &mut self,
+        out: &mut Vec<DeclaredUse>,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        usage: super::TextureUse,
+        stage: Stage,
+    ) {
+        if let Some(declared) = self.surface_declared_use(texture, usage, stage) {
+            out.push(declared);
+        }
+    }
+
+    fn surface_declared_use(
+        &mut self,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
+        usage: super::TextureUse,
+        stage: Stage,
+    ) -> Option<DeclaredUse> {
+        if !self.check_surface_texture(texture) {
+            return None;
+        }
+        let inner = texture.texture();
+        self.hold(inner.keepalive());
+        Some(DeclaredUse {
+            resource: BarrierResource::Texture(inner.raw()),
+            usage: usage.at_stage(stage),
+        })
     }
 
     /// Stage declared uses for the next dispatch/trace.
@@ -119,17 +182,6 @@ impl<'d> CommandEncoder<'d> {
                     (
                         BarrierResource::Texture(texture.raw()),
                         texture.keepalive(),
-                        usage.at_stage(stage),
-                    )
-                }
-                #[cfg(feature = "graphics")]
-                ResourceUse::SurfaceTexture { texture, usage } => {
-                    if !self.check_surface_texture(texture) {
-                        return;
-                    }
-                    (
-                        BarrierResource::Texture(texture.texture().raw()),
-                        texture.texture().keepalive(),
                         usage.at_stage(stage),
                     )
                 }

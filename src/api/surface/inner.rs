@@ -1,15 +1,15 @@
-use super::super::resource::{TextureLease, backend_of};
+use super::super::resource::backend_of;
 use crate::backend::BarrierResource;
 use crate::context::Context;
 use crate::handles::{SurfaceHandle, TextureHandle};
 use crate::runtime::Runtime;
-use std::sync::{Mutex, Weak};
+use std::sync::Mutex;
 
 pub(super) struct SurfaceInner {
     pub(super) runtime: Runtime,
     pub(super) context: Context,
     pub(super) handle: SurfaceHandle,
-    /// Serializes lifecycle changes so a frame lease is never handed out
+    /// Serializes lifecycle changes so a frame is never handed out
     /// or retired concurrently with another change.
     pub(super) lifecycle: Mutex<SurfaceState>,
 }
@@ -18,29 +18,22 @@ pub(super) struct SurfaceInner {
 pub(super) struct SurfaceState {
     /// Set at zero window area; `begin_frame` reports [`crate::error::SurfaceError::Occluded`].
     pub(super) occluded: bool,
-    /// Lease of the open frame. The frame borrows the surface mutably,
-    /// so this is only still set at `resize`/`set_present_mode`/drop
-    /// when the frame was forgotten (`mem::forget`); invalidating it
-    /// then retires the leaked frame and expires texture clones.
-    pub(super) active_lease: Option<Weak<TextureLease>>,
     /// Active frame image handle, forgotten from usage trackers when the
     /// frame retires, before the swapchain can reuse the handle.
+    /// Still set at `resize`/`set_present_mode`/drop only when the
+    /// frame was forgotten (`mem::forget`); abandoning it then
+    /// retires the leaked frame. Borrowed ids/encoders of a
+    /// forgotten frame cannot be used afterwards: forgetting moves
+    /// the frame, which conflicts with their live borrow.
     pub(super) active_texture: Option<TextureHandle>,
 }
 
 impl SurfaceInner {
-    /// Invalidate the active lease, forget its image handle, and return
-    /// the acquired image to the backend (discard present on Vulkan).
-    /// Backend abandon is idempotent, so calling it with no frame
+    /// Forget the active image handle and return the acquired
+    /// image to the backend (discard present on Vulkan). Backend
+    /// abandon is idempotent, so calling it with no frame
     /// outstanding (or after a present) is a no-op.
-    ///
-    /// Lease invalidation releases its lock before tracker locks are taken,
-    /// avoiding a lock-order cycle with `Queue::submit` (lease -> tracker);
-    /// afterwards no new use can be recorded or submitted.
     pub(super) fn invalidate_active(&self, state: &mut SurfaceState) {
-        if let Some(lease) = state.active_lease.take().and_then(|lease| lease.upgrade()) {
-            lease.invalidate();
-        }
         if let Some(texture) = state.active_texture.take() {
             self.runtime
                 .forget_barrier_resource(BarrierResource::Texture(texture));

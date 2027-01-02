@@ -2,7 +2,8 @@
 
 use super::Result;
 use super::brand::{
-    AccelCap, Brand, ExternalTextureCap, MeshShadersCap, RayQueryCap, RayTracingPipelinesCap,
+    AccelCap, AmplificationCap, Brand, ExternalTextureCap, MeshShadersCap, RayQueryCap,
+    RayTracingPipelinesCap,
 };
 use super::encoder::{CommandBuffer, CommandEncoder};
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
@@ -58,9 +59,9 @@ impl<'d> Device<'d> {
     /// Create a device and its submission [`Queue`] from `runtime`,
     /// issuing a fresh brand `'d` for the closure: every resource
     /// created inside carries `'d`, and no branded value can escape
-    /// (return erased `'static` forms via `erase()` to keep them).
-    /// This is the primary entry point; mixing resources of two
-    /// devices is a compile error inside it.
+    /// the closure. This is the only entry point; mixing resources
+    /// of two devices is a compile error inside it, and no runtime
+    /// device-identity check exists.
     ///
     /// # Errors
     /// Submission-context creation fails.
@@ -70,20 +71,6 @@ impl<'d> Device<'d> {
     ) -> Result<R> {
         let (device, queue) = Self::new_branded(runtime)?;
         Ok(f(device, queue))
-    }
-
-    /// Create an erased device/queue pair (`'static` brand).
-    ///
-    /// Erased values from different devices share the `'static`
-    /// brand, so identity is checked at runtime wherever they are
-    /// used. Prefer [`Self::with`]; use this only where values
-    /// must outlive a closure, and re-enter branded code with
-    /// `try_brand`.
-    ///
-    /// # Errors
-    /// Submission-context creation fails.
-    pub fn new(runtime: Runtime) -> Result<(Device<'static>, Queue<'static>)> {
-        Self::new_branded(runtime)
     }
 
     fn new_branded<'e>(runtime: Runtime) -> Result<(Device<'e>, Queue<'e>)> {
@@ -100,17 +87,14 @@ impl<'d> Device<'d> {
         ))
     }
 
-    /// Erase the device brand: the `'static` form, checked at
-    /// runtime wherever it is used.
-    #[must_use]
-    pub fn erase(self) -> Device<'static> {
-        Device {
-            runtime: self.runtime,
-            _brand: Brand::new(),
-            mip_pipeline: Arc::new(OnceLock::new()),
-            samplers: self.samplers,
-            pipeline_cache: self.pipeline_cache.erase(),
-        }
+    /// Unit-test fixture constructor. Not public API: branded
+    /// values cannot escape `with` in real code, but unit tests
+    /// build fixtures returning a device. Cross-device mixing in
+    /// tests is a compile error only via distinct `with` brands;
+    /// tests must not mix two fixtures.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(runtime: Runtime) -> Result<(Device<'static>, Queue<'static>)> {
+        Self::new_branded(runtime)
     }
 
     fn features(&self) -> crate::runtime::RuntimeFeatures {
@@ -122,7 +106,7 @@ impl<'d> Device<'d> {
     pub fn require_ray_query(&self) -> Option<RayQueryCap<'d>> {
         self.features()
             .contains(crate::runtime::RuntimeFeatures::RAY_QUERY)
-            .then(|| RayQueryCap::new(self.runtime.bindless_device_id()))
+            .then(RayQueryCap::new)
     }
 
     /// Capability token for ray-tracing pipelines, if supported.
@@ -130,7 +114,7 @@ impl<'d> Device<'d> {
     pub fn require_ray_tracing_pipelines(&self) -> Option<RayTracingPipelinesCap<'d>> {
         self.features()
             .contains(crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES)
-            .then(|| RayTracingPipelinesCap::new(self.runtime.bindless_device_id()))
+            .then(RayTracingPipelinesCap::new)
     }
 
     /// Capability token for mesh shaders, if supported.
@@ -138,7 +122,15 @@ impl<'d> Device<'d> {
     pub fn require_mesh_shaders(&self) -> Option<MeshShadersCap<'d>> {
         self.features()
             .contains(crate::runtime::RuntimeFeatures::MESH_SHADERS)
-            .then(|| MeshShadersCap::new(self.runtime.bindless_device_id()))
+            .then(MeshShadersCap::new)
+    }
+
+    /// Capability token for amplification (task) shaders, if supported.
+    #[must_use]
+    pub fn require_amplification(&self) -> Option<AmplificationCap<'d>> {
+        self.features()
+            .contains(crate::runtime::RuntimeFeatures::AMPLIFICATION_SHADERS)
+            .then(AmplificationCap::new)
     }
 
     /// Capability token for external texture import, if supported.
@@ -146,7 +138,7 @@ impl<'d> Device<'d> {
     pub fn require_external_texture(&self) -> Option<ExternalTextureCap<'d>> {
         self.features()
             .contains(crate::runtime::RuntimeFeatures::EXTERNAL_TEXTURE)
-            .then(|| ExternalTextureCap::new(self.runtime.bindless_device_id()))
+            .then(ExternalTextureCap::new)
     }
 
     /// Capability token for acceleration structures: ray query,
@@ -158,7 +150,7 @@ impl<'d> Device<'d> {
                 crate::runtime::RuntimeFeatures::RAY_QUERY
                     | crate::runtime::RuntimeFeatures::RAY_TRACING_PIPELINES,
             )
-            .then(|| AccelCap::new(self.runtime.bindless_device_id()))
+            .then(AccelCap::new)
     }
 
     #[must_use]
@@ -468,6 +460,7 @@ impl<'d> Device<'d> {
     /// As [`Self::create_shader_as`].
     pub fn create_amplification_shader(
         &self,
+        _cap: AmplificationCap<'d>,
         desc: &ShaderDesc<'_>,
     ) -> Result<ShaderModule<'d, crate::shader::AmplificationStage>> {
         self.create_shader_as(desc)
@@ -515,6 +508,33 @@ impl<'d> Device<'d> {
         desc: &ComputePipelineDesc<'_, 'd>,
     ) -> Result<ComputePipeline<'d>> {
         ComputePipeline::create(&self.runtime, desc)
+    }
+
+    /// Create a compute pipeline whose shader uses inline ray
+    /// queries. The capability is proven once by `cap`; the plain
+    /// [`Self::create_compute_pipeline`] rejects accel-slot
+    /// shaders so ray query cannot bypass the token.
+    ///
+    /// # Errors
+    /// Pipeline creation fails.
+    pub fn create_ray_query_compute_pipeline(
+        &self,
+        cap: RayQueryCap<'d>,
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d>> {
+        ComputePipeline::create_ray_query(&self.runtime, cap, desc)
+    }
+
+    /// Ray-query compute pipeline with a proven binding signature.
+    ///
+    /// # Errors
+    /// Signature mismatch, unknown declared slot, or creation fails.
+    pub fn create_ray_query_compute_pipeline_typed<Sig: super::PipelineSignature<'d>>(
+        &self,
+        cap: RayQueryCap<'d>,
+        desc: &ComputePipelineDesc<'_, 'd>,
+    ) -> Result<ComputePipeline<'d, Sig>> {
+        ComputePipeline::create_ray_query_typed(&self.runtime, cap, desc)
     }
 
     /// Create a compute pipeline with a proven binding signature.
@@ -585,6 +605,27 @@ impl<'d> Device<'d> {
     pub fn create_mesh_pipeline(
         &self,
         cap: MeshShadersCap<'d>,
+        desc: &super::pipeline::MeshPipelineDesc<'_, 'd>,
+    ) -> Result<super::pipeline::MeshPipeline<'d>> {
+        if desc.amplification.is_some() {
+            return Err(NgpuError::Validation(
+                "amplification stage requires create_mesh_pipeline_with_amplification                  with an AmplificationCap"
+                    .to_owned(),
+            ));
+        }
+        super::pipeline::MeshPipeline::create(&self.runtime, cap, desc)
+    }
+
+    /// Create a mesh-shader pipeline with an amplification stage.
+    /// Both capabilities are proven once by their tokens.
+    ///
+    /// # Errors
+    /// Adapter lacks support or creation fails.
+    #[cfg(feature = "graphics")]
+    pub fn create_mesh_pipeline_with_amplification(
+        &self,
+        cap: MeshShadersCap<'d>,
+        _amplification_cap: AmplificationCap<'d>,
         desc: &super::pipeline::MeshPipelineDesc<'_, 'd>,
     ) -> Result<super::pipeline::MeshPipeline<'d>> {
         super::pipeline::MeshPipeline::create(&self.runtime, cap, desc)
@@ -753,9 +794,17 @@ impl<'d> Device<'d> {
         Tlas::new(&self.runtime, cap, max_instances)
     }
 
-    /// Create a command encoder.
+    /// Create a command encoder. Ordinary encoders cannot record
+    /// surface-image work; use `SurfaceFrame::create_encoder` for
+    /// that, so the recording must submit before present.
     pub fn create_command_encoder(&self, label: Option<&str>) -> CommandEncoder<'d> {
         CommandEncoder::new(&self.runtime, label, Arc::clone(&self.mip_pipeline))
+    }
+
+    pub(super) fn create_command_encoder_for_frame<'f>(
+        &self,
+    ) -> super::encoder::FrameCommandEncoder<'d, 'f> {
+        CommandEncoder::new(&self.runtime, None, Arc::clone(&self.mip_pipeline))
     }
 
     /// Start an upload batch: initial contents and host writes
@@ -855,7 +904,7 @@ mod tests {
     use crate::types::{AddressMode, FilterMode};
 
     fn fixture() -> Device<'static> {
-        Device::new((*crate::test_support::mock_runtime()).clone())
+        Device::new_for_test((*crate::test_support::mock_runtime()).clone())
             .expect("mock device")
             .0
     }
@@ -911,5 +960,50 @@ mod tests {
         let again = device.create_sampler(&desc).unwrap();
         assert_eq!(again.bindless_id(), recreated.bindless_id());
         assert!(first_id.is_some());
+    }
+    /// Branded path execution: the only entry point runs a full
+    /// create/record/submit/wait cycle inside `Device::with`.
+    #[test]
+    fn branded_path_executes_create_record_submit_wait() {
+        let runtime = (*crate::test_support::mock_runtime()).clone();
+        let result = Device::with(runtime, |device, queue| -> Result<()> {
+            let buffer = device.create_buffer(&BufferDesc {
+                label: Some("branded"),
+                size: std::num::NonZeroU64::new(64).expect("non-zero"),
+                kind: crate::types::BufferKindDesc::Scattered {
+                    element_stride: Some(crate::types::nonzero_u32::<4>()),
+                    placement: crate::types::MemoryPlacement::DeviceLocal,
+                },
+                usage: crate::types::BufferUsage::COPY_SRC | crate::types::BufferUsage::COPY_DST,
+            })?;
+            let shader = device.create_compute_shader(&ShaderDesc {
+                label: Some("branded"),
+                source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(1, 1, 1)]\n\
+                         void cs_main(Scattered<uint> data, ThreadId id) {}",
+                gpu_types: &[],
+            })?;
+            let pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
+                label: Some("branded"),
+                shader: &shader,
+            })?;
+            let id = buffer
+                .bindless_id(crate::types::ResourceAccess::ReadWrite)
+                .expect("bindless id");
+            let mut encoder = device.create_command_encoder(Some("branded"));
+            {
+                let pass = encoder.begin_compute_pass(None);
+                let mut pass = pass.set_pipeline(&pipeline);
+                pass.set_bindings(&[id], crate::types::PushWords::EMPTY);
+                pass.dispatch_workgroups(
+                    crate::types::WorkgroupCount::ONE,
+                    crate::types::WorkgroupCount::ONE,
+                    crate::types::WorkgroupCount::ONE,
+                );
+            }
+            let index = queue.submit([encoder.finish()?])?;
+            queue.poll(crate::api::Maintain::WaitForSubmission(index))
+        })
+        .expect("device creation");
+        result.expect("branded execution");
     }
 }

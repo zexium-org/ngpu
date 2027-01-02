@@ -4,33 +4,34 @@ use ngpu::api::{Device, Queue};
 use ngpu::api::{Instance, RequestAdapterOptions, RuntimeDescriptor};
 
 /// Fields drop in declaration order: `Instance` last, never before the device.
-pub struct Gpu {
-    /// For tests that skip on specific devices (e.g. mipmap on the
-    /// Apple Paravirtual device).
-    pub adapter_name: String,
-    pub device: Device<'static>,
-    pub queue: Queue<'static>,
+pub struct Gpu<'d> {
+    pub device: Device<'d>,
+    pub queue: Queue<'d>,
     _instance: Instance,
 }
 
-impl Gpu {
-    pub fn acquire() -> Option<Self> {
-        let instance = Instance::new().ok()?;
-        let adapter = instance
-            .request_adapter(&RequestAdapterOptions::default())
-            .ok()?;
-        let adapter_name = adapter.get_info().name;
-        let runtime = adapter
-            .request_runtime(&RuntimeDescriptor::default())
-            .ok()?;
-        let (device, queue) = Device::new(runtime).ok()?;
-        let gpu = Self {
-            adapter_name,
-            device,
-            queue,
-            _instance: instance,
-        };
-        eprintln!("adapter: {}", gpu.adapter_name);
-        Some(gpu)
-    }
+/// Run `f` with a branded device/queue pair; `None` (test skips)
+/// when no adapter/runtime/device is available. Branded values
+/// cannot escape `f`, so the whole test body lives in the closure.
+pub fn with_gpu<R>(f: impl for<'d> FnOnce(Gpu<'d>, &str) -> R) -> Option<R> {
+    let instance = Instance::new().ok()?;
+    let adapter = instance
+        .request_adapter(&RequestAdapterOptions::default())
+        .ok()?;
+    let adapter_name = adapter.get_info().name;
+    let runtime = adapter
+        .request_runtime(&RuntimeDescriptor::default())
+        .ok()?;
+    eprintln!("adapter: {adapter_name}");
+    Device::with(runtime, |device, queue| {
+        f(
+            Gpu {
+                device,
+                queue,
+                _instance: instance,
+            },
+            &adapter_name,
+        )
+    })
+    .ok()
 }

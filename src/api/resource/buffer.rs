@@ -1,5 +1,5 @@
+use super::super::Result;
 use super::super::brand::Brand;
-use super::super::{Device, Result};
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{
     AnyBufferKind, BroadcastCategory, BroadcastKind, BufferKindMarker, ReadAccess, ReadWriteAccess,
@@ -72,27 +72,9 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
     pub fn erase_kind(self) -> Buffer<'d> {
         Buffer::from_shared(self.shared)
     }
-
-    /// Erase the device brand (and kind proof): the `'static`
-    /// form, checked at runtime wherever it is used. Re-enter
-    /// branded code with [`Buffer::try_brand`].
-    #[must_use]
-    pub fn erase(self) -> Buffer<'static> {
-        Buffer::from_shared(self.shared)
-    }
 }
 
-impl<K: BufferKindMarker> Buffer<'static, K> {
-    /// Re-enter branded code: one runtime identity check against
-    /// `device`, then the buffer carries that device's brand.
-    ///
-    /// # Errors
-    /// The buffer was created on a different device.
-    pub fn try_brand<'d>(self, device: &Device<'d>) -> Result<Buffer<'d, K>> {
-        self.check_runtime(device.runtime())?;
-        Ok(Buffer::from_shared(self.shared))
-    }
-}
+impl<K: BufferKindMarker> Buffer<'static, K> {}
 
 impl Buffer<'_> {
     pub(in super::super) fn create(runtime: &Runtime, desc: &BufferDesc<'_>) -> Result<Self> {
@@ -177,10 +159,6 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
         self.shared.owned.handle
     }
 
-    pub(in super::super) fn check_runtime(&self, runtime: &Runtime) -> Result<()> {
-        self.shared.owned.check_runtime(runtime, "buffer")
-    }
-
     /// Guard marking this recording as using a pool-managed buffer.
     pub(in super::super) fn stamp_guard(&self) -> Option<StampGuard> {
         self.shared.stamp.as_ref().map(UseStamp::acquire)
@@ -250,13 +228,12 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
                 (ResourceCategory::Scattered, self.shared.uav)
             }
         };
-        index.and_then(|index| {
+        index.map(|index| {
             BindlessId::issue(
                 &self.shared.owned.runtime,
                 category,
                 access,
                 index,
-                None,
                 Some(BarrierResource::Buffer(self.raw())),
             )
         })

@@ -92,6 +92,10 @@ impl SlangCompiler {
         // Direct compiles bypassing `ShaderModule` get the same explicit
         // user-word overflow error instead of Slang's undefined `_uw8+`.
         super::super::virtual_main::validate_entry_user_words(original_source)?;
+        let owned_defines = metal_bindless_define(target, defines);
+        let defines: &[(&str, &str)] = owned_defines
+            .as_ref()
+            .map_or(defines, |owned| owned.as_slice());
         let t1 = std::time::Instant::now();
         let cache_key = crate::shader_cache::compile_cache_key(
             effective_source,
@@ -235,3 +239,28 @@ impl SlangCompiler {
         )
     }
 }
+
+/// `bindless_resources.slang` has no shader-side capacity
+/// fallback: inject the single Rust definition so standalone
+/// Metal compiles work. The Metal backend passes the device's
+/// effective capacity explicitly and wins (`None` here).
+fn metal_bindless_define<'a>(
+    target: ShaderTarget,
+    defines: &[(&'a str, &'a str)],
+) -> Option<Vec<(&'a str, &'a str)>> {
+    if target != ShaderTarget::Metal
+        || defines
+            .iter()
+            .any(|(name, _)| *name == "NGPU_MAX_RESOURCES")
+    {
+        return None;
+    }
+    let capacity = BINDLESS_CAPACITY_DEFINE
+        .get_or_init(|| crate::runtime::DEFAULT_BINDLESS_CAPACITY.get().to_string());
+    let mut owned = defines.to_vec();
+    owned.push(("NGPU_MAX_RESOURCES", capacity.as_str()));
+    Some(owned)
+}
+
+/// Process-constant `NGPU_MAX_RESOURCES` define value.
+static BINDLESS_CAPACITY_DEFINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();

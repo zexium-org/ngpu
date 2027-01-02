@@ -28,7 +28,7 @@ pub struct EncoderPoolBudget {
     pub max_retained_encoders: usize,
     /// Per-vector reservation cap, in entries. The commands vector is
     /// the one that grows with recording size; the same cap bounds
-    /// the keepalive/lease/stamp vectors.
+    /// the keepalive/stamp vectors.
     pub max_reserved_entries: usize,
 }
 
@@ -196,8 +196,11 @@ impl Drop for PooledEncoder<'_> {
 /// construction, so neither updating nor applying reallocates.
 /// Applying records the present slots in slot order, compacted: a
 /// cleared slot shifts later slots down, so the shader slot of a
-/// resource is its position among present slots. Validation (device,
-/// kind, lease) happens at apply time, exactly as `set_bindings`.
+/// resource is its position among present slots. Kind validation
+/// happens at apply time, exactly as `set_bindings`; device and
+/// frame lifetime are proven by the brand and borrow. Surface ids
+/// cannot be stored here (they carry a frame borrow); bind them
+/// directly on a frame encoder.
 pub struct BindingSet<'d, const N: usize> {
     slots: [Option<BindlessId<'d>>; N],
     /// Present slots in order, capacity `N` reserved at construction.

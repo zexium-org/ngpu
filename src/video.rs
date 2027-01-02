@@ -10,7 +10,8 @@
 //! `Rg16Unorm` plane views (sample with `ngpu_sample_p010_unorm`).
 
 use crate::api::{
-    BindlessId, Device, ExternalTextureCap, Queue, Result, Texture, TextureDataLayout, TextureDesc,
+    BindlessId, Device, ExternalTextureCap, FrameCommandEncoder, Queue, Result, Texture,
+    TextureDataLayout, TextureDesc,
 };
 use crate::error::NgpuError;
 use crate::runtime::RuntimeFeatures;
@@ -363,26 +364,65 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
         &self.planes
     }
 
-    /// Write tightly packed plane bytes, one slice per plane.
-    ///
-    /// # Errors
-    /// Byte length mismatch, or write fails.
-    pub fn upload(&self, queue: &Queue<'d>, planes: &[&[u8]; PLANES]) -> Result<()> {
+    fn plane_layout(texture: &Texture<'d>) -> TextureDataLayout {
+        TextureDataLayout {
+            mip_level: 0,
+            x: 0,
+            y: 0,
+            width: texture.width(),
+            height: texture.height(),
+        }
+    }
+
+    fn check_plane_lengths(&self, planes: &[&[u8]; PLANES]) -> Result<()> {
         self.planes
             .iter()
             .zip(planes)
             .try_for_each(|(texture, data)| {
-                queue.write_texture_sync(
-                    texture,
-                    data,
-                    &TextureDataLayout {
-                        mip_level: 0,
-                        x: 0,
-                        y: 0,
-                        width: texture.width(),
-                        height: texture.height(),
-                    },
-                )
+                let expected = u64::from(texture.width())
+                    * u64::from(texture.height())
+                    * u64::from(texture.format().bytes_per_pixel());
+                let actual = u64::try_from(data.len())
+                    .map_err(|error| NgpuError::Validation(error.to_string()))?;
+                if actual != expected {
+                    return Err(NgpuError::Validation(format!(
+                        "video plane data is {actual} bytes, expected {expected}"
+                    )));
+                }
+                Ok(())
+            })
+    }
+
+    /// Record tightly packed plane bytes, one slice per plane, into
+    /// `encoder`: batched with the submission that samples the frame,
+    /// no per-plane submit/wait. Data is copied at record time.
+    ///
+    /// # Errors
+    /// Byte length mismatch (nothing is recorded then).
+    pub fn upload(
+        &self,
+        encoder: &mut FrameCommandEncoder<'d, '_>,
+        planes: &[&[u8]; PLANES],
+    ) -> Result<()> {
+        self.check_plane_lengths(planes)?;
+        for (texture, data) in self.planes.iter().zip(planes) {
+            encoder.write_texture(texture, data, &Self::plane_layout(texture));
+        }
+        Ok(())
+    }
+
+    /// [`Self::upload`] blocking until every plane copy completes:
+    /// one submit + wait per plane. Prefer recording into the
+    /// sampling submission with [`Self::upload`].
+    ///
+    /// # Errors
+    /// Byte length mismatch, or write fails.
+    pub fn upload_sync(&self, queue: &Queue<'d>, planes: &[&[u8]; PLANES]) -> Result<()> {
+        self.planes
+            .iter()
+            .zip(planes)
+            .try_for_each(|(texture, data)| {
+                queue.write_texture_sync(texture, data, &Self::plane_layout(texture))
             })
     }
 
@@ -454,7 +494,8 @@ mod tests {
 
     #[test]
     fn mock_device_uses_manual_shader_conversion() -> Result<()> {
-        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device, _queue) =
+            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
         assert!(
             !device
                 .runtime()
@@ -471,7 +512,8 @@ mod tests {
 
     #[test]
     fn rejects_odd_extent() -> Result<()> {
-        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device, _queue) =
+            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
         assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 3, 2).is_err());
         assert!(PlanarVideoFrame::<'_, 2>::new_nv12(&device, 0, 2).is_err());
         assert!(PlanarVideoFrame::<'_, 2>::new_p010(&device, 3, 2).is_err());
@@ -483,7 +525,8 @@ mod tests {
     #[test]
     fn nv12_import_yields_two_bindless_planes() -> Result<()> {
         use crate::types::{DmaBufPlane, ExternalHandle};
-        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device, _queue) =
+            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
         let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
         let plane = DmaBufPlane {
             fd_index: 0,
@@ -513,7 +556,8 @@ mod tests {
     #[test]
     fn odd_nv12_import_uses_ceil_chroma() -> Result<()> {
         use crate::types::{DmaBufPlane, ExternalHandle};
-        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device, _queue) =
+            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
         let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
         let plane = DmaBufPlane {
             fd_index: 0,
@@ -542,7 +586,8 @@ mod tests {
     #[test]
     fn p010_import_yields_16_bit_planes() -> Result<()> {
         use crate::types::{DmaBufPlane, ExternalHandle};
-        let (device, _queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+        let (device, _queue) =
+            Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
         let file = std::fs::File::open("/dev/null").map_err(NgpuError::from)?;
         let plane = DmaBufPlane {
             fd_index: 0,

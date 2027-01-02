@@ -48,7 +48,7 @@ impl PauseFirstSubmit {
 /// the read submit must not overtake the paused write submit.
 #[test]
 fn concurrent_same_texture_submits_keep_derivation_order() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let texture = test_texture(&device)?;
     let write = record_declared_texture(&device, &texture, TextureUse::COMPUTE_STORAGE_WRITE)?;
     let read = record_declared_texture(&device, &texture, TextureUse::COMPUTE_SHADER_READ)?;
@@ -106,7 +106,7 @@ fn concurrent_same_texture_submits_keep_derivation_order() -> Result<()> {
 /// Per-resource serialization must not block disjoint submits.
 #[test]
 fn concurrent_disjoint_texture_submits_still_overlap() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let paused_texture = test_texture(&device)?;
     let other_texture = test_texture(&device)?;
     let write =
@@ -192,8 +192,8 @@ fn derive_after_forget_treats_reused_handle_as_fresh() -> Result<()> {
 #[test]
 fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
     let runtime = (*crate::test_support::mock_runtime()).clone();
-    let (device, queue) = Device::new(runtime.clone())?;
-    let (_device2, queue2) = Device::new(runtime)?;
+    let (device, queue) = Device::new_for_test(runtime.clone())?;
+    let (_device2, queue2) = Device::new_for_test(runtime)?;
     let target = buffer(&device)?;
     let raw = BarrierResource::Buffer(target.raw());
     submit_declared_buffer(&device, &queue, &target, BufferUse::COMPUTE_STORAGE_WRITE)?;
@@ -239,7 +239,7 @@ fn destroy_forgets_tracker_in_all_contexts() -> Result<()> {
 /// Submit retains keepalives through derivation despite user drop.
 #[test]
 fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let target = buffer(&device)?;
     submit_declared_buffer(&device, &queue, &target, BufferUse::COMPUTE_STORAGE_WRITE)?;
     let mut encoder = device.create_command_encoder(None);
@@ -263,7 +263,7 @@ fn submit_after_user_drop_still_derives_needed_barrier() -> Result<()> {
 /// `read_buffer` staging is forgotten when freed.
 #[test]
 fn read_buffer_forgets_freed_staging() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let source = buffer(&device)?;
     let mut out = [0u8; 16];
     queue.read_buffer(&source, 0, &mut out)?;
@@ -281,7 +281,7 @@ fn read_buffer_forgets_freed_staging() -> Result<()> {
 #[test]
 fn render_target_destroy_forgets_color_texture() -> Result<()> {
     use crate::api::RenderTargetDesc;
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
         extent: Extent2D::new(
             crate::types::nonzero_u32::<4>(),

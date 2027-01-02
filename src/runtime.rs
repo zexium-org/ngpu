@@ -16,9 +16,8 @@ pub use adapter::Adapter;
 pub use capabilities::{RuntimeCapabilities, RuntimeFeatures};
 pub use device::Runtime;
 pub use instance::{
-    AdapterInfo, AdapterSelection, BufferHeapStats, DEFAULT_BINDLESS_CAPACITY,
-    DEFAULT_RETAINED_MEMORY_BUDGET, Instance, PowerPreference, RequestAdapterOptions,
-    RuntimeDescriptor, TextureHeapStats, VideoMemoryInfo,
+    AdapterInfo, AdapterSelection, BufferHeapStats, DEFAULT_BINDLESS_CAPACITY, Instance,
+    PowerPreference, RequestAdapterOptions, RuntimeDescriptor, TextureHeapStats, VideoMemoryInfo,
 };
 pub use methods::SlotPolicy;
 pub use partition::ComputePartitionSplit;

@@ -2,9 +2,9 @@ use super::adapter::Adapter;
 #[cfg(any(test, feature = "mock"))]
 use super::adapter::AdapterInner;
 use super::capabilities::RuntimeCapabilities;
-use super::device::Runtime;
 #[cfg(any(test, feature = "mock"))]
-use super::device::{DeviceInner, next_bindless_device_id};
+use super::device::DeviceInner;
+use super::device::Runtime;
 #[cfg(any(test, feature = "mock"))]
 use super::instance::AdapterInfo;
 use super::instance::{BufferHeapStats, TextureHeapStats, VideoMemoryInfo};
@@ -19,7 +19,6 @@ use crate::error::{NgpuError, Result, SlotCategory, SlotExhausted, SlotExhaustio
 use crate::shader_library::ShaderLibrary;
 use crate::slang::{ShaderTarget, SlangCompiler, StructLayout};
 use crate::sync::MutexExt;
-use crate::timeline::SubmissionIndex;
 use crate::types::{BackendType, DeviceType, ResourceCategory};
 use crate::validation_env::Validation;
 use anyhow::Context;
@@ -53,7 +52,7 @@ pub fn run_with_slot_policy<T>(
     mut attempt: impl FnMut() -> anyhow::Result<T>,
     scan_blockers: impl Fn() -> Vec<(ContextHandle, u64)>,
     wait_blockers: impl Fn(&[(ContextHandle, u64)]) -> Result<()>,
-    retry_after: impl Fn(&[(ContextHandle, u64)]) -> Vec<SubmissionIndex<'static>>,
+    retry_after: impl Fn(&[(ContextHandle, u64)]) -> Vec<u64>,
 ) -> Result<T> {
     loop {
         let error = match attempt() {
@@ -139,37 +138,9 @@ impl Runtime {
         trackers.push(Arc::downgrade(tracker));
     }
 
-    pub(crate) fn bindless_device_id(&self) -> u64 {
-        self.inner.bindless_device_id
-    }
-
-    /// Register the lease behind a bindless id for later resolution.
-    pub(crate) fn register_bindless_lease(
-        &self,
-        token: u64,
-        lease: &Arc<dyn std::any::Any + Send + Sync>,
-    ) {
-        let mut leases = self.inner.bindless_leases.lock_unpoisoned();
-        leases.retain(|_, weak| weak.strong_count() > 0);
-        leases.insert(token, Arc::downgrade(lease));
-    }
-
-    /// Resolve a lease token; `None` means expired.
-    pub(crate) fn bindless_lease(
-        &self,
-        token: u64,
-    ) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        let mut leases = self.inner.bindless_leases.lock_unpoisoned();
-        let lease = leases.get(&token).and_then(Weak::upgrade);
-        if lease.is_none() {
-            leases.remove(&token);
-        }
-        lease
-    }
-
     /// Record the resource behind a bindless slot for declare-miss
     /// validation. Callers gate on `Validation::DECLARE`. Slot reuse
-    /// overwrites: a stale non-leased id already references the new resource
+    /// overwrites: a stale id already references the new resource
     /// in the shader, so resolving to it is the accurate answer.
     pub(crate) fn register_bindless_resource(
         &self,
@@ -306,10 +277,7 @@ impl Runtime {
     /// contexts (no frontend id) are omitted: they cannot be named
     /// by a `SubmissionIndex`, and the waiting forms still wait on
     /// the full blocker list.
-    pub(crate) fn slot_retry_after(
-        &self,
-        blockers: &[(ContextHandle, u64)],
-    ) -> Vec<SubmissionIndex<'static>> {
+    pub(crate) fn slot_retry_after(&self, blockers: &[(ContextHandle, u64)]) -> Vec<u64> {
         let contexts = self.inner.frontend_contexts.lock_unpoisoned();
         let mut merged: HashMap<u64, u64> = HashMap::new();
         for &(handle, seq) in blockers {
@@ -324,12 +292,9 @@ impl Runtime {
             }
         }
         drop(contexts);
-        let mut retry: Vec<(u64, u64)> = merged.into_iter().collect();
+        let mut retry: Vec<u64> = merged.into_values().collect();
         retry.sort_unstable();
         retry
-            .into_iter()
-            .map(|(id, seq)| SubmissionIndex::new(id, seq))
-            .collect()
     }
 
     /// Block until every blocker submission retires. Each wait
@@ -461,7 +426,7 @@ impl Runtime {
         caps.compute_partition_split = self.inner.compute_partition_split;
         caps.storage_binding_range = self.inner.storage_binding_range;
         if let Some(page_size) = self.inner.backend.buffer_page_size(self.inner.handle) {
-            caps.buffer_page_size = page_size;
+            caps.buffer_page_size = Some(page_size);
         }
         caps
     }
@@ -642,8 +607,6 @@ impl Runtime {
                 storage_binding_range,
                 submit_locks: Mutex::new(HashMap::new()),
                 usage_trackers: Mutex::new(Vec::new()),
-                bindless_device_id: next_bindless_device_id(),
-                bindless_leases: Mutex::new(HashMap::new()),
                 bindless_resources: Mutex::new(HashMap::new()),
                 frontend_contexts: Mutex::new(HashMap::new()),
             }),

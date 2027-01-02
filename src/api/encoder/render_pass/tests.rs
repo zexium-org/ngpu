@@ -26,8 +26,9 @@ pub(super) fn make_fixture() -> Result<Fixture> {
 }
 
 pub(super) fn make_fixture_with(validation: crate::validation_env::Validation) -> Result<Fixture> {
-    let (device, queue) =
-        Device::new((*crate::test_support::mock_runtime_with_validation(validation)).clone())?;
+    let (device, queue) = Device::new_for_test(
+        (*crate::test_support::mock_runtime_with_validation(validation)).clone(),
+    )?;
     let target = device.create_render_target(&RenderTargetDesc {
         extent: Extent2D::new(
             crate::types::nonzero_u32::<8>(),

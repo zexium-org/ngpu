@@ -1,10 +1,10 @@
 use super::super::Result;
 use super::super::frame::FrameSlice;
 use super::super::pipeline::ComputePipeline;
-use super::super::resource::{BindlessId, Buffer, Texture, TextureLease};
+use super::super::resource::{Buffer, FrameBindlessId, Texture};
 use super::{
-    CommandEncoder, ComputePass, EncoderCapacity, Keepalive, RayTracingPass, declare_miss,
-    declare_miss_message,
+    EncoderCapacity, FrameCommandEncoder, FrameComputePass, FrameRayTracingPass, Keepalive,
+    declare_miss, declare_miss_message,
 };
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand};
 use crate::error::NgpuError;
@@ -13,7 +13,7 @@ use crate::types::ResourceCategory;
 use crate::use_stamp::StampGuard;
 use std::sync::{Arc, OnceLock};
 
-impl<'d> CommandEncoder<'d> {
+impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub(in super::super) fn new(
         runtime: &Runtime,
         label: Option<&str>,
@@ -24,7 +24,6 @@ impl<'d> CommandEncoder<'d> {
             runtime: runtime.clone(),
             commands: Vec::new(),
             keepalive: Vec::new(),
-            leases: Vec::new(),
             stamps: Vec::new(),
             stamp_seen: std::collections::HashSet::new(),
             error: None,
@@ -35,26 +34,7 @@ impl<'d> CommandEncoder<'d> {
                 .contains(crate::validation_env::Validation::DECLARE),
             bound_resources: Vec::new(),
             _brand: super::super::brand::Brand::new(),
-        }
-    }
-
-    /// Erase the device brand: the `'static` form, checked at
-    /// runtime wherever it is used. Recorded commands and leases
-    /// carry over; the lazily created mip pipeline does not.
-    pub fn erase(self) -> CommandEncoder<'static> {
-        CommandEncoder {
-            runtime: self.runtime,
-            commands: self.commands,
-            keepalive: self.keepalive,
-            leases: self.leases,
-            stamps: self.stamps,
-            stamp_seen: self.stamp_seen,
-            error: self.error,
-            mip_pipeline: std::sync::Arc::new(std::sync::OnceLock::new()),
-            declared_uses: self.declared_uses,
-            validate_declares: self.validate_declares,
-            bound_resources: self.bound_resources,
-            _brand: super::super::brand::Brand::new(),
+            _frame: std::marker::PhantomData,
         }
     }
 
@@ -66,8 +46,6 @@ impl<'d> CommandEncoder<'d> {
             .reserve(capacity.commands.saturating_sub(self.commands.len()));
         self.keepalive
             .reserve(capacity.keepalive.saturating_sub(self.keepalive.len()));
-        self.leases
-            .reserve(capacity.leases.saturating_sub(self.leases.len()));
         self.stamps
             .reserve(capacity.stamps.saturating_sub(self.stamps.len()));
         self.stamp_seen
@@ -89,7 +67,6 @@ impl<'d> CommandEncoder<'d> {
         EncoderCapacity {
             commands: self.commands.len(),
             keepalive: self.keepalive.len(),
-            leases: self.leases.len(),
             stamps: self.stamps.len(),
             declared_uses: self.declared_uses.len(),
             bound_resources: self.bound_resources.len(),
@@ -101,7 +78,6 @@ impl<'d> CommandEncoder<'d> {
         EncoderCapacity {
             commands: self.commands.capacity(),
             keepalive: self.keepalive.capacity(),
-            leases: self.leases.capacity(),
             stamps: self.stamps.capacity(),
             declared_uses: self.declared_uses.capacity(),
             bound_resources: self.bound_resources.capacity(),
@@ -115,7 +91,6 @@ impl<'d> CommandEncoder<'d> {
     pub(in super::super) fn reset_for_reuse(&mut self) {
         self.commands.clear();
         self.keepalive.clear();
-        self.leases.clear();
         self.stamps.clear();
         self.stamp_seen.clear();
         self.declared_uses.clear();
@@ -151,11 +126,12 @@ impl<'d> CommandEncoder<'d> {
         self.fail(NgpuError::Validation(message.to_owned()));
     }
 
-    pub(in super::super) fn check_buffer(&mut self, buffer: &Buffer<'d>) -> bool {
-        let outcome = buffer.check_runtime(&self.runtime);
-        if !self.check(outcome) {
-            return false;
-        }
+    /// Record `buffer`'s use stamp. Device identity is proven by
+    /// the brand; no runtime check remains.
+    pub(in super::super) fn check_buffer<K: super::super::resource::BufferKindMarker>(
+        &mut self,
+        buffer: &Buffer<'d, K>,
+    ) -> bool {
         if let Some(guard) = buffer.stamp_guard() {
             self.add_stamp(guard);
         }
@@ -166,28 +142,21 @@ impl<'d> CommandEncoder<'d> {
         &mut self,
         texture: &Texture<'d, K>,
     ) -> bool {
-        let outcome = texture.check_runtime(&self.runtime);
-        if !self.check(outcome) {
-            return false;
-        }
         if let Some(guard) = texture.stamp_guard() {
             self.add_stamp(guard);
         }
         true
     }
 
-    /// Surface image: runtime identity (erased path) plus lease
-    /// held into the recording for submit-time revalidation.
+    /// Surface image: the reference lifetime must be this
+    /// encoder's frame borrow `'f`, so the recording cannot be
+    /// submitted after the frame presents.
     #[cfg(feature = "graphics")]
     pub(in super::super) fn check_surface_texture(
         &mut self,
-        texture: &super::super::SurfaceTexture<'_, 'd>,
+        texture: &'f super::super::SurfaceTexture<'_, 'd>,
     ) -> bool {
-        if !self.check_texture(texture.texture()) {
-            return false;
-        }
-        self.hold_lease(texture.lease());
-        true
+        self.check_texture(texture.texture())
     }
 
     fn add_stamp(&mut self, guard: StampGuard) {
@@ -207,28 +176,25 @@ impl<'d> CommandEncoder<'d> {
         }
     }
 
-    /// Add a lease to submit-time revalidation (deduplicated).
-    pub(in super::super) fn hold_lease(&mut self, lease: Arc<TextureLease>) {
-        if !self.leases.iter().any(|held| Arc::ptr_eq(held, &lease)) {
-            self.leases.push(lease);
-        }
-    }
-
     /// Validate `resources` and record the binding.
     ///
-    /// Foreign-device, kind-mismatched, or expired surface ids are validation errors
-    /// and record nothing. Unknown/out-of-range slots skip kind validation; device and
-    /// expiry are always validated.
+    /// Kind-mismatched ids are validation errors and record
+    /// nothing. Foreign-device and expired-surface ids cannot be
+    /// expressed: brand and frame borrow prove both.
     pub(in super::super) fn validate_bindings(
         &mut self,
-        resources: &[BindlessId<'d>],
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            super::super::resource::AnyCategory,
+            super::super::resource::AnyAccess,
+        >],
         expected: &[Option<(ResourceCategory, crate::types::ResourceAccess)>],
     ) -> bool {
         for (slot, id) in resources.iter().enumerate() {
             let expected = expected.get(slot).copied().flatten();
-            match id.validate(&self.runtime, slot, expected) {
-                Ok(Some(lease)) => self.hold_lease(lease),
-                Ok(None) => {}
+            match id.validate(slot, expected) {
+                Ok(()) => {}
                 Err(error) => {
                     self.fail(error);
                     return false;
@@ -248,7 +214,12 @@ impl<'d> CommandEncoder<'d> {
 
     pub(super) fn bind(
         &mut self,
-        resources: &[BindlessId<'d>],
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            super::super::resource::AnyCategory,
+            super::super::resource::AnyAccess,
+        >],
         words: &[u32],
         expected: &[Option<(ResourceCategory, crate::types::ResourceAccess)>],
     ) {
@@ -269,7 +240,12 @@ impl<'d> CommandEncoder<'d> {
     /// gate on `validate_declares`; samplers/accel resolve to nothing.
     pub(in super::super) fn resolve_bound(
         &self,
-        resources: &[BindlessId<'d>],
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            super::super::resource::AnyCategory,
+            super::super::resource::AnyAccess,
+        >],
     ) -> Vec<BarrierResource> {
         let slots: Vec<_> = resources
             .iter()
@@ -280,7 +256,15 @@ impl<'d> CommandEncoder<'d> {
 
     /// Remember the latest binding set for declare-miss validation.
     /// Words-only binds (push constants) keep the previous set.
-    fn track_bound(&mut self, resources: &[BindlessId<'d>]) {
+    fn track_bound(
+        &mut self,
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            super::super::resource::AnyCategory,
+            super::super::resource::AnyAccess,
+        >],
+    ) {
         if self.validate_declares && !resources.is_empty() {
             self.bound_resources = self.resolve_bound(resources);
         }
@@ -352,9 +336,12 @@ impl<'d> CommandEncoder<'d> {
     ///     drop((first, second));
     /// }
     /// ```
-    pub fn begin_compute_pass(&mut self, label: Option<&str>) -> ComputePass<'_, 'd> {
+    pub fn begin_compute_pass(
+        &mut self,
+        label: Option<&str>,
+    ) -> super::FrameComputePass<'_, 'd, 'f> {
         tracing::trace!(?label, "begin compute pass");
-        ComputePass {
+        FrameComputePass {
             encoder: self,
             expected: Arc::from([]),
             state: std::marker::PhantomData,
@@ -362,9 +349,12 @@ impl<'d> CommandEncoder<'d> {
     }
 
     /// Begin a ray-tracing pass.
-    pub fn begin_ray_tracing_pass(&mut self, label: Option<&str>) -> RayTracingPass<'_, 'd> {
+    pub fn begin_ray_tracing_pass(
+        &mut self,
+        label: Option<&str>,
+    ) -> super::FrameRayTracingPass<'_, 'd, 'f> {
         tracing::trace!(?label, "begin ray tracing pass");
-        RayTracingPass {
+        FrameRayTracingPass {
             encoder: self,
             expected: Arc::from([]),
             state: std::marker::PhantomData,

@@ -44,6 +44,11 @@ fn tid_name() -> String {
     )
 }
 
+/// Bounded diagnostic-log queue: producers `try_send` and drop on
+/// backpressure, so capacity only bounds queued memory (4096
+/// lines) against drop rate under a stalled writer. Heuristic,
+/// unmeasured; correctness never depends on it (this is a trace,
+/// and `NGPU_API_LOG_SYNC=1` bypasses the queue entirely).
 const CHAN_CAP: usize = 4096;
 
 static SENDER: OnceLock<std::sync::mpsc::SyncSender<String>> = OnceLock::new();

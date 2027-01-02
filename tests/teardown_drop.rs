@@ -29,13 +29,13 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 ";
 
 /// Owns the instance so the drop order is explicit in each test.
-struct Rig {
-    device: Device<'static>,
-    queue: Queue<'static>,
+struct Rig<'d> {
+    device: Device<'d>,
+    queue: Queue<'d>,
     instance: Instance,
 }
 
-fn acquire() -> Option<Rig> {
+fn with_rig<R>(f: impl for<'d> FnOnce(Rig<'d>) -> R) -> Option<R> {
     let instance = Instance::new().ok()?;
     let adapter = instance
         .request_adapter(&RequestAdapterOptions::default())
@@ -43,15 +43,17 @@ fn acquire() -> Option<Rig> {
     let runtime = adapter
         .request_runtime(&RuntimeDescriptor::default())
         .ok()?;
-    let (device, queue) = Device::new(runtime).ok()?;
-    Some(Rig {
-        device,
-        queue,
-        instance,
+    Device::with(runtime, |device, queue| {
+        f(Rig {
+            device,
+            queue,
+            instance,
+        })
     })
+    .ok()
 }
 
-fn storage_buffer(device: &Device<'static>, words: u32) -> Result<Buffer<'static>> {
+fn storage_buffer<'d>(device: &Device<'d>, words: u32) -> Result<Buffer<'d>> {
     let values: Vec<u32> = (0..words).collect();
     device.create_buffer_init_sync(&BufferInitDesc {
         label: Some("teardown"),
@@ -64,7 +66,7 @@ fn storage_buffer(device: &Device<'static>, words: u32) -> Result<Buffer<'static
     })
 }
 
-fn doubling_pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static>> {
+fn doubling_pipeline<'d>(device: &Device<'d>) -> Result<ComputePipeline<'d>> {
     let shader = device.create_compute_shader(&ShaderDesc {
         label: Some("double"),
         source: DOUBLE_SHADER,
@@ -76,17 +78,13 @@ fn doubling_pipeline(device: &Device<'static>) -> Result<ComputePipeline<'static
     })
 }
 
-fn read_write_binding(buffer: &Buffer<'static>) -> Result<BindlessId<'static>> {
+fn read_write_binding<'d>(buffer: &Buffer<'d>) -> Result<BindlessId<'d>> {
     buffer
         .bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("storage buffer has no UAV binding".to_string()))
 }
 
-fn dispatch(
-    rig: &Rig,
-    pipeline: &ComputePipeline<'static>,
-    buffer: &Buffer<'static>,
-) -> Result<()> {
+fn dispatch<'d>(rig: &Rig<'d>, pipeline: &ComputePipeline<'d>, buffer: &Buffer<'d>) -> Result<()> {
     let mut encoder = rig.device.create_command_encoder(Some("teardown"));
     {
         let mut pass = encoder.begin_compute_pass(Some("double"));
@@ -112,38 +110,41 @@ fn dispatch(
 #[test]
 fn drop_after_fire_and_forget_submits() -> Result<()> {
     for _ in 0..4 {
-        let Some(rig) = acquire() else {
+        let Some(result) = with_rig(|rig| -> Result<()> {
+            let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
+            let scratch = rig.device.create_buffer(&BufferDesc {
+                label: Some("teardown-scratch"),
+                size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
+                kind: BufferKindDesc::Scattered {
+                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::COPY_SRC,
+            })?;
+            let pipeline = doubling_pipeline(&rig.device)?;
+
+            // Upload (device-queue path on DX12), dispatch (context queue),
+            // clear (device queue again): no fence wait anywhere.
+            let payload: Vec<u32> = (0..4 * GROUP_SIZE).collect();
+            rig.queue
+                .write_buffer_sync(&scratch, 0, bytemuck::cast_slice(&payload))?;
+            dispatch(&rig, &pipeline, &buffer)?;
+            let mut encoder = rig.device.create_command_encoder(Some("teardown-clear"));
+            encoder.clear_buffer(&scratch, 0, None);
+            let _ = rig.queue.submit([encoder.finish()?])?;
+
+            // Resources first, then queue/device/instance, still no wait.
+            drop(pipeline);
+            drop(scratch);
+            drop(buffer);
+            drop(rig.queue);
+            drop(rig.device);
+            drop(rig.instance);
+            Ok(())
+        }) else {
             return Ok(());
         };
-        let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
-        let scratch = rig.device.create_buffer(&BufferDesc {
-            label: Some("teardown-scratch"),
-            size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                placement: MemoryPlacement::DeviceLocal,
-            },
-            usage: BufferUsage::COPY_SRC,
-        })?;
-        let pipeline = doubling_pipeline(&rig.device)?;
-
-        // Upload (device-queue path on DX12), dispatch (context queue),
-        // clear (device queue again): no fence wait anywhere.
-        let payload: Vec<u32> = (0..4 * GROUP_SIZE).collect();
-        rig.queue
-            .write_buffer_sync(&scratch, 0, bytemuck::cast_slice(&payload))?;
-        dispatch(&rig, &pipeline, &buffer)?;
-        let mut encoder = rig.device.create_command_encoder(Some("teardown-clear"));
-        encoder.clear_buffer(&scratch, 0, None);
-        let _ = rig.queue.submit([encoder.finish()?])?;
-
-        // Resources first, then queue/device/instance, still no wait.
-        drop(pipeline);
-        drop(scratch);
-        drop(buffer);
-        drop(rig.queue);
-        drop(rig.device);
-        drop(rig.instance);
+        result?;
     }
     Ok(())
 }
@@ -152,19 +153,20 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
 /// holding unexecuted submissions.
 #[test]
 fn drop_with_deep_submission_backlog() -> Result<()> {
-    let Some(rig) = acquire() else {
-        return Ok(());
-    };
-    let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
-    let pipeline = doubling_pipeline(&rig.device)?;
-    for _ in 0..64 {
-        dispatch(&rig, &pipeline, &buffer)?;
-    }
+    with_rig(|rig| -> Result<()> {
+        let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
+        let pipeline = doubling_pipeline(&rig.device)?;
+        for _ in 0..64 {
+            dispatch(&rig, &pipeline, &buffer)?;
+        }
 
-    drop(pipeline);
-    drop(buffer);
-    drop(rig.queue);
-    drop(rig.device);
-    drop(rig.instance);
+        drop(pipeline);
+        drop(buffer);
+        drop(rig.queue);
+        drop(rig.device);
+        drop(rig.instance);
+        Ok(())
+    })
+    .transpose()?;
     Ok(())
 }

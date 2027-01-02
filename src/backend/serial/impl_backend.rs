@@ -411,7 +411,7 @@ impl GpuBackend for SerialBackend {
         self.lock().max_submission_contexts(device)
     }
 
-    fn buffer_page_size(&self, device: DeviceHandle) -> Option<u64> {
+    fn buffer_page_size(&self, device: DeviceHandle) -> Option<std::num::NonZeroU64> {
         self.lock().buffer_page_size(device)
     }
 

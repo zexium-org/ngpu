@@ -1,7 +1,7 @@
 //! Per-frame linear arena: allocations are subranges of one CPU-writable buffer,
 //! rotated over `frames_in_flight` frames and invalidated together at frame end.
 
-use super::{BindlessId, Buffer, BufferDesc, Device, Queue, Result};
+use super::{BindlessId, Buffer, BufferDesc, Device, FrameCommandEncoder, Queue, Result};
 use crate::error::NgpuError;
 use crate::frame_arena::{ArenaAlign, ArenaError, ArenaRange, FrameRing, RingError};
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
@@ -222,19 +222,44 @@ impl<'d> FrameSlice<'_, 'd> {
         self.range.len
     }
 
-    /// Write `data` at the start of the slice.
-    ///
-    /// # Errors
-    /// `data` exceeds the slice or the backend write fails.
-    pub fn write(&self, data: &[u8]) -> Result<()> {
+    fn check_write_len(&self, data: &[u8]) -> Result<()> {
         let fits = u32::try_from(data.len()).is_ok_and(|len| len <= self.range.len);
-        if !fits {
-            return Err(NgpuError::Validation(format!(
+        if fits {
+            Ok(())
+        } else {
+            Err(NgpuError::Validation(format!(
                 "write of {} bytes exceeds frame slice of {} bytes",
                 data.len(),
                 self.range.len
-            )));
+            )))
         }
+    }
+
+    /// Record a write of `data` at the start of the slice into
+    /// `encoder`, batched with the submission that reads it: no
+    /// submit/wait. The recording holds the frame stamp, so the
+    /// slot is not recycled until that submission retires. The
+    /// arena buffer is host-mapped, so the usual caller
+    /// synchronization caveat applies: no in-flight or
+    /// earlier-recorded work may read the written range (the frame
+    /// ring's slot rotation is what normally guarantees this).
+    ///
+    /// # Errors
+    /// `data` exceeds the slice (nothing is recorded then).
+    pub fn write(&self, encoder: &mut FrameCommandEncoder<'d, '_>, data: &[u8]) -> Result<()> {
+        self.check_write_len(data)?;
+        encoder.use_frame_slice(self);
+        encoder.write_buffer(self.buffer, u64::from(self.range.offset), data);
+        Ok(())
+    }
+
+    /// [`Self::write`] blocking until the copy completes (one
+    /// submit + wait). Prefer recording into the reading submission.
+    ///
+    /// # Errors
+    /// `data` exceeds the slice or the backend write fails.
+    pub fn write_sync(&self, data: &[u8]) -> Result<()> {
+        self.check_write_len(data)?;
         self.queue
             .write_buffer_sync(self.buffer, u64::from(self.range.offset), data)
     }
@@ -270,7 +295,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> (Device<'static>, Queue<'static>) {
-        Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+        Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
     }
 
     fn desc(capacity: u32, frames_in_flight: u32) -> FrameArenaDesc<'static> {
@@ -320,8 +345,10 @@ mod tests {
         let mut arena = FrameArena::new(&device, &desc(64, 1)).unwrap();
         let scope = arena.begin(&queue).unwrap();
         let slice = scope.alloc(8, ArenaUsage::Storage).unwrap();
-        assert!(slice.write(&[0; 9]).is_err());
-        assert!(slice.write(&[1; 8]).is_ok());
+        let mut encoder = device.create_command_encoder(Some("frame_write"));
+        assert!(slice.write(&mut encoder, &[0; 9]).is_err());
+        assert!(slice.write(&mut encoder, &[1; 8]).is_ok());
+        assert!(slice.write_sync(&[0; 9]).is_err());
     }
 
     #[test]

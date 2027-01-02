@@ -44,6 +44,13 @@ pub(super) struct CreateDeviceParams<'a> {
 
 #[expect(clippy::too_many_lines)]
 pub(super) fn create_device(params: CreateDeviceParams<'_>) -> Result<sys::Device> {
+    // Bounded retry heuristic for `ERROR_INITIALIZATION_FAILED`
+    // only (every other error fails immediately): 6 attempts with
+    // 150ms-step backoff bounds the added startup latency at
+    // 2.25s of sleep. The count is not derived from a driver
+    // guarantee and correctness does not depend on it; it only
+    // trades startup latency against riding out a transient
+    // initialization failure.
     const ATTEMPTS: u32 = 6;
     let CreateDeviceParams {
         dev_major,

@@ -1,4 +1,3 @@
-use crate::timeline::SubmissionIndex;
 use std::time::Duration;
 
 /// Bindless slot allocator identity for [`SlotExhausted`].
@@ -43,10 +42,13 @@ impl SlotCategory {
 /// Descriptor-slot exhaustion.
 ///
 /// Every slot in `category` is live or
-/// awaiting GPU retirement. `retry_after` lists submissions whose
-/// retirement may free slots (wait for all of them, then retry);
+/// awaiting GPU retirement. `retry_after` lists timeline values
+/// whose retirement may free slots (wait for the queue to drain
+/// past them, e.g. `Queue::poll(Maintain::Wait)`, then retry);
 /// empty means in-flight retirement cannot free enough slots, so
-/// only destroying live resources helps.
+/// only destroying live resources helps. Values are unbranded
+/// because errors cross the brand closure; they are hints, not
+/// waitable indices.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "bindless {category} slots exhausted (needed {needed}); {}",
@@ -61,7 +63,7 @@ pub struct SlotExhausted {
     pub category: SlotCategory,
     /// Slots the failed creation needed in `category`.
     pub needed: u32,
-    pub retry_after: Vec<SubmissionIndex<'static>>,
+    pub retry_after: Vec<u64>,
 }
 
 /// Internal exhaustion marker carried through backend `anyhow` chains.

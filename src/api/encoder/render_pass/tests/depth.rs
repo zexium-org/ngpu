@@ -19,7 +19,7 @@ fn depth_fixture() -> Result<(
     RenderPipeline<'static>,
     RenderPipeline<'static>,
 )> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let target = device.create_render_target(&RenderTargetDesc {
         extent: Extent2D::new(
             crate::types::nonzero_u32::<8>(),

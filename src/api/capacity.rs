@@ -517,7 +517,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> (Device<'static>, Queue<'static>) {
-        Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+        Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
     }
 
     fn desc(len: u64, growth: GrowthPolicy) -> CapacityBufferDesc<'static> {

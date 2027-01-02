@@ -51,42 +51,46 @@ fn fullscreen_quad(z: f32, [r, g, b]: [f32; 3]) -> [DepthVertex; 6] {
     [tl, bl, br, tl, br, tr]
 }
 
-struct Gpu {
-    device: Device<'static>,
-    queue: Queue<'static>,
-    output: Output<'static>,
-    pipeline: RenderPipeline<'static>,
-    warm: Buffer<'static>,
-    cool: Buffer<'static>,
+struct Gpu<'d> {
+    device: Device<'d>,
+    queue: Queue<'d>,
+    output: Output<'static, 'd>,
+    pipeline: RenderPipeline<'d>,
+    warm: Buffer<'d>,
+    cool: Buffer<'d>,
 }
 
-struct App {
-    instance: Instance,
-    gpu: Option<Gpu>,
+struct App<'d> {
+    gpu: Option<Gpu<'d>>,
     window: Option<Arc<Window>>,
     frame_count: u32,
     phase: f32,
     start_time: Instant,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    _instance: Instance,
 }
 
-impl App {
-    fn new() -> ngpu::api::Result<Self> {
-        Ok(Self {
-            instance: Instance::new()?,
+impl<'d> App<'d> {
+    fn new(instance: Instance, device: Device<'d>, queue: Queue<'d>) -> Self {
+        Self {
             gpu: None,
             window: None,
             frame_count: 0,
             phase: 0.0,
             start_time: Instant::now(),
-        })
+            device,
+            queue,
+            _instance: instance,
+        }
     }
 
     fn quad_buffer(
-        device: &Device<'static>,
+        device: &Device<'d>,
         label: &str,
         z: f32,
         color: [f32; 3],
-    ) -> ngpu::api::Result<Buffer<'static>> {
+    ) -> ngpu::api::Result<Buffer<'d>> {
         device.create_buffer_init_sync(&BufferInitDesc {
             label: Some(label),
             contents: &DepthVertex::gpu_encode_slice(&fullscreen_quad(z, color)),
@@ -101,11 +105,8 @@ impl App {
     }
 
     fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
-        let runtime = self
-            .instance
-            .request_adapter(&RequestAdapterOptions::default())?
-            .request_runtime(&RuntimeDescriptor::default())?;
-        let (device, queue) = Device::new(runtime)?;
+        let device = self.device.clone();
+        let queue = self.queue.clone();
         let output = match window {
             Some(window) => Output::window(&device, &queue, leak_window(window))?,
             None => Output::capture(&device, &queue)?,
@@ -204,7 +205,7 @@ impl App {
                 );
             }
         }
-        let _ = gpu.output.present(&gpu.queue, encoder)?;
+        let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;
         self.frame_count += 1;
         self.phase += PHASE_STEP;
         Ok(())
@@ -228,13 +229,13 @@ impl App {
     }
 }
 
-impl Drop for App {
+impl Drop for App<'_> {
     fn drop(&mut self) {
         report_average_fps(self.frame_count, self.start_time);
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -289,22 +290,26 @@ impl ApplicationHandler for App {
 fn main() -> ngpu::api::Result<()> {
     init_tracing();
 
-    if capture_requested() {
-        let mut app = App::new()?;
-        app.init_gpu(None)?;
-        while !app.capture_done() {
-            app.render_frame()?;
+    let instance = Instance::new()?;
+    let runtime = instance
+        .request_adapter(&RequestAdapterOptions::default())?
+        .request_runtime(&RuntimeDescriptor::default())?;
+    Device::with(runtime, |device, queue| {
+        let mut app = App::new(instance, device, queue);
+        if capture_requested() {
+            app.init_gpu(None)?;
+            while !app.capture_done() {
+                app.render_frame()?;
+            }
+        } else {
+            println!("Ngpu Depth Quads Example");
+            println!("Press Escape or close window to exit.\n");
+            let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
+            event_loop.set_control_flow(ControlFlow::Poll);
+            event_loop
+                .run_app(&mut app)
+                .map_err(std::io::Error::other)?;
         }
-        return Ok(());
-    }
-
-    println!("Ngpu Depth Quads Example");
-    println!("Press Escape or close window to exit.\n");
-
-    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop
-        .run_app(&mut App::new()?)
-        .map_err(std::io::Error::other)?;
-    Ok(())
+        Ok(())
+    })?
 }

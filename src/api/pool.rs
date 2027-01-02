@@ -264,7 +264,7 @@ mod tests {
     use crate::types::{Extent2D, MipLevels, SampledFormat, TextureFlags, TextureKindDesc};
 
     fn fixture() -> (Device<'static>, Queue<'static>) {
-        Device::new((*crate::test_support::mock_runtime()).clone()).expect("mock device")
+        Device::new_for_test((*crate::test_support::mock_runtime()).clone()).expect("mock device")
     }
 
     fn desc(width: u32) -> TextureDesc<'static> {

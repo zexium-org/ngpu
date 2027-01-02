@@ -1,8 +1,10 @@
 //! The sole public ngpu API: a thin, explicit, `wgpu`-style layer.
 //!
 //! Recording preserves order with no DAG analysis or barrier inference.
-//! [`BindlessId`]s bind via `set_bindings`, which validates kind, device,
-//! and surface lease generation; [`BindlessId::get`] is the raw escape.
+//! [`BindlessId`]s bind via `set_bindings`, which validates kind;
+//! device identity and surface-frame lifetime are proven by the
+//! brand and borrow, never checked at runtime. [`BindlessId::get`]
+//! is the raw escape.
 
 pub mod brand;
 mod capacity;
@@ -52,9 +54,8 @@ pub use crate::error::{BackendErrorSource, NgpuError, SlotCategory, SlotExhauste
 pub use crate::rt_pipeline::RayTracingPipelineDesc;
 pub use crate::runtime::{
     Adapter, AdapterInfo, AdapterSelection, BufferHeapStats, ComputePartitionSplit,
-    DEFAULT_BINDLESS_CAPACITY, DEFAULT_RETAINED_MEMORY_BUDGET, Instance, PowerPreference,
-    RequestAdapterOptions, Runtime, RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures,
-    TextureHeapStats, VideoMemoryInfo,
+    DEFAULT_BINDLESS_CAPACITY, Instance, PowerPreference, RequestAdapterOptions, Runtime,
+    RuntimeCapabilities, RuntimeDescriptor, RuntimeFeatures, TextureHeapStats, VideoMemoryInfo,
 };
 pub use crate::shader::{
     AmplificationStage, ClosestHitStage, ComputeStage, FragmentStage, MeshStage, MissStage,
@@ -75,28 +76,31 @@ pub use crate::types::*;
 pub use crate::validation_env::Validation;
 
 pub use brand::{
-    AccelCap, ExternalTextureCap, MeshShadersCap, RayQueryCap, RayTracingPipelinesCap,
+    AccelCap, AmplificationCap, ExternalTextureCap, MeshShadersCap, RayQueryCap,
+    RayTracingPipelinesCap,
 };
 pub use capacity::{
     BufferPool, BufferPoolStats, CapacityBuffer, CapacityBufferDesc, GrowthPolicy, PooledBuffer,
 };
 pub use device::{Device, UploadBatch};
+pub(crate) use encoder::Keepalive;
 pub use encoder::{
     AccelBuild, BlasGeometry, Bound, BoundPipeline, BufferUse, CommandBuffer, CommandEncoder,
-    ComputePass, Mesh, NoPipeline, Raster, RayTracingPass, ResourceBarrier, ResourceUse,
-    TextureCopyRegion, TextureUse,
+    ComputePass, FrameCommandBuffer, FrameCommandEncoder, FrameComputePass, FrameRayTracingPass,
+    Mesh, NoPipeline, Raster, RayTracingPass, ResourceBarrier, ResourceUse, TextureCopyRegion,
+    TextureUse,
 };
 #[cfg(feature = "graphics")]
-pub use encoder::{ColorAttachment, RenderPass, RenderPassDesc};
+pub use encoder::{ColorAttachment, FrameRenderPass, RenderPass, RenderPassDesc};
 pub use encoder_pool::{
     BindingSet, EncoderPool, EncoderPoolBudget, EncoderPoolStats, PooledEncoder,
 };
 pub use frame::{ArenaUsage, FrameArena, FrameArenaDesc, FrameScope, FrameSlice};
 #[cfg(feature = "graphics")]
 pub use pipeline::{
-    AttachmentSpec, MeshPipeline, MeshPipelineDesc, PassProof, RenderPipeline, RenderPipelineDesc,
-    RenderPipelineDescN, RenderPipelineN, RenderTarget, RenderTargetDesc, RenderTargetDescN,
-    RenderTargetN,
+    AttachmentSpec, MeshPipeline, MeshPipelineDesc, PassProof, ProvenScissor, RenderPipeline,
+    RenderPipelineDesc, RenderPipelineDescN, RenderPipelineN, RenderTarget, RenderTargetDesc,
+    RenderTargetDescN, RenderTargetN,
 };
 pub use pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 pub use pipeline_cache::{PipelineCache, PipelineCacheStats};
@@ -110,9 +114,9 @@ pub(crate) use resource::backend_of;
 pub use resource::{
     AccelCategory, AccessMarker, AnyAccess, AnyBufferKind, AnyCategory, AnyTextureKind, BindlessId,
     BroadcastCategory, BroadcastKind, Buffer, BufferDesc, BufferInitDesc, BufferKindMarker,
-    CategoryMarker, DirectInterpolatedKind, DirectKind, InterpolatedKind, ReadAccess,
-    ReadWriteAccess, Sampler, SamplerCategory, ScatteredCategory, ScatteredKind, ShaderDesc,
-    StorageImageCategory, Texture, TextureCategory, TextureDataLayout, TextureDesc,
+    CategoryMarker, DirectInterpolatedKind, DirectKind, FrameBindlessId, InterpolatedKind,
+    ReadAccess, ReadWriteAccess, Sampler, SamplerCategory, ScatteredCategory, ScatteredKind,
+    ShaderDesc, StorageImageCategory, Texture, TextureCategory, TextureDataLayout, TextureDesc,
     TextureKindMarker, WriteAccess,
 };
 pub use signature::{AnySignature, PipelineSignature};

@@ -3,7 +3,6 @@ use super::super::super::pipeline::ComputePipelineDesc;
 use super::super::super::resource::TextureDataLayout;
 use super::super::*;
 use super::{buffer, device, mip_texture};
-use crate::api::Device;
 use crate::backend::{GpuCommand, GraphCommand};
 use crate::types::{MipLevels, ResourceAccess, SampledFormat, StorageFormat, TextureKindDesc};
 
@@ -64,28 +63,6 @@ fn clear_buffer_records_and_validates() -> Result<()> {
         invalid.clear_buffer(&a, offset, size);
         assert!(invalid.finish().is_err(), "offset {offset} size {size:?}");
     }
-    Ok(())
-}
-
-#[test]
-fn rejects_resources_and_submission_indices_from_another_device() -> Result<()> {
-    let (device_a, queue_a) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-    let (device_b, queue_b) = Device::new((*crate::test_support::mock_runtime()).clone())?;
-    let buffer_a = buffer(&device_a, 64)?;
-    let buffer_b = buffer(&device_b, 64)?;
-
-    assert!(queue_b.write_buffer_sync(&buffer_a, 0, &[0; 4]).is_err());
-    let mut encoder = device_b.create_command_encoder(None);
-    encoder.copy_buffer_to_buffer(&buffer_a, 0, &buffer_b, 0, 64);
-    assert!(encoder.finish().is_err());
-
-    let index = queue_a.submit([])?;
-    assert!(!queue_b.is_complete(index));
-    assert!(
-        queue_b
-            .poll(crate::api::Maintain::WaitForSubmission(index))
-            .is_err()
-    );
     Ok(())
 }
 

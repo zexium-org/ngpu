@@ -1,13 +1,13 @@
 //! Pipeline binding signatures (stage 8).
 //!
 //! A signature is a tuple of typed [`BindlessId`]s, e.g.
-//! `(BindlessId<'static, ScatteredCategory, ReadWriteAccess>,
-//! BindlessId<'static, BroadcastCategory, ReadAccess>)`. Creation checks the
+//! `(BindlessId<'d, ScatteredCategory, ReadWriteAccess>,
+//! BindlessId<'d, BroadcastCategory, ReadAccess>)`. Creation checks the
 //! signature once against the shader's declared slots and bakes the
-//! proof into [`ComputePipeline<'static, Sig>`](super::ComputePipeline);
+//! proof into [`ComputePipeline<'d, Sig>`](super::ComputePipeline);
 //! typed `set_bindings` then records without category/access
-//! branches. Device identity is proven by the brand `'d`;
-//! surface-lease expiry remains a runtime fact, still validated. `AnySignature` is the
+//! branches. Device identity is proven by the brand `'d`, and
+//! surface ids carry their frame borrow in the type. `AnySignature` is the
 //! erased form: slots are validated at record time as before.
 
 use super::resource::{AccessMarker, BindlessId, CategoryMarker};

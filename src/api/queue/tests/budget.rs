@@ -56,7 +56,7 @@ fn budget(max_submissions: u32, max_bytes: Option<u64>) -> InFlightBudget {
 /// paused submission retires, retrying with them succeeds.
 #[test]
 fn try_submit_would_block_returns_buffers_for_retry() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     queue.set_in_flight_budget(Some(budget(1, None)));
     let first_texture = test_texture(&device)?;
     let second_texture = test_texture(&device)?;
@@ -97,7 +97,7 @@ fn try_submit_would_block_returns_buffers_for_retry() -> Result<()> {
 /// Blocking `submit` waits out the budget instead of failing.
 #[test]
 fn submit_waits_for_in_flight_budget() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     queue.set_in_flight_budget(Some(budget(1, None)));
     let first_texture = test_texture(&device)?;
     let second_texture = test_texture(&device)?;
@@ -142,7 +142,7 @@ fn submit_waits_for_in_flight_budget() -> Result<()> {
 /// submission is admitted alone, but a second payload blocks.
 #[test]
 fn try_submit_payload_bytes_count_against_budget() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     queue.set_in_flight_budget(Some(budget(16, Some(8))));
     let target = buffer(&device)?;
     let write =
@@ -180,7 +180,7 @@ fn try_submit_payload_bytes_count_against_budget() -> Result<()> {
 /// it reports zero, and a zero retained budget does not stall submit.
 #[test]
 fn retained_pressure_query_and_zero_budget() -> Result<()> {
-    let (device, queue) = Device::new((*crate::test_support::mock_runtime()).clone())?;
+    let (device, queue) = Device::new_for_test((*crate::test_support::mock_runtime()).clone())?;
     let pressure = queue.retained_pressure();
     assert_eq!(pressure.pending_count, 0);
     assert_eq!(pressure.pending_bytes, 0);

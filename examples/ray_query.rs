@@ -78,54 +78,71 @@ const INITIAL_HEIGHT: u32 = 600;
 fn main() -> Result<()> {
     init_tracing();
 
-    if capture_requested() {
-        let mut app = App::default();
-        let state = app.init(None)?;
-        while !state.output.finished() {
-            state.render_frame()?;
+    let instance = Instance::new()?;
+    let runtime = instance
+        .request_adapter(&RequestAdapterOptions::default())?
+        .request_runtime(&RuntimeDescriptor::default())?;
+    Device::with(runtime, |device, queue| {
+        let mut app = App::new(instance, device, queue);
+        if capture_requested() {
+            let state = app.init(None)?;
+            while !state.output.finished() {
+                state.render_frame()?;
+            }
+        } else {
+            println!("Ngpu — Compute Ray Query");
+            println!("=========================");
+            println!("Press Escape to exit\n");
+
+            let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
+            event_loop.set_control_flow(ControlFlow::Poll);
+            event_loop
+                .run_app(&mut app)
+                .map_err(std::io::Error::other)?;
         }
-        return Ok(());
+        Ok(())
+    })?
+}
+
+struct App<'d> {
+    state: Option<RenderState<'d>>,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    _instance: Instance,
+}
+
+impl<'d> App<'d> {
+    const fn new(instance: Instance, device: Device<'d>, queue: Queue<'d>) -> Self {
+        Self {
+            state: None,
+            device,
+            queue,
+            _instance: instance,
+        }
     }
-
-    println!("Ngpu — Compute Ray Query");
-    println!("=========================");
-    println!("Press Escape to exit\n");
-
-    let event_loop = EventLoop::new().map_err(std::io::Error::other)?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::default();
-    event_loop
-        .run_app(&mut app)
-        .map_err(std::io::Error::other)?;
-    Ok(())
 }
 
-#[derive(Default)]
-struct App {
-    state: Option<RenderState>,
-}
-
-struct RenderState {
+struct RenderState<'d> {
     window: Option<Arc<Window>>,
-    device: Device<'static>,
-    queue: Queue<'static>,
-    output: Output<'static>,
-    pipeline: ComputePipeline<'static>,
-    scratch: Texture<'static>,
-    uniform_buffer: Buffer<'static>,
-    _blas: AccelerationStructure<'static>,
-    _tlas: AccelerationStructure<'static>,
-    tlas_id: BindlessId<'static>,
-    last_submission: Option<SubmissionIndex<'static>>,
+    device: Device<'d>,
+    queue: Queue<'d>,
+    output: Output<'static, 'd>,
+    pipeline: ComputePipeline<'d>,
+    scratch: Texture<'d>,
+    uniform_buffer: Buffer<'d>,
+    _blas: AccelerationStructure<'d>,
+    _tlas: AccelerationStructure<'d>,
+    tlas_id: BindlessId<'d>,
+    last_submission: Option<SubmissionIndex<'d>>,
     start_time: Instant,
     frame_count: u32,
 }
 
-fn binding(id: Option<BindlessId<'static>>, what: &str) -> Result<BindlessId<'static>> {
+fn binding<'d>(id: Option<BindlessId<'d>>, what: &str) -> Result<BindlessId<'d>> {
     id.ok_or_else(|| NgpuError::Validation(format!("{what} has no binding")))
 }
 
-fn create_scratch(device: &Device<'static>, output: &Output) -> Result<Texture<'static>> {
+fn create_scratch<'d>(device: &Device<'d>, output: &Output<'_, 'd>) -> Result<Texture<'d>> {
     let (width, height) = output.size();
     device.create_texture(&TextureDesc {
         label: Some("ray_query_output"),
@@ -145,17 +162,16 @@ fn create_scratch(device: &Device<'static>, output: &Output) -> Result<Texture<'
     })
 }
 
-impl App {
-    fn init(&mut self, window: Option<Arc<Window>>) -> Result<&mut RenderState> {
-        let runtime = Instance::new()?
-            .request_adapter(&RequestAdapterOptions::default())?
-            .request_runtime(&RuntimeDescriptor::default())?;
-        let (device, queue) = Device::new(runtime)?;
+impl<'d> App<'d> {
+    fn init(&mut self, window: Option<Arc<Window>>) -> Result<&mut RenderState<'d>> {
+        let device = self.device.clone();
+        let queue = self.queue.clone();
         let Some(accel) = device.require_ray_query() else {
             println!("skip: ray query is unsupported on this adapter");
             std::process::exit(0);
         };
-        let accel: ngpu::api::AccelCap<'static> = accel.into();
+        let ray_query_cap = accel;
+        let accel: ngpu::api::AccelCap<'d> = accel.into();
         let output = match &window {
             Some(window) => Output::window(&device, &queue, leak_window(window.clone()))?,
             None => Output::capture(&device, &queue)?,
@@ -166,10 +182,13 @@ impl App {
             source: RAY_SHADER,
             gpu_types: &[Uniforms::GPU_TYPE],
         })?;
-        let pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
-            label: Some("ray_query"),
-            shader: &shader,
-        })?;
+        let pipeline = device.create_ray_query_compute_pipeline(
+            ray_query_cap,
+            &ComputePipelineDesc {
+                label: Some("ray_query"),
+                shader: &shader,
+            },
+        )?;
 
         let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
         let verts = device.create_buffer_init_sync(&BufferInitDesc {
@@ -245,7 +264,7 @@ impl App {
     }
 }
 
-impl RenderState {
+impl RenderState<'_> {
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         self.output.resize(&self.device, width, height)?;
         self.scratch = create_scratch(&self.device, &self.output)?;
@@ -308,22 +327,22 @@ impl RenderState {
             before: TextureUse::COMPUTE_STORAGE_WRITE,
             after: TextureUse::COPY_READ,
         }]);
-        self.last_submission = Some(self.output.present_texture(
-            &self.queue,
-            encoder,
-            &self.scratch,
-        )?);
+        self.last_submission =
+            Some(
+                self.output
+                    .present_texture(&self.device, &self.queue, encoder, &self.scratch)?,
+            );
         Ok(())
     }
 }
 
-impl Drop for RenderState {
+impl Drop for RenderState<'_> {
     fn drop(&mut self) {
         report_average_fps(self.frame_count, self.start_time);
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
             return;

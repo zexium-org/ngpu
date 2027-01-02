@@ -1,8 +1,8 @@
 use super::super::Result;
 use super::super::queue::SubmissionIndex;
 use super::super::resource::{
-    BindlessId, DirectKind, ReadWriteAccess, StorageImageCategory, Texture, TextureLease,
-    WriteAccess, backend_of,
+    AnyAccess, AnyCategory, DirectKind, FrameBindlessId, ReadWriteAccess, StorageImageCategory,
+    Texture, WriteAccess, backend_of,
 };
 use super::handle::Surface;
 use super::inner::SurfaceInner;
@@ -10,30 +10,29 @@ use crate::backend::{BarrierResource, FrameToken};
 use crate::error::NgpuError;
 use crate::sync::MutexExt;
 use std::marker::PhantomData;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// Swapchain image of one acquired frame.
 ///
-/// Deliberately not `Clone` and with no `Texture` escape: the image
-/// cannot outlive its frame through this type, so no lease check is
-/// needed while the frame is alive. Two escapes remain, both
-/// lease-checked at record/submit time: [`Self::bindless_id`] (the
-/// id expires with the frame) and a recorded
-/// [`CommandBuffer`](super::super::CommandBuffer) submitted after
-/// present (its held lease is revalidated at submit).
+/// Deliberately not `Clone` and with no `Texture` escape. The two
+/// former lease escapes are closed by lifetimes instead:
+/// [`Self::bindless_id`] carries the borrow of this texture, so it
+/// can only be recorded into a frame-borrowed encoder, and that
+/// encoder's [`CommandBuffer`](super::super::CommandBuffer) must
+/// be submitted before the frame can present (presenting moves
+/// the frame while the borrow is live). No lease, generation, or
+/// expiry check remains.
 ///
-/// `'f` is the frame borrow; `'d` is the device brand.
+/// `'f` is the surface borrow; `'d` is the device brand.
 pub struct SurfaceTexture<'f, 'd> {
     texture: Texture<'d, DirectKind>,
-    lease: Arc<TextureLease>,
     _frame: PhantomData<&'f ()>,
 }
 
 impl<'d> SurfaceTexture<'_, 'd> {
-    pub(super) const fn new(texture: Texture<'d, DirectKind>, lease: Arc<TextureLease>) -> Self {
+    pub(super) const fn new(texture: Texture<'d, DirectKind>) -> Self {
         Self {
             texture,
-            lease,
             _frame: PhantomData,
         }
     }
@@ -45,10 +44,6 @@ impl<'d> SurfaceTexture<'_, 'd> {
 
     pub(in super::super) const fn texture(&self) -> &Texture<'d, DirectKind> {
         &self.texture
-    }
-
-    pub(in super::super) fn lease(&self) -> Arc<TextureLease> {
-        Arc::clone(&self.lease)
     }
 
     #[must_use]
@@ -81,18 +76,19 @@ impl<'d> SurfaceTexture<'_, 'd> {
         self.texture.flags()
     }
 
-    /// Bindless id for `access` at `mip_level`; `None` if invalid
-    /// or the frame already presented. The id carries the frame
-    /// lease: using it after present is a record/submit-time
-    /// validation error, never a silent alias of the next frame.
+    /// Bindless id for `access` at `mip_level`; `None` if invalid.
+    /// The id carries the borrow of this texture: it can only be
+    /// recorded into an encoder from
+    /// [`SurfaceFrame::create_encoder`], and that recording must
+    /// submit before present. Using it after present does not
+    /// compile, so it can never alias the next frame.
     #[must_use]
     pub fn bindless_id(
         &self,
         access: crate::types::ResourceAccess,
         mip_level: u32,
-    ) -> Option<BindlessId<'d>> {
-        self.texture
-            .bindless_id_leased(access, mip_level, Some(&self.lease))
+    ) -> Option<FrameBindlessId<'d, '_, AnyCategory, AnyAccess>> {
+        self.texture.bindless_id_frame(access, mip_level)
     }
 
     /// Storage UAV write id for `mip_level`.
@@ -100,9 +96,9 @@ impl<'d> SurfaceTexture<'_, 'd> {
     pub fn write_id(
         &self,
         mip_level: u32,
-    ) -> Option<BindlessId<'d, StorageImageCategory, WriteAccess>> {
+    ) -> Option<FrameBindlessId<'d, '_, StorageImageCategory, WriteAccess>> {
         self.bindless_id(crate::types::ResourceAccess::Write, mip_level)
-            .map(BindlessId::retype)
+            .map(FrameBindlessId::retype)
     }
 
     /// Storage UAV read-write id for `mip_level`.
@@ -110,9 +106,9 @@ impl<'d> SurfaceTexture<'_, 'd> {
     pub fn read_write_id(
         &self,
         mip_level: u32,
-    ) -> Option<BindlessId<'d, StorageImageCategory, ReadWriteAccess>> {
+    ) -> Option<FrameBindlessId<'d, '_, StorageImageCategory, ReadWriteAccess>> {
         self.bindless_id(crate::types::ResourceAccess::ReadWrite, mip_level)
-            .map(BindlessId::retype)
+            .map(FrameBindlessId::retype)
     }
 }
 
@@ -146,6 +142,57 @@ impl<'d> SurfaceFrame<'_, '_, 'd> {
         &self.texture
     }
 
+    /// Create an encoder borrowing this frame: the only encoder
+    /// that can record this frame's surface image (bindless ids,
+    /// barriers, declared uses, copies). Its command buffer must
+    /// be submitted before [`Self::present`], because presenting
+    /// moves the frame while the borrow is live. Ordinary
+    /// encoders from `Device::create_command_encoder` cannot
+    /// record surface work at all:
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::{CommandEncoder, SurfaceTexture, TextureUse};
+    /// fn ordinary<'d>(
+    ///     encoder: &mut CommandEncoder<'d>,
+    ///     texture: &SurfaceTexture<'_, 'd>,
+    /// ) {
+    ///     encoder.barrier_surface(
+    ///         texture,
+    ///         TextureUse::COMPUTE_STORAGE_WRITE,
+    ///         TextureUse::COMPUTE_SHADER_READ,
+    ///     );
+    /// }
+    /// ```
+    ///
+    /// Presenting before submitting a frame recording does not
+    /// compile:
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::{Device, SurfaceFrame};
+    /// fn early<'d>(frame: SurfaceFrame<'_, '_, 'd>, device: &Device<'d>) {
+    ///     let encoder = frame.create_encoder(device);
+    ///     let buffer = encoder.finish().unwrap();
+    ///     let _ = frame.present(None);
+    ///     drop(buffer);
+    /// }
+    /// ```
+    ///
+    /// A surface bindless id cannot be stored as an ordinary
+    /// (frame-less) id for use after present:
+    ///
+    /// ```compile_fail
+    /// use ngpu::api::{BindlessId, ResourceAccess, SurfaceFrame};
+    /// fn stash<'d>(frame: &SurfaceFrame<'_, '_, 'd>) -> BindlessId<'d> {
+    ///     frame.texture().bindless_id(ResourceAccess::Write, 0).unwrap()
+    /// }
+    /// ```
+    pub fn create_encoder(
+        &self,
+        device: &super::super::Device<'d>,
+    ) -> super::super::FrameCommandEncoder<'d, '_> {
+        device.create_command_encoder_for_frame()
+    }
+
     /// Present. `after` is the last submission containing this frame's
     /// rendering; `None` submits a frame-closing submission.
     ///
@@ -165,48 +212,25 @@ impl<'d> SurfaceFrame<'_, '_, 'd> {
     /// ```
     ///
     /// # Errors
-    /// Copy or present fails, or `after` belongs to a different queue. On a
-    /// backend failure the acquired image is returned (discard present)
-    /// before the error is reported, so the next `begin_frame` can proceed.
-    /// A wrong-queue `after` leaves the frame unpresented, so dropping it
-    /// presents implicitly with no `after`.
+    /// Copy or present fails. On a backend failure the acquired
+    /// image is returned (discard present) before the error is
+    /// reported, so the next `begin_frame` can proceed. An `after`
+    /// from another queue cannot be expressed: the brand proves
+    /// identity.
     pub fn present(mut self, after: Option<SubmissionIndex<'d>>) -> Result<SubmissionIndex<'d>> {
         self.present_inner(after)
     }
 
     fn present_inner(&mut self, after: Option<SubmissionIndex<'d>>) -> Result<SubmissionIndex<'d>> {
-        // Queue validation first: on failure the frame stays unpresented
-        // and drop presents it implicitly instead of stranding the image.
-        if let Some(index) = after
-            && !index.belongs_to(self.inner.context.id())
-        {
-            return Err(NgpuError::Validation(
-                "submission index belongs to a different queue".to_owned(),
-            ));
-        }
         self.presented = true;
         // Retained-budget relief is flush-only here: present must not
         // wait, and the lifecycle lock below must never be held across
         // a wait. The waiting form runs at `Queue::submit`.
         self.inner.context.flush_retained_if_over_budget();
         let mut state = self.inner.lifecycle.lock_unpoisoned();
-        if !self.texture.lease.is_valid() {
-            return Err(NgpuError::Validation(
-                "surface frame is no longer valid".to_owned(),
-            ));
-        }
-        self.texture.lease.invalidate();
-        if state
-            .active_lease
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .is_some_and(|lease| Arc::ptr_eq(&lease, &self.texture.lease))
-        {
-            state.active_lease = None;
-            state.active_texture = None;
-        }
+        state.active_texture = None;
         // Forget the handle before backend present so the next frame reusing
-        // it cannot inherit synced usage; the lease is already invalid.
+        // it cannot inherit synced usage.
         self.inner
             .runtime
             .forget_barrier_resource(BarrierResource::Texture(self.texture.texture().raw()));

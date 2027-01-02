@@ -5,8 +5,9 @@ use crate::backend::ContextHandle;
 
 pub type TimelineValue = u64;
 
-/// Timeline value for submission-completion checks, qualified by the
-/// frontend context that issued it.
+/// Timeline value for submission-completion checks. The brand
+/// proves which queue issued it; `context_id` only attributes the
+/// value internally and is never compared at the API boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[must_use = "keep the index to wait for completion, or discard it explicitly"]
 pub struct SubmissionIndex<'d> {
@@ -24,23 +25,12 @@ impl SubmissionIndex<'_> {
         }
     }
 
-    /// Erase the device brand: the `'static` form, checked at
-    /// runtime wherever it is used. Re-enter branded code with
-    /// [`SubmissionIndex::try_brand`].
-    pub const fn erase(self) -> SubmissionIndex<'static> {
-        SubmissionIndex::new(self.context_id, self.value)
-    }
-
     pub(crate) const fn rebrand<'e>(self) -> SubmissionIndex<'e> {
         SubmissionIndex::new(self.context_id, self.value)
     }
 
     pub(crate) const fn value(self) -> TimelineValue {
         self.value
-    }
-
-    pub(crate) const fn belongs_to(self, context_id: u64) -> bool {
-        self.context_id == context_id
     }
 }
 

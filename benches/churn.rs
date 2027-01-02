@@ -30,16 +30,16 @@ fn count_f64(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
-struct Frame {
-    buffers: Vec<Buffer<'static>>,
-    samplers: Vec<Sampler<'static>>,
+struct Frame<'d> {
+    buffers: Vec<Buffer<'d>>,
+    samplers: Vec<Sampler<'d>>,
 }
 
 #[expect(
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_pipeline(device: &Device<'static>) -> ComputePipeline<'static> {
+fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
     let shader = device
         .create_compute_shader(&ShaderDesc {
             label: Some("churn"),
@@ -59,12 +59,12 @@ fn make_pipeline(device: &Device<'static>) -> ComputePipeline<'static> {
     clippy::expect_used,
     reason = "benchmark frame failure is fatal: there is no measurement to report"
 )]
-fn run_frame(
-    device: &Device<'static>,
-    queue: &Queue<'static>,
-    pipeline: &ComputePipeline<'static>,
-) -> Frame {
-    let buffers: Vec<Buffer<'static>> = (0..ITEMS)
+fn run_frame<'d>(
+    device: &Device<'d>,
+    queue: &Queue<'d>,
+    pipeline: &ComputePipeline<'d>,
+) -> Frame<'d> {
+    let buffers: Vec<Buffer<'d>> = (0..ITEMS)
         .map(|_| {
             device
                 .create_buffer(&BufferDesc {
@@ -79,14 +79,14 @@ fn run_frame(
                 .expect("create item buffer")
         })
         .collect();
-    let samplers: Vec<Sampler<'static>> = (0..ITEMS * BADGES_PER_ITEM)
+    let samplers: Vec<Sampler<'d>> = (0..ITEMS * BADGES_PER_ITEM)
         .map(|_| {
             device
                 .create_sampler(&SamplerDesc::default())
                 .expect("create badge sampler")
         })
         .collect();
-    let uses: Vec<ResourceUse<'_, 'static>> = buffers
+    let uses: Vec<ResourceUse<'_, 'd>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer, BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();
@@ -107,9 +107,9 @@ fn run_frame(
     Frame { buffers, samplers }
 }
 
-struct PooledFrame {
-    buffers: Vec<PooledBuffer<'static>>,
-    samplers: Vec<Sampler<'static>>,
+struct PooledFrame<'d> {
+    buffers: Vec<PooledBuffer<'d>>,
+    samplers: Vec<Sampler<'d>>,
 }
 
 /// Same shape as [`run_frame`], but buffers come from a
@@ -120,14 +120,14 @@ struct PooledFrame {
     clippy::expect_used,
     reason = "benchmark frame failure is fatal: there is no measurement to report"
 )]
-fn run_pooled_frame(
-    device: &Device<'static>,
-    queue: &Queue<'static>,
-    pipeline: &ComputePipeline<'static>,
-    buffers_pool: &BufferPool<'static>,
-    encoders: &EncoderPool<'static>,
-) -> PooledFrame {
-    let buffers: Vec<PooledBuffer<'static>> = (0..ITEMS)
+fn run_pooled_frame<'d>(
+    device: &Device<'d>,
+    queue: &Queue<'d>,
+    pipeline: &ComputePipeline<'d>,
+    buffers_pool: &BufferPool<'d>,
+    encoders: &EncoderPool<'d>,
+) -> PooledFrame<'d> {
+    let buffers: Vec<PooledBuffer<'d>> = (0..ITEMS)
         .map(|_| {
             buffers_pool
                 .acquire(&BufferDesc {
@@ -142,14 +142,14 @@ fn run_pooled_frame(
                 .expect("acquire item buffer")
         })
         .collect();
-    let samplers: Vec<Sampler<'static>> = (0..ITEMS * BADGES_PER_ITEM)
+    let samplers: Vec<Sampler<'d>> = (0..ITEMS * BADGES_PER_ITEM)
         .map(|_| {
             device
                 .create_sampler(&SamplerDesc::default())
                 .expect("create badge sampler")
         })
         .collect();
-    let uses: Vec<ResourceUse<'_, 'static>> = buffers
+    let uses: Vec<ResourceUse<'_, 'd>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer.buffer(), BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();
@@ -181,95 +181,97 @@ fn median(samples: &mut [Duration]) -> Duration {
 )]
 fn main() {
     // `cargo bench` passes harness-style arguments; this harness=false binary ignores them.
-    let (device, queue) = ngpu::__private::mock_device().expect("mock device");
-    let pipeline = make_pipeline(&device);
-    let frames_per_round = if quick() { 10 } else { 60 };
-    let rounds = 5;
-    println!(
-        "churn: {ITEMS} items x (1 buffer + {BADGES_PER_ITEM} samplers)/frame, \
-         {FRAMES_IN_FLIGHT} frames in flight, {frames_per_round} frames/round, \
-         median of {rounds}"
-    );
-    let mut samples = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
-        let mut in_flight: VecDeque<Frame> = VecDeque::new();
-        let start = Instant::now();
-        for _ in 0..frames_per_round {
-            in_flight.push_back(run_frame(&device, &queue, &pipeline));
-            if in_flight.len() > FRAMES_IN_FLIGHT {
-                let retired = in_flight.pop_front();
-                black_box(retired.as_ref().map(|f| f.buffers.len() + f.samplers.len()));
-                drop(retired);
+    ngpu::__private::mock_device_with(|device, queue| {
+        let pipeline = make_pipeline(&device);
+        let frames_per_round = if quick() { 10 } else { 60 };
+        let rounds = 5;
+        println!(
+            "churn: {ITEMS} items x (1 buffer + {BADGES_PER_ITEM} samplers)/frame, \
+             {FRAMES_IN_FLIGHT} frames in flight, {frames_per_round} frames/round, \
+             median of {rounds}"
+        );
+        let mut samples = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let mut in_flight = VecDeque::new();
+            let start = Instant::now();
+            for _ in 0..frames_per_round {
+                in_flight.push_back(run_frame(&device, &queue, &pipeline));
+                if in_flight.len() > FRAMES_IN_FLIGHT {
+                    let retired = in_flight.pop_front();
+                    black_box(retired.as_ref().map(|f| f.buffers.len() + f.samplers.len()));
+                    drop(retired);
+                }
             }
+            samples.push(start.elapsed());
+            drop(in_flight);
+            queue.poll(Maintain::Wait).expect("drain mock queue");
         }
-        samples.push(start.elapsed());
-        drop(in_flight);
-        queue.poll(Maintain::Wait).expect("drain mock queue");
-    }
-    let took = median(&mut samples);
-    let ns_per_frame = took.as_secs_f64() * 1e9 / count_f64(frames_per_round);
-    let resources_per_frame = ITEMS * (1 + BADGES_PER_ITEM);
-    println!("median_ms/round  us/frame  ns/resource  fps_ceiling");
-    println!(
-        "{:>15.3}  {:>8.1}  {:>11.1}  {:>11.1}",
-        took.as_secs_f64() * 1e3,
-        ns_per_frame / 1e3,
-        ns_per_frame / count_f64(resources_per_frame),
-        1e9 / ns_per_frame,
-    );
+        let took = median(&mut samples);
+        let ns_per_frame = took.as_secs_f64() * 1e9 / count_f64(frames_per_round);
+        let resources_per_frame = ITEMS * (1 + BADGES_PER_ITEM);
+        println!("median_ms/round  us/frame  ns/resource  fps_ceiling");
+        println!(
+            "{:>15.3}  {:>8.1}  {:>11.1}  {:>11.1}",
+            took.as_secs_f64() * 1e3,
+            ns_per_frame / 1e3,
+            ns_per_frame / count_f64(resources_per_frame),
+            1e9 / ns_per_frame,
+        );
 
-    // Stage-9 capacity path: pooled buffers/encoders, interned
-    // samplers. Pool budget is caller-specified; uncapped here so
-    // the measurement is reuse cost, not eviction cost.
-    let buffers_pool = BufferPool::new(
-        &device,
-        &queue,
-        RetainedBudget {
-            max_bytes: None,
-            max_count: None,
-        },
-    );
-    let encoders = EncoderPool::new(
-        &device,
-        EncoderPoolBudget {
-            max_retained_encoders: FRAMES_IN_FLIGHT,
-            max_reserved_entries: ITEMS,
-        },
-    );
-    let mut samples = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
-        let mut in_flight: VecDeque<PooledFrame> = VecDeque::new();
-        let start = Instant::now();
-        for _ in 0..frames_per_round {
-            in_flight.push_back(run_pooled_frame(
-                &device,
-                &queue,
-                &pipeline,
-                &buffers_pool,
-                &encoders,
-            ));
-            if in_flight.len() > FRAMES_IN_FLIGHT {
-                let retired = in_flight.pop_front();
-                black_box(retired.as_ref().map(|f| f.buffers.len() + f.samplers.len()));
-                drop(retired);
+        // Stage-9 capacity path: pooled buffers/encoders, interned
+        // samplers. Pool budget is caller-specified; uncapped here so
+        // the measurement is reuse cost, not eviction cost.
+        let buffers_pool = BufferPool::new(
+            &device,
+            &queue,
+            RetainedBudget {
+                max_bytes: None,
+                max_count: None,
+            },
+        );
+        let encoders = EncoderPool::new(
+            &device,
+            EncoderPoolBudget {
+                max_retained_encoders: FRAMES_IN_FLIGHT,
+                max_reserved_entries: ITEMS,
+            },
+        );
+        let mut samples = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let mut in_flight = VecDeque::new();
+            let start = Instant::now();
+            for _ in 0..frames_per_round {
+                in_flight.push_back(run_pooled_frame(
+                    &device,
+                    &queue,
+                    &pipeline,
+                    &buffers_pool,
+                    &encoders,
+                ));
+                if in_flight.len() > FRAMES_IN_FLIGHT {
+                    let retired = in_flight.pop_front();
+                    black_box(retired.as_ref().map(|f| f.buffers.len() + f.samplers.len()));
+                    drop(retired);
+                }
             }
+            samples.push(start.elapsed());
+            drop(in_flight);
+            queue.poll(Maintain::Wait).expect("drain mock queue");
         }
-        samples.push(start.elapsed());
-        drop(in_flight);
-        queue.poll(Maintain::Wait).expect("drain mock queue");
-    }
-    let took = median(&mut samples);
-    let ns_per_frame = took.as_secs_f64() * 1e9 / count_f64(frames_per_round);
-    let stats = buffers_pool.stats();
-    println!(
-        "pooled: median_ms/round {:.3}  us/frame {:.1}  ns/resource {:.1}  fps_ceiling {:.1}",
-        took.as_secs_f64() * 1e3,
-        ns_per_frame / 1e3,
-        ns_per_frame / count_f64(resources_per_frame),
-        1e9 / ns_per_frame,
-    );
-    println!(
-        "buffer pool: hits {} misses {} evictions {} retained {} bytes / {} buffers",
-        stats.hits, stats.misses, stats.evictions, stats.retained_bytes, stats.retained_count,
-    );
+        let took = median(&mut samples);
+        let ns_per_frame = took.as_secs_f64() * 1e9 / count_f64(frames_per_round);
+        let stats = buffers_pool.stats();
+        println!(
+            "pooled: median_ms/round {:.3}  us/frame {:.1}  ns/resource {:.1}  fps_ceiling {:.1}",
+            took.as_secs_f64() * 1e3,
+            ns_per_frame / 1e3,
+            ns_per_frame / count_f64(resources_per_frame),
+            1e9 / ns_per_frame,
+        );
+        println!(
+            "buffer pool: hits {} misses {} evictions {} retained {} bytes / {} buffers",
+            stats.hits, stats.misses, stats.evictions, stats.retained_bytes, stats.retained_count,
+        );
+    })
+    .expect("mock device");
 }

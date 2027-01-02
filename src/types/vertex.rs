@@ -197,7 +197,7 @@ impl Vertex2DUv {
 }
 
 use crate::buffer::StructuredBufferElement;
-impl crate::__private::StructuredBufferSealed for Vertex2D {}
-impl StructuredBufferElement for Vertex2D {}
-impl crate::__private::StructuredBufferSealed for Vertex2DUv {}
-impl StructuredBufferElement for Vertex2DUv {}
+// SAFETY: repr(C) vertex layouts matching their Slang structs.
+unsafe impl StructuredBufferElement for Vertex2D {}
+// SAFETY: repr(C) vertex layouts matching their Slang structs.
+unsafe impl StructuredBufferElement for Vertex2DUv {}

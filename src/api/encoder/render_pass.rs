@@ -6,7 +6,7 @@ mod methods;
 #[cfg(test)]
 mod tests;
 
-use super::CommandEncoder;
+use super::FrameCommandEncoder;
 use super::passes::NoPipeline;
 use crate::api::RenderTarget;
 use crate::backend::{BarrierResource, DeclaredUse, RenderCommand};
@@ -54,21 +54,25 @@ bitflags::bitflags! {
 /// it and returns `Bound<Raster>`/`Bound<Mesh>`, so draws before a
 /// pipeline and raster/mesh draw mixing are compile errors.
 #[must_use = "bind the pass to a variable and keep it alive while recording"]
-pub struct RenderPass<'a, 'd, S = NoPipeline, const N: usize = 0> {
-    pub(super) inner: RenderPassInner<'a, 'd>,
+pub struct FrameRenderPass<'a, 'd, 'f, S = NoPipeline, const N: usize = 0> {
+    pub(super) inner: RenderPassInner<'a, 'd, 'f>,
     pub(super) marker: PhantomData<S>,
 }
 
-impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
+/// Ordinary render pass: no frame borrow.
+pub type RenderPass<'a, 'd, S = NoPipeline, const N: usize = 0> =
+    FrameRenderPass<'a, 'd, 'static, S, N>;
+
+impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
     /// Move the recording state into a pass of state `T` without
     /// finalizing: the inner state is transferred, not dropped.
-    pub(super) fn transition<T, const M: usize>(self) -> RenderPass<'a, 'd, T, M> {
+    pub(super) fn transition<T, const M: usize>(self) -> FrameRenderPass<'a, 'd, 'f, T, M> {
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so reading `inner` out
         // moves it exactly once into the returned pass, which owns
         // finalization from here. The marker is zero-sized.
         let inner = unsafe { std::ptr::read(&raw const this.inner) };
-        RenderPass {
+        FrameRenderPass {
             inner,
             marker: PhantomData,
         }
@@ -77,12 +81,10 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
 
 /// Recording state shared by every render-pass typestate;
 /// finalized on drop.
-pub(super) struct RenderPassInner<'a, 'd> {
-    pub(super) encoder: &'a mut CommandEncoder<'d>,
+pub(super) struct RenderPassInner<'a, 'd, 'f> {
+    pub(super) encoder: &'a mut FrameCommandEncoder<'d, 'f>,
     /// `None` only for an invalid pass (no shared target); never recorded.
     pub(super) target: Option<RenderTargetHandle>,
-    /// Size of the attachments in pixels.
-    pub(super) extent: [u32; 2],
     pub(super) colors: Vec<ColorPassOps>,
     /// Color attachment handles in `colors` order, recorded as attachment
     /// writes for barrier derivation.

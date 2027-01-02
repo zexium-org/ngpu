@@ -1,13 +1,14 @@
 use super::super::passes::{Bound, Mesh, Raster};
 use super::super::{Access, ResourceUse, Stage};
-use super::{DrawKind, RenderPass, RenderPassState};
+use super::{DrawKind, FrameRenderPass, RenderPassState};
 use crate::api::encoder_pool::BindingSet;
+use crate::api::pipeline::ProvenScissor;
 use crate::api::pipeline::{PassProof, RenderPipelineN};
-use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
+use crate::api::{Buffer, FrameBindlessId, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
-use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, ScissorRect, WorkgroupCount};
+use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, WorkgroupCount};
 
-impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
+impl<'a, 'd, 'f, S, const N: usize> FrameRenderPass<'a, 'd, 'f, S, N> {
     /// Declare resources the next draw touches.
     ///
     /// Barriers derive and insert before pass begin at submit. Consumed by
@@ -43,6 +44,23 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
         );
     }
 
+    /// Declare a surface-image use of the next draw;
+    /// frame-borrowed (see `FrameCommandEncoder::barrier_surface`).
+    #[cfg(feature = "graphics")]
+    pub fn declare_surface_use(
+        &mut self,
+        texture: &'f crate::api::SurfaceTexture<'_, 'd>,
+        usage: super::super::TextureUse,
+    ) {
+        let inner = &mut self.inner;
+        inner.encoder.stage_surface_use_into(
+            &mut inner.staged_uses,
+            texture,
+            usage,
+            Stage::VERTEX | Stage::FRAGMENT | Stage::MESH,
+        );
+    }
+
     /// Consume the staged declarations; record this draw's bound set into
     /// the pass union checked at pass end. Vertex buffers count only for
     /// vertex draws, the index buffer only for indexed draws.
@@ -67,11 +85,7 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
     pub fn set_pipeline(
         mut self,
         pipeline: &RenderPipeline<'d>,
-    ) -> RenderPass<'a, 'd, Bound<Raster>> {
-        let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
-        if !self.inner.encoder.check(outcome) {
-            return self.transition();
-        }
+    ) -> FrameRenderPass<'a, 'd, 'f, Bound<Raster>, N> {
         let matches = pipeline.targets().len() == self.inner.slot_formats.len()
             && pipeline
                 .targets()
@@ -115,17 +129,13 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
 
     /// Bind a proven pipeline: format, sample-count, and depth
     /// compatibility were checked once when `proof` was minted, so
-    /// only device identity and proof identity validate here.
+    /// only proof identity validates here.
     pub fn set_pipeline_proven(
         mut self,
         pipeline: &RenderPipelineN<'d, N>,
         proof: &PassProof<'d, N>,
-    ) -> RenderPass<'a, 'd, Bound<Raster>, N> {
+    ) -> FrameRenderPass<'a, 'd, 'f, Bound<Raster>, N> {
         let pipeline = pipeline.as_erased();
-        let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
-        if !self.inner.encoder.check(outcome) {
-            return self.transition();
-        }
         if proof.pipeline_raw != pipeline.raw() || self.inner.target != Some(proof.target_raw) {
             self.inner
                 .encoder
@@ -145,11 +155,7 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
     pub fn set_mesh_pipeline(
         mut self,
         pipeline: &MeshPipeline<'d>,
-    ) -> RenderPass<'a, 'd, Bound<Mesh>> {
-        let outcome = pipeline.check_runtime(&self.inner.encoder.runtime);
-        if !self.inner.encoder.check(outcome) {
-            return self.transition();
-        }
+    ) -> FrameRenderPass<'a, 'd, 'f, Bound<Mesh>, N> {
         if self.inner.state.contains(RenderPassState::VALID)
             && self
                 .inner
@@ -194,20 +200,18 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
         self.transition()
     }
 
-    /// Limit later draws to a rectangle of the target, in pixels from the
-    /// top left. A rectangle reaching past the target is a validation error.
-    pub fn set_scissor_rect(&mut self, rect: ScissorRect) {
-        let (x, y, width, height) = (rect.x(), rect.y(), rect.width(), rect.height());
-        let [target_width, target_height] = self.inner.extent;
-        let fits = x.checked_add(width).is_some_and(|end| end <= target_width)
-            && y.checked_add(height)
-                .is_some_and(|end| end <= target_height);
-        if !fits {
+    /// Limit later draws to a rectangle proven to fit this pass's
+    /// target by [`RenderTarget::prove_scissor`](crate::api::RenderTarget::prove_scissor).
+    /// A proof minted for another target is a validation error.
+    pub fn set_scissor_rect(&mut self, proof: ProvenScissor<'d>) {
+        if self.inner.target != Some(proof.target_raw) {
             self.inner
                 .encoder
-                .fail_validation("scissor rectangle reaches past the render target");
+                .fail_validation("scissor proof was minted for a different render target");
             return;
         }
+        let rect = proof.rect();
+        let (x, y, width, height) = (rect.x(), rect.y(), rect.width(), rect.height());
         self.inner.commands.push(RenderCommand::SetScissorRect {
             x,
             y,
@@ -256,7 +260,7 @@ impl<'a, 'd, S, const N: usize> RenderPass<'a, 'd, S, N> {
     }
 }
 
-impl<'d, K, const C: usize> RenderPass<'_, 'd, Bound<K>, C> {
+impl<'d, 'f, K, const C: usize> FrameRenderPass<'_, 'd, 'f, Bound<K>, C> {
     /// Set push constants (user words); empty records nothing. The
     /// word count is capped by [`PushWords`] at compile time.
     pub fn set_push_constants<const N: usize>(&mut self, words: PushWords<N>) {
@@ -265,12 +269,11 @@ impl<'d, K, const C: usize> RenderPass<'_, 'd, Bound<K>, C> {
 
     /// Set resources and user words; `resources` maps to declared slots in order.
     ///
-    /// Foreign, kind-mismatched, or expired ids are validation errors
-    /// returned by
+    /// Kind-mismatched ids are validation errors returned by
     /// [`super::super::CommandEncoder::finish`](super::super::CommandEncoder::finish).
     pub fn set_bindings<const N: usize>(
         &mut self,
-        resources: &[BindlessId<'d>],
+        resources: &[FrameBindlessId<'d, 'f, crate::api::AnyCategory, crate::api::AnyAccess>],
         words: PushWords<N>,
     ) {
         self.bind(resources, words.as_slice());
@@ -284,7 +287,11 @@ impl<'d, K, const C: usize> RenderPass<'_, 'd, Bound<K>, C> {
         self.bind(set.resources(), set.words());
     }
 
-    fn bind(&mut self, resources: &[BindlessId<'d>], words: &[u32]) {
+    fn bind(
+        &mut self,
+        resources: &[FrameBindlessId<'d, 'f, crate::api::AnyCategory, crate::api::AnyAccess>],
+        words: &[u32],
+    ) {
         let inner = &mut self.inner;
         if !inner.encoder.check_user_words(words)
             || !inner.encoder.validate_bindings(resources, &inner.expected)
@@ -304,7 +311,7 @@ impl<'d, K, const C: usize> RenderPass<'_, 'd, Bound<K>, C> {
     }
 }
 
-impl<const N: usize> RenderPass<'_, '_, Bound<Mesh>, N> {
+impl<const N: usize> FrameRenderPass<'_, '_, '_, Bound<Mesh>, N> {
     /// Dispatch mesh workgroups. Each dimension is a
     /// [`WorkgroupCount`]; the Vulkan backend additionally checks
     /// queried mesh limits.
@@ -318,7 +325,7 @@ impl<const N: usize> RenderPass<'_, '_, Bound<Mesh>, N> {
     }
 }
 
-impl<const N: usize> RenderPass<'_, '_, Bound<Raster>, N> {
+impl<const N: usize> FrameRenderPass<'_, '_, '_, Bound<Raster>, N> {
     /// Non-indexed draw.
     pub fn draw(&mut self, vertices: DrawRange, instances: DrawRange) {
         self.consume_declared_uses(DrawKind::Draw);

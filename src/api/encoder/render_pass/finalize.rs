@@ -2,7 +2,7 @@ use super::super::Usage;
 use super::{RenderPassInner, RenderPassState};
 use crate::backend::{GpuCommand, GraphCommand};
 
-impl Drop for RenderPassInner<'_, '_> {
+impl Drop for RenderPassInner<'_, '_, '_> {
     fn drop(&mut self) {
         // Recorded bindings do not carry out of a render segment.
         self.encoder.bound_resources.clear();

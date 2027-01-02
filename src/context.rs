@@ -144,7 +144,7 @@ pub struct RetainedBudget {
 /// Snapshot of deferred deletions awaiting GPU retirement, from
 /// `Queue::retained_pressure`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetainedPressure {
+pub struct RetainedPressure<'d> {
     /// Pending entries on this context's deletion queue plus the
     /// device deletion queue.
     pub pending_count: usize,
@@ -158,7 +158,7 @@ pub struct RetainedPressure {
     /// submission index on this queue; waiting for it and flushing
     /// retires at least that entry. `None` when the context queue is
     /// empty (device-queue entries may still be pending).
-    pub oldest: Option<SubmissionIndex<'static>>,
+    pub oldest: Option<SubmissionIndex<'d>>,
 }
 
 /// One tracked in-flight submission; `tv` is `None` while the
@@ -597,7 +597,7 @@ impl Context {
 
     /// Retained-pressure snapshot for this context plus its device.
     #[must_use]
-    pub fn retained_pressure(&self) -> RetainedPressure {
+    pub fn retained_pressure<'d>(&self) -> RetainedPressure<'d> {
         let raw = self
             .inner
             .device
@@ -613,7 +613,7 @@ impl Context {
         }
     }
 
-    fn retained_over_budget(&self, pressure: &RetainedPressure) -> bool {
+    fn retained_over_budget(&self, pressure: &RetainedPressure<'_>) -> bool {
         let state = self.inner.budgets.lock_unpoisoned();
         state.retained.is_some_and(|budget| {
             budget
