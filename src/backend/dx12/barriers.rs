@@ -4,13 +4,15 @@
 use super::cast::saturating_u32;
 use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_GROUP,
-    D3D12_BARRIER_GROUP_0, D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_UNDEFINED,
-    D3D12_BARRIER_SUBRESOURCE_RANGE, D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_NONE,
-    D3D12_BARRIER_TYPE_BUFFER, D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE,
-    D3D12_BUFFER_BARRIER, D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER,
-    D3D12_TEXTURE_BARRIER_FLAG_DISCARD, D3D12_TEXTURE_BARRIER_FLAG_NONE,
-    ID3D12GraphicsCommandList7, ID3D12Resource,
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_NO_ACCESS,
+    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_GROUP, D3D12_BARRIER_GROUP_0,
+    D3D12_BARRIER_LAYOUT, D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS,
+    D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_UNDEFINED,
+    D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_SUBRESOURCE_RANGE, D3D12_BARRIER_SYNC,
+    D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_TYPE_BUFFER,
+    D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE, D3D12_BUFFER_BARRIER,
+    D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER, D3D12_TEXTURE_BARRIER_FLAG_DISCARD,
+    D3D12_TEXTURE_BARRIER_FLAG_NONE, ID3D12GraphicsCommandList7, ID3D12Resource,
 };
 
 /// Panics unless `SYNC_NONE` is paired with `NO_ACCESS` (spec requirement).
@@ -169,17 +171,40 @@ pub fn buffer_barrier_full(
     }
 }
 
+/// Post-discard sync/access for `layout_after`. The discard rides a
+/// submission prologue and the first real use may follow in the same
+/// command list with no further barrier (same-layout storage write),
+/// so `SYNC_NONE`/`NO_ACCESS` here makes that access invalid
+/// (debug layer id1417). `SYNC_ALL` covers whichever stage touches
+/// the texture first; access is masked to what the layout supports.
+const fn discard_after_state(
+    layout_after: D3D12_BARRIER_LAYOUT,
+) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
+    if layout_after.0 == D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS.0
+        || layout_after.0 == D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS.0
+        || layout_after.0 == D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS.0
+    {
+        (
+            D3D12_BARRIER_SYNC_ALL,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        )
+    } else {
+        (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON)
+    }
+}
+
 /// Initializes a freshly placed RT/DS texture: discards the previous occupant's
 /// contents and moves to `layout_after`.
 pub fn texture_barrier_discard(
     resource: &ID3D12Resource,
     layout_after: D3D12_BARRIER_LAYOUT,
 ) -> D3D12_TEXTURE_BARRIER {
+    let (sync_after, access_after) = discard_after_state(layout_after);
     D3D12_TEXTURE_BARRIER {
         SyncBefore: D3D12_BARRIER_SYNC_NONE,
-        SyncAfter: D3D12_BARRIER_SYNC_NONE,
+        SyncAfter: sync_after,
         AccessBefore: D3D12_BARRIER_ACCESS_NO_ACCESS,
-        AccessAfter: D3D12_BARRIER_ACCESS_NO_ACCESS,
+        AccessAfter: access_after,
         LayoutBefore: D3D12_BARRIER_LAYOUT_UNDEFINED,
         LayoutAfter: layout_after,
         pResource: ManuallyDrop::new(Some(resource.clone())),
@@ -230,5 +255,40 @@ pub fn texture_barrier_full(
         pResource: ManuallyDrop::new(Some(resource.clone())),
         Subresources: texture_subresource_all(),
         Flags: D3D12_TEXTURE_BARRIER_FLAG_NONE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS,
+        D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+        D3D12_BARRIER_SYNC_ALL, discard_after_state,
+    };
+    use windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_LAYOUT_COMMON as COMMON;
+
+    #[test]
+    fn discard_after_state_allows_first_use() {
+        // Regression (ephekta WARP id1417): SYNC_NONE after the
+        // prologue DISCARD made the first same-layout access in the
+        // command list invalid.
+        for layout in [
+            D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+            D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS,
+            D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS,
+        ] {
+            assert_eq!(
+                discard_after_state(layout),
+                (
+                    D3D12_BARRIER_SYNC_ALL,
+                    D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                )
+            );
+        }
+        assert_eq!(
+            discard_after_state(COMMON),
+            (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON)
+        );
     }
 }
