@@ -6,7 +6,7 @@
 //! accepts. There is no erased build entry; erase state only for
 //! storage, and narrow back with `try_from_erased`.
 
-use super::FrameCommandEncoder;
+use super::super::encoder::FrameCommandEncoder;
 use crate::accel::{AccelInstance, AccelRecorded, Blas, Tlas, Unbuilt};
 use crate::api::resource::{Buffer, BufferKindMarker};
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};

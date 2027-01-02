@@ -1,15 +1,22 @@
+#[path = "tests/declare.rs"]
 mod declare;
+#[path = "tests/depth.rs"]
 mod depth;
 
-use super::super::{CommandEncoder, ResourceUse, TextureUse};
+use super::super::super::encoder::{CommandEncoder, ResourceUse, TextureUse};
 use super::*;
-use crate::api::signature::AnySignature;
-use crate::api::{
-    ComputePassDesc, ComputePipeline, ComputePipelineDesc, ComputeStage, Device,
-    DirectInterpolatedKind, Extent2D, MipLevels, Queue, RenderPipeline, RenderPipelineDesc,
-    RenderTarget, RenderTargetDesc, Result, ShaderDesc, SlotPolicy, StorageFormat, Texture,
-    TextureDesc, Unstaged,
+use crate::api::device::{Device, Queue, SlotPolicy};
+use crate::api::encoder::ComputePassDesc;
+use crate::api::error::Result;
+use crate::api::pipeline::AnySignature;
+use crate::api::pipeline::{
+    ComputePipeline, ComputePipelineDesc, RenderPipeline, RenderPipelineDesc, RenderTarget,
+    RenderTargetDesc,
 };
+use crate::api::resource::{
+    DirectInterpolatedKind, Extent2D, MipLevels, StorageFormat, Texture, TextureDesc,
+};
+use crate::api::shader::{ComputeStage, ShaderDesc, Unstaged};
 use crate::types::{
     Color, ColorTargetState, PrimitiveTopology, RenderFormat, ResourceAccess, SampleCount,
     TextureFlags, VertexBufferLayout,
@@ -119,7 +126,7 @@ pub(super) fn texture<'d>(device: &Device<'d>) -> Result<Texture<'d, DirectInter
 
 impl<'d> Fixture<'d> {
     /// Record a one-draw pass, optionally declaring/binding sampled use.
-    pub(super) fn record_draw<K: crate::api::TextureKindMarker>(
+    pub(super) fn record_draw<K: crate::api::resource::TextureKindMarker>(
         &self,
         encoder: &mut CommandEncoder<'d>,
         declared: Option<&Texture<'d, K>>,
@@ -157,7 +164,7 @@ impl<'d> Fixture<'d> {
         );
     }
 
-    pub(super) fn record_dispatch<K: crate::api::TextureKindMarker>(
+    pub(super) fn record_dispatch<K: crate::api::resource::TextureKindMarker>(
         &self,
         encoder: &mut CommandEncoder<'d>,
         declared: Option<(&Texture<'d, K>, TextureUse)>,

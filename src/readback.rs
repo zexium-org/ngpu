@@ -19,10 +19,11 @@
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::api::{
-    CommandEncoder, Device, Maintain, Queue, Result, SubmissionIndex, Texture, TextureKindMarker,
-    backend_of,
-};
+use crate::api::device::{Device, Maintain, Queue, SubmissionIndex};
+use crate::api::encoder::CommandEncoder;
+use crate::api::error::Result;
+use crate::api::resource::{Texture, TextureKindMarker};
+use crate::api::resource_impl::backend_of;
 use crate::backend::{BarrierResource, BufferHandle};
 use crate::error::NgpuError;
 use crate::texture::TextureCopyFootprint;

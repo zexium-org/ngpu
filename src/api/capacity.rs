@@ -8,9 +8,11 @@
 //! [`BufferPool`] hands back the smallest retained buffer that fits.
 
 use super::device::SlotPolicy;
-use super::range::BufferSlice;
+use super::device::{Device, Queue, RetainedBudget};
+use super::error::Result;
+use super::resource::BufferSlice;
 use super::resource::{AnyBufferKind, BufferKindMarker};
-use super::{Buffer, BufferDesc, Device, Queue, Result, RetainedBudget};
+use super::resource::{Buffer, BufferDesc};
 use crate::error::NgpuError;
 use crate::sync::MutexExt;
 use crate::types::{BufferKindDesc, BufferUsage};
@@ -200,7 +202,7 @@ impl<'d, K: BufferKindMarker> CapacityBuffer<'d, K> {
         if let Some(old) = preserved {
             let mut encoder =
                 self.device
-                    .create_command_encoder(&super::device::CommandEncoderDesc {
+                    .create_command_encoder(&super::encoder::CommandEncoderDesc {
                         label: self.label.as_deref(),
                     });
             let src = BufferSlice::new(&old, 0, copy_bytes)?;
@@ -557,7 +559,7 @@ impl<K: BufferKindMarker> Drop for PooledBuffer<'_, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::CommandEncoderDesc;
+    use crate::api::encoder::CommandEncoderDesc;
     use crate::api::resource::{BroadcastKind, ScatteredKind};
     use crate::types::{BroadcastPlacement, MemoryPlacement};
 
@@ -740,7 +742,7 @@ mod tests {
             assert_ne!(other.buffer().raw(), raw);
             drop(other);
             let other = pool
-                .acquire::<crate::api::BroadcastKind>(
+                .acquire::<crate::api::resource::BroadcastKind>(
                     SlotPolicy::Wait,
                     &BufferDesc {
                         label: Some("pooled"),

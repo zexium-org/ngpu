@@ -2,9 +2,12 @@
 //! rotated over `frames_in_flight` frames and invalidated together at frame end.
 
 use super::device::SlotPolicy;
-use super::range::BufferSlice;
+use super::device::{Device, Queue};
+use super::encoder::FrameCommandEncoder;
+use super::error::Result;
+use super::resource::BufferSlice;
 use super::resource::{AnyAccess, AnyCategory, ScatteredKind};
-use super::{BindlessId, Buffer, BufferDesc, Device, FrameCommandEncoder, Queue, Result};
+use super::resource::{BindlessId, Buffer, BufferDesc};
 use crate::error::NgpuError;
 use crate::frame_arena::{ArenaAlign, ArenaError, ArenaRange, FrameRing, RingError};
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
@@ -107,7 +110,8 @@ impl<'d> FrameArena<'d> {
     /// second frame while one is alive does not compile.
     ///
     /// ```compile_fail
-    /// use ngpu::api::{FrameArena, Queue};
+    /// use ngpu::api::pool::FrameArena;
+    /// use ngpu::api::device::Queue;
     /// fn twice(arena: &mut FrameArena<'_>, queue: &Queue<'_>) {
     ///     let _scope = arena.begin(queue);
     ///     let _again = arena.begin(queue);
@@ -309,8 +313,8 @@ impl<'d> FrameSlice<'d, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::CommandEncoderDesc;
-    use crate::api::SlotPolicy;
+    use crate::api::device::SlotPolicy;
+    use crate::api::encoder::CommandEncoderDesc;
 
     fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
         crate::test_support::with_mock_device(f)

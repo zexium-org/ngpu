@@ -13,7 +13,7 @@ use crate::types::{
 use std::sync::Arc;
 
 /// Render pipeline description; `targets[i].format` must match pass
-/// attachment `i`. Built from [`crate::api::RenderPipelineDesc`].
+/// attachment `i`. Built from [`crate::api::pipeline::RenderPipelineDesc`].
 #[derive(Clone, Debug)]
 pub struct RenderPipelineDesc {
     pub vertex_layout: VertexBufferLayout,

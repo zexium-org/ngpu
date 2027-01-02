@@ -15,21 +15,24 @@
 //! `create_shader_as::<Stage>`, and `create_*_n` is the const
 //! generic `N` of the render entry points.
 
-use super::Result;
 use super::brand::{
     AccelCap, AmplificationCap, Brand, ExternalTextureCap, MeshShadersCap, RayQueryCap,
     RayQueryProof, RayTracingPipelinesCap,
 };
+use super::device::Queue;
 use super::encoder::{CommandBuffer, CommandEncoder};
+use super::error::Result;
+use super::pipeline::PipelineCache;
+use super::pipeline::PipelineSignature;
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
-use super::pipeline_cache::PipelineCache;
-use super::queue::Queue;
-use super::range::{BufferSlice, TextureRegion};
 use super::resource::{
-    Buffer, BufferDesc, BufferInitDesc, BufferKindMarker, InterpolatedKind, Sampler, SamplerKey,
-    Texture, TextureDesc, TextureKindMarker, WeakSampler, backend_of,
+    Buffer, BufferDesc, BufferInitDesc, BufferKindMarker, InterpolatedKind, Sampler, Texture,
+    TextureDesc, TextureKindMarker,
 };
-use super::signature::PipelineSignature;
+use super::resource::{BufferSlice, TextureRegion};
+use super::resource_impl::SamplerKey;
+use super::resource_impl::WeakSampler;
+use super::resource_impl::backend_of;
 use crate::accel::{Blas, BlasDesc, Tlas, TlasDesc, Unbuilt};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
@@ -43,7 +46,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// is live or awaiting GPU retirement.
 ///
 /// `Wait` blocks until pending submissions retire and retries,
-/// failing with [`crate::api::SlotExhausted`] only when no
+/// failing with [`crate::api::error::SlotExhausted`] only when no
 /// in-flight retirement can free slots (destroy live resources
 /// instead). `NoWait` never blocks and reports exhaustion
 /// immediately with `retry_after` hints.
@@ -99,7 +102,7 @@ pub struct Device<'d> {
     runtime: Runtime,
     _brand: Brand<'d>,
     /// Lazily created, shared across clones.
-    mip_pipeline: Arc<OnceLock<ComputePipeline<'d, super::signature::AnySignature>>>,
+    mip_pipeline: Arc<OnceLock<ComputePipeline<'d, crate::api::pipeline::AnySignature>>>,
     /// Interned samplers by descriptor, weakly held: an entry
     /// lives only while some clone of its sampler does.
     samplers: Arc<Mutex<HashMap<SamplerKey, WeakSampler>>>,
@@ -205,7 +208,7 @@ impl<'d> Device<'d> {
     ///
     /// # Errors
     /// Slots are exhausted under `policy`
-    /// ([`crate::api::NgpuError::SlotExhausted`]) or backend
+    /// ([`crate::api::error::NgpuError::SlotExhausted`]) or backend
     /// creation fails.
     pub fn create_buffer<K: BufferKindMarker>(
         &self,
@@ -316,7 +319,7 @@ impl<'d> Device<'d> {
     ///
     /// # Errors
     /// Slots are exhausted under `policy`
-    /// ([`crate::api::NgpuError::SlotExhausted`]) or backend
+    /// ([`crate::api::error::NgpuError::SlotExhausted`]) or backend
     /// creation fails.
     pub fn create_sampler(
         &self,
@@ -416,7 +419,7 @@ impl<'d> Device<'d> {
             })?,
             None => super::pipeline::AnyRenderPipeline::create::<N>(&self.runtime, desc)?,
         };
-        let typed = super::pipeline::RenderPipeline::<'d, N, super::signature::AnySignature>::try_from_erased(erased).ok_or_else(|| {
+        let typed = super::pipeline::RenderPipeline::<'d, N, crate::api::pipeline::AnySignature>::try_from_erased(erased).ok_or_else(|| {
             NgpuError::Validation("cached render pipeline color count mismatch".to_owned())
         })?;
         // Prove the signature on the erased form, then re-narrow:
@@ -552,7 +555,7 @@ impl<'d> Device<'d> {
 /// submission's staging belt. Resources are usable by later
 /// submissions in submission order (and by dispatches recorded
 /// after the write in the same submission via
-/// [`CommandEncoder::write_buffer`](super::CommandEncoder::write_buffer)).
+/// [`CommandEncoder::write_buffer`](super::encoder::CommandEncoder::write_buffer)).
 pub struct UploadBatch<'d> {
     device: Device<'d>,
     encoder: CommandEncoder<'d>,
@@ -623,7 +626,7 @@ impl<'d> UploadBatch<'d> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::ComputePassDesc;
+    use crate::api::encoder::ComputePassDesc;
     use crate::shader::ComputeStage;
     use crate::types::{AddressMode, FilterMode};
 
@@ -708,7 +711,7 @@ mod tests {
                 &BufferDesc {
                     label: Some("branded"),
                     size: std::num::NonZeroU64::new(64).expect("non-zero"),
-                    kind: super::super::resource::ScatteredKind {
+                    kind: crate::api::resource::ScatteredKind {
                         element_stride: Some(crate::types::nonzero_u32::<4>()),
                         placement: crate::types::MemoryPlacement::DeviceLocal,
                     },
@@ -723,7 +726,7 @@ mod tests {
                 gpu_types: &[],
             })?;
             let pipeline = device
-                .create_compute_pipeline::<super::super::signature::AnySignature, _>(
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
                     (),
                     None,
                     &ComputePipelineDesc {
@@ -748,7 +751,7 @@ mod tests {
                 );
             }
             let index = queue.submit([encoder.finish()?])?;
-            queue.poll(crate::api::Maintain::WaitForSubmission(index))
+            queue.poll(crate::api::device::Maintain::WaitForSubmission(index))
         })
         .expect("device creation");
         result.expect("branded execution");

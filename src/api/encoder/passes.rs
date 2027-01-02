@@ -1,9 +1,11 @@
-use super::super::encoder_pool::BindingSet;
-use super::super::pipeline::{ComputePipeline, ExpectedCategories, RayTracingPipeline};
-use super::super::range::BufferSlice;
+use super::super::encoder::BindingSet;
+use super::super::encoder::{FrameCommandEncoder, ResourceUse};
+use super::super::pipeline::{AnySignature, PipelineSignature};
+use super::super::pipeline::{ComputePipeline, RayTracingPipeline};
+use super::super::pipeline_impl::ExpectedCategories;
 use super::super::resource::BufferKindMarker;
-use super::super::signature::{AnySignature, PipelineSignature};
-use super::{FrameCommandEncoder, ResourceUse, Stage};
+use super::super::resource::BufferSlice;
+use super::Stage;
 use crate::backend::{BarrierResource, GpuCommand};
 use crate::types::{PushWords, WorkgroupCount};
 use std::marker::PhantomData;
@@ -90,7 +92,7 @@ impl<'d, 'f, 'a, S> FrameComputePass<'d, 'f, 'a, S> {
     #[cfg(feature = "graphics")]
     pub fn declare_surface_use(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
     ) {
         self.encoder
@@ -218,7 +220,7 @@ impl<'d, 'f, 'a, S> FrameRayTracingPass<'d, 'f, 'a, S> {
     #[cfg(feature = "graphics")]
     pub fn declare_surface_use(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
     ) {
         self.encoder

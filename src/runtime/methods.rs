@@ -128,7 +128,7 @@ impl Runtime {
         self.inner.backend.is_device_valid(self.inner.handle)
     }
 
-    /// Create the submission context owned by an [`api::Queue`](crate::api::Queue).
+    /// Create the submission context owned by an [`api::device::Queue`](crate::api::device::Queue).
     pub(crate) fn create_context(&self) -> Result<crate::context::Context> {
         crate::context::Context::new(self.clone())
     }

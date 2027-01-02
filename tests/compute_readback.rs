@@ -1,14 +1,16 @@
 mod common;
 
 use common::with_gpu;
-use ngpu::api::ResourceAccess;
-use ngpu::api::{
-    AnyAccess, AnyCategory, AnySignature, BindlessId, Buffer, BufferDesc, BufferInitDesc,
-    BufferUsage, BufferUse, CommandEncoderDesc, ComputePassDesc, ComputePipeline,
-    ComputePipelineDesc, ComputeStage, Device, MemoryPlacement, Queue, ResourceBarrier,
-    ScatteredKind, ShaderDesc, SlotPolicy,
+use ngpu::api::device::{Device, Queue, SlotPolicy};
+use ngpu::api::encoder::{BufferUse, CommandEncoderDesc, ComputePassDesc, ResourceBarrier};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::resource::ResourceAccess;
+use ngpu::api::resource::{
+    AnyAccess, AnyCategory, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferUsage,
+    MemoryPlacement, ScatteredKind,
 };
-use ngpu::api::{NgpuError, Result};
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 
 const GROUP_SIZE: u32 = 64;
 const WORD_BYTES: u64 = 4;
@@ -30,7 +32,7 @@ fn storage_buffer<'d>(device: &Device<'d>, values: &[u32]) -> Result<Buffer<'d, 
             label: Some("data"),
             contents: bytemuck::cast_slice(values),
             kind: ScatteredKind {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::COPY_SRC,
@@ -100,11 +102,14 @@ fn dispatch_doubles_every_element() -> Result<()> {
                 label: Some("double"),
             });
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+            pass.set_bindings(
+                &[read_write_binding(&buffer)?],
+                ngpu::api::encoder::PushWords::EMPTY,
+            );
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::new::<4>(),
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::new::<4>(),
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
         let _ = gpu.queue.submit([encoder.finish()?])?;
@@ -132,11 +137,14 @@ fn read_buffer_honors_offset() -> Result<()> {
         {
             let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+            pass.set_bindings(
+                &[read_write_binding(&buffer)?],
+                ngpu::api::encoder::PushWords::EMPTY,
+            );
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::new::<2>(),
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::new::<2>(),
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
         let _ = gpu.queue.submit([encoder.finish()?])?;
@@ -165,21 +173,23 @@ fn barrier_orders_dependent_dispatches() -> Result<()> {
         });
         for round in 0..2 {
             if round > 0 {
-                encoder.barrier::<_, ngpu::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
-                    buffer: &buffer,
-                    before: BufferUse::COMPUTE_STORAGE_WRITE,
-                    after: BufferUse::COMPUTE_STORAGE_WRITE,
-                }]);
+                encoder.barrier::<_, ngpu::api::resource::AnyTextureKind>(&[
+                    ResourceBarrier::Buffer {
+                        buffer: &buffer,
+                        before: BufferUse::COMPUTE_STORAGE_WRITE,
+                        after: BufferUse::COMPUTE_STORAGE_WRITE,
+                    },
+                ]);
             }
             let pass = encoder.begin_compute_pass(&ComputePassDesc {
                 label: Some("double"),
             });
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[binding], ngpu::api::PushWords::EMPTY);
+            pass.set_bindings(&[binding], ngpu::api::encoder::PushWords::EMPTY);
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
         let _ = gpu.queue.submit([encoder.finish()?])?;
@@ -208,9 +218,12 @@ fn indirect_dispatch_reads_group_counts_from_buffer() -> Result<()> {
         {
             let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+            pass.set_bindings(
+                &[read_write_binding(&buffer)?],
+                ngpu::api::encoder::PushWords::EMPTY,
+            );
             pass.dispatch_workgroups_indirect(
-                &ngpu::api::BufferSlice::whole(&arguments)
+                &ngpu::api::resource::BufferSlice::whole(&arguments)
                     .try_aligned::<4>()
                     .unwrap(),
             );
@@ -234,9 +247,9 @@ fn write_buffer_then_read_buffer_round_trips() -> Result<()> {
             SlotPolicy::Wait,
             &BufferDesc {
                 label: Some("round_trip"),
-                size: ngpu::api::nonzero_u64::<{ 32 * WORD_BYTES }>(),
+                size: ngpu::api::resource::nonzero_u64::<{ 32 * WORD_BYTES }>(),
                 kind: ScatteredKind {
-                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                    element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                     placement: MemoryPlacement::DeviceLocal,
                 },
                 usage: BufferUsage::COPY_SRC,
@@ -279,23 +292,26 @@ fn clear_buffer_zeroes_range_then_dispatch_sees_it() -> Result<()> {
             label: Some("clear"),
         });
         encoder.clear_buffer(
-            &ngpu::api::BufferSlice::new(&buffer, 4 * WORD_BYTES, 8 * WORD_BYTES)
+            &ngpu::api::resource::BufferSlice::new(&buffer, 4 * WORD_BYTES, 8 * WORD_BYTES)
                 .unwrap()
                 .try_aligned::<4>()
                 .unwrap(),
         );
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
-            pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
+            pass.declare_uses(&[ngpu::api::encoder::ResourceUse::buffer(
                 &buffer,
                 BufferUse::COMPUTE_STORAGE_WRITE,
             )]);
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+            pass.set_bindings(
+                &[read_write_binding(&buffer)?],
+                ngpu::api::encoder::PushWords::EMPTY,
+            );
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
         let _ = gpu.queue.submit([encoder.finish()?])?;
@@ -318,9 +334,9 @@ fn declared_write_to_fresh_buffer_lands() -> Result<()> {
     with_gpu(|gpu, _adapter_name| -> Result<()> {
         let buffer = gpu.device.create_buffer(SlotPolicy::Wait, &BufferDesc {
             label: Some("fresh"),
-            size: ngpu::api::nonzero_u64::<{ GROUP_SIZE as u64 * WORD_BYTES }>(),
+            size: ngpu::api::resource::nonzero_u64::<{ GROUP_SIZE as u64 * WORD_BYTES }>(),
             kind: ScatteredKind {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::COPY_SRC,
@@ -330,23 +346,23 @@ fn declared_write_to_fresh_buffer_lands() -> Result<()> {
             source: "import ngpu_std;\n[ngpu_compute]\n[numthreads(64, 1, 1)]\nvoid cs_main(Scattered<uint> data, ThreadId id) { data[id.x] = id.x + 1; }\n",
             gpu_types: &[],
         })?;
-        let pipeline = gpu.device.create_compute_pipeline::<ngpu::api::AnySignature, _>((), None, &ComputePipelineDesc {
+        let pipeline = gpu.device.create_compute_pipeline::<ngpu::api::pipeline::AnySignature, _>((), None, &ComputePipelineDesc {
             label: Some("fill"),
             shader: &shader,
         })?;
         let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc { label: Some("fill") });
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
-            pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
+            pass.declare_uses(&[ngpu::api::encoder::ResourceUse::buffer(
                 &buffer,
                 BufferUse::COMPUTE_STORAGE_WRITE,
             )]);
             let mut pass = pass.set_pipeline(&pipeline);
-            pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::PushWords::EMPTY);
+            pass.set_bindings(&[read_write_binding(&buffer)?], ngpu::api::encoder::PushWords::EMPTY);
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
         let _ = gpu.queue.submit([encoder.finish()?])?;

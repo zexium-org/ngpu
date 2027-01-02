@@ -1,11 +1,14 @@
-use super::super::super::{ResourceUse, TextureUse, Usage};
+use super::super::super::super::encoder::{ResourceUse, TextureUse};
+use super::super::super::Usage;
 use super::super::*;
 use super::with_fixture;
-use crate::api::signature::AnySignature;
-use crate::api::{
-    CommandEncoderDesc, Device, Extent2D, Queue, RenderPipeline, RenderPipelineDesc, RenderTarget,
-    RenderTargetDesc, Result, ShaderDesc, SlotPolicy, Unstaged,
-};
+use crate::api::device::{Device, Queue, SlotPolicy};
+use crate::api::encoder::CommandEncoderDesc;
+use crate::api::error::Result;
+use crate::api::pipeline::AnySignature;
+use crate::api::pipeline::{RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc};
+use crate::api::resource::Extent2D;
+use crate::api::shader::{ShaderDesc, Unstaged};
 use crate::backend::{BarrierResource, GraphCommand};
 use crate::types::{
     Color, ColorTargetState, DepthFormat, DepthStencilState, DepthWrite, LoadOp, PrimitiveTopology,

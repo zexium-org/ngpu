@@ -23,15 +23,15 @@
 //! The cached value is the erased-signature pipeline; a typed
 //! request proves its signature against the retained pipeline.
 
-use super::Device;
-use super::Result;
 use super::brand::Brand;
+use super::device::Device;
+use super::error::Result;
+use super::pipeline::AnySignature;
 #[cfg(feature = "graphics")]
 use super::pipeline::{
     AmplificationOption, AnyRenderPipeline, MeshPipeline, MeshPipelineDesc, RenderPipelineDesc,
 };
 use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
-use super::signature::AnySignature;
 use crate::shader::ShaderModule;
 use crate::sync::MutexExt;
 use std::collections::HashMap;
@@ -399,7 +399,8 @@ impl<'d> PipelineCache<'d> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ComputeStage, Device, ShaderDesc, Unstaged};
+    use crate::api::device::Device;
+    use crate::api::shader::{ComputeStage, ShaderDesc, Unstaged};
 
     fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>) -> R) -> R {
         crate::test_support::with_mock_device(|device, _queue| f(device))
@@ -408,7 +409,7 @@ mod tests {
     fn compute_shader<'d>(
         device: &Device<'d>,
         variant: u32,
-    ) -> crate::api::ShaderModule<'d, crate::api::ComputeStage> {
+    ) -> crate::api::shader::ShaderModule<'d, crate::api::shader::ComputeStage> {
         device
             .create_shader_as::<ComputeStage>(&ShaderDesc {
                 label: None,
@@ -427,7 +428,7 @@ mod tests {
             let cache = PipelineCache::new(&device, std::num::NonZeroUsize::new(4).unwrap());
             let shader = compute_shader(&device, 0);
             let first = device
-                .create_compute_pipeline::<crate::api::AnySignature, _>(
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
                     (),
                     Some(&cache),
                     &ComputePipelineDesc {
@@ -439,7 +440,7 @@ mod tests {
             // A separately compiled module with equal source also hits.
             let same_source = compute_shader(&device, 0);
             let second = device
-                .create_compute_pipeline::<crate::api::AnySignature, _>(
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
                     (),
                     Some(&cache),
                     &ComputePipelineDesc {
@@ -470,7 +471,7 @@ mod tests {
                 .collect();
             let get = |index: usize| {
                 device
-                    .create_compute_pipeline::<crate::api::AnySignature, _>(
+                    .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
                         (),
                         Some(&cache),
                         &ComputePipelineDesc {
@@ -507,10 +508,18 @@ mod tests {
                 shader: &shader,
             };
             let first = device
-                .create_compute_pipeline::<crate::api::AnySignature, _>((), Some(&cache), &desc)
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &desc,
+                )
                 .unwrap();
             let second = device
-                .create_compute_pipeline::<crate::api::AnySignature, _>((), Some(&cache), &desc)
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &desc,
+                )
                 .unwrap();
             assert_ne!(second.raw(), first.raw());
             assert_eq!(
@@ -525,7 +534,11 @@ mod tests {
             // Shrinking capacity evicts down to the new budget.
             cache.set_capacity(2);
             let _ = device
-                .create_compute_pipeline::<crate::api::AnySignature, _>((), Some(&cache), &desc)
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &desc,
+                )
                 .unwrap();
             assert_eq!(cache.stats().entries, 1);
             cache.set_capacity(0);
@@ -565,16 +578,25 @@ mod tests {
                 sample_count: SampleCount::X1,
             };
             let first = device
-                .create_render_pipeline::<crate::api::AnySignature, _>(Some(&cache), &desc)
+                .create_render_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    Some(&cache),
+                    &desc,
+                )
                 .unwrap();
             let second = device
-                .create_render_pipeline::<crate::api::AnySignature, _>(Some(&cache), &desc)
+                .create_render_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    Some(&cache),
+                    &desc,
+                )
                 .unwrap();
             assert_eq!(second.raw(), first.raw());
             let mut other = desc.clone();
             other.topology = PrimitiveTopology::LineList;
             let third = device
-                .create_render_pipeline::<crate::api::AnySignature, _>(Some(&cache), &other)
+                .create_render_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    Some(&cache),
+                    &other,
+                )
                 .unwrap();
             assert_ne!(third.raw(), first.raw());
             let stats = cache.stats();

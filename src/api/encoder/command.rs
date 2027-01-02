@@ -1,12 +1,11 @@
-use super::super::Result;
-use super::super::frame::FrameSlice;
+use super::super::encoder::{FrameCommandEncoder, FrameComputePass, FrameRayTracingPass};
+use super::super::encoder_impl::{EncoderCapacity, Keepalive};
+use super::super::error::Result;
+use super::super::pipeline::AnySignature;
 use super::super::pipeline::ComputePipeline;
+use super::super::pool::FrameSlice;
 use super::super::resource::{Buffer, FrameBindlessId, Texture};
-use super::super::signature::AnySignature;
-use super::{
-    EncoderCapacity, FrameCommandEncoder, FrameComputePass, FrameRayTracingPass, Keepalive,
-    declare_miss, declare_miss_message,
-};
+use super::{declare_miss, declare_miss_message};
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand};
 use crate::error::NgpuError;
 use crate::runtime::Runtime;
@@ -155,7 +154,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub(in super::super) fn check_surface_texture(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
     ) -> bool {
         self.check_texture(texture.texture())
     }
@@ -312,28 +311,28 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// while the first is alive.
     ///
     /// ```no_run
-    /// use ngpu::api::CommandEncoder;
+    /// use ngpu::api::encoder::CommandEncoder;
     /// fn sequential(encoder: &mut CommandEncoder<'_>) {
-    ///     drop(encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None }));
-    ///     drop(encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None }));
+    ///     drop(encoder.begin_compute_pass(&ngpu::api::encoder::ComputePassDesc { label: None }));
+    ///     drop(encoder.begin_compute_pass(&ngpu::api::encoder::ComputePassDesc { label: None }));
     /// }
     /// ```
     ///
     /// Dispatch before `set_pipeline` does not compile:
     ///
     /// ```compile_fail
-    /// use ngpu::api::{CommandEncoder, WorkgroupCount};
+    /// use ngpu::api::encoder::{CommandEncoder, WorkgroupCount};
     /// fn unbound(encoder: &mut CommandEncoder<'_>) {
-    ///     let mut pass = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
+    ///     let mut pass = encoder.begin_compute_pass(&ngpu::api::encoder::ComputePassDesc { label: None });
     ///     pass.dispatch_workgroups(WorkgroupCount::ONE, WorkgroupCount::ONE, WorkgroupCount::ONE);
     /// }
     /// ```
     ///
     /// ```compile_fail
-    /// use ngpu::api::CommandEncoder;
+    /// use ngpu::api::encoder::CommandEncoder;
     /// fn overlapping(encoder: &mut CommandEncoder<'_>) {
-    ///     let first = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
-    ///     let second = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
+    ///     let first = encoder.begin_compute_pass(&ngpu::api::encoder::ComputePassDesc { label: None });
+    ///     let second = encoder.begin_compute_pass(&ngpu::api::encoder::ComputePassDesc { label: None });
     ///     drop((first, second));
     /// }
     /// ```

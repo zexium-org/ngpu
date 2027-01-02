@@ -1,19 +1,20 @@
 //! Device-identity branding (generativity) and capability tokens.
 //!
 //! A fresh invariant brand lifetime `'d` is issued exactly once per
-//! device by [`super::Device::with`]. Every resource created from
+//! device by [`super::device::Device::with`]. Every resource created from
 //! that device carries `'d`, so resources of two devices cannot be
 //! mixed: the invariant `PhantomData<fn(&'d ()) -> &'d ()>` prevents
 //! unifying two brands by shrinking to a common shorter lifetime.
 //!
-//! There is no erased form: [`super::Device::with`] is the only
+//! There is no erased form: [`super::device::Device::with`] is the only
 //! entry point, branded values cannot escape its closure, and no
 //! runtime device-identity check exists anywhere in the API.
 //!
 //! Mixing two brands does not compile:
 //!
 //! ```compile_fail
-//! use ngpu::api::{Buffer, CommandEncoder};
+//! use ngpu::api::resource::Buffer;
+//! use ngpu::api::encoder::CommandEncoder;
 //! fn mix<'a, 'b>(encoder: &mut CommandEncoder<'a>, buffer: &Buffer<'b>) {
 //!     encoder.write_buffer(buffer, 0, &[0]);
 //! }
@@ -23,7 +24,7 @@
 //! to a common lifetime.
 //!
 //! ```compile_fail
-//! use ngpu::api::Buffer;
+//! use ngpu::api::resource::Buffer;
 //! fn same<'x>(_a: Buffer<'x>, _b: Buffer<'x>) {}
 //! fn unify<'a, 'b>(a: Buffer<'a>, b: Buffer<'b>) { same(a, b); }
 //! ```
@@ -31,7 +32,7 @@
 //! The brand cannot escape its closure:
 //!
 //! ```compile_fail
-//! use ngpu::api::{Device, Runtime};
+//! use ngpu::api::device::{Device, Runtime};
 //! fn escape(runtime: Runtime) -> Device<'static> {
 //!     Device::with(runtime, |device, _queue| device).unwrap()
 //! }
@@ -79,32 +80,32 @@ macro_rules! capability {
 capability!(
     /// Proof the device supports inline ray queries
     /// (`RuntimeFeatures::RAY_QUERY`), from
-    /// [`super::Device::capability_ray_query`]. Branded: a token from
+    /// [`super::device::Device::capability_ray_query`]. Branded: a token from
     /// one device cannot authorize creation on another.
     RayQueryCap
 );
 capability!(
     /// Proof the device supports amplification (task) shaders
     /// (`RuntimeFeatures::AMPLIFICATION_SHADERS`), from
-    /// [`super::Device::capability_amplification`].
+    /// [`super::device::Device::capability_amplification`].
     AmplificationCap
 );
 capability!(
     /// Proof the device supports ray-tracing pipelines
     /// (`RuntimeFeatures::RAY_TRACING_PIPELINES`), from
-    /// [`super::Device::capability_ray_tracing_pipelines`].
+    /// [`super::device::Device::capability_ray_tracing_pipelines`].
     RayTracingPipelinesCap
 );
 capability!(
     /// Proof the device supports mesh shaders
     /// (`RuntimeFeatures::MESH_SHADERS`), from
-    /// [`super::Device::capability_mesh_shaders`].
+    /// [`super::device::Device::capability_mesh_shaders`].
     MeshShadersCap
 );
 capability!(
     /// Proof the device supports external texture import
     /// (`RuntimeFeatures::EXTERNAL_TEXTURE`), from
-    /// [`super::Device::capability_external_texture`].
+    /// [`super::device::Device::capability_external_texture`].
     ExternalTextureCap
 );
 capability!(
@@ -112,7 +113,7 @@ capability!(
     ///
     /// Ray query, ray-tracing pipelines, or both
     /// (`RAY_QUERY | RAY_TRACING_PIPELINES`), from
-    /// [`super::Device::capability_accel`], or composed from either
+    /// [`super::device::Device::capability_accel`], or composed from either
     /// single-capability token via `From`.
     AccelCap
 );

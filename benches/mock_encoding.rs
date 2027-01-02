@@ -2,11 +2,13 @@
 //! Run: `cargo bench --no-default-features --features mock --bench mock_encoding`
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
-use ngpu::api::{
-    AnySignature, Buffer, BufferDesc, BufferUsage, BufferUse, CommandBuffer, CommandEncoderDesc,
-    ComputePassDesc, ComputePipeline, ComputePipelineDesc, ComputeStage, Device, Maintain,
-    MemoryPlacement, Queue, ResourceUse, ScatteredKind, ShaderDesc, SlotPolicy,
+use ngpu::api::device::{Device, Maintain, Queue, SlotPolicy};
+use ngpu::api::encoder::{
+    BufferUse, CommandBuffer, CommandEncoderDesc, ComputePassDesc, ResourceUse,
 };
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::resource::{Buffer, BufferDesc, BufferUsage, MemoryPlacement, ScatteredKind};
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
@@ -30,9 +32,9 @@ fn make_buffer<'d>(device: &Device<'d>) -> Buffer<'d, ScatteredKind> {
             SlotPolicy::Wait,
             &BufferDesc {
                 label: Some("bench"),
-                size: ngpu::api::nonzero_u64::<64>(),
+                size: ngpu::api::resource::nonzero_u64::<64>(),
                 kind: ScatteredKind {
-                    element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                    element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                     placement: MemoryPlacement::DeviceLocal,
                 },
                 usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
@@ -86,13 +88,13 @@ fn record_passes<'d>(
             buffer,
             BufferUse::COMPUTE_STORAGE_WRITE,
         )]);
-        pass.set_push_constants(ngpu::api::PushWords::new([
+        pass.set_push_constants(ngpu::api::encoder::PushWords::new([
             u32::try_from(i).unwrap_or(u32::MAX)
         ]));
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let recorded = encoder.finish().expect("finish bench encoder");
@@ -175,9 +177,9 @@ fn record_declared<'d>(
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     encoder.finish().expect("finish bench encoder")

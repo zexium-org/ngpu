@@ -1,4 +1,4 @@
-use super::super::{InFlightBudget, RetainedBudget, TrySubmitError};
+use super::super::super::device::{InFlightBudget, RetainedBudget, TrySubmitError};
 use super::*;
 use std::num::NonZeroU32;
 

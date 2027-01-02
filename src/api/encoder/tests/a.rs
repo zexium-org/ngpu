@@ -1,10 +1,12 @@
-use super::super::super::Result;
+use super::super::super::encoder::{CommandEncoderDesc, ComputePassDesc};
+use super::super::super::error::Result;
 use super::super::super::pipeline::ComputePipelineDesc;
 use super::super::super::resource::TextureDataLayout;
+use super::super::super::shader::ComputeStage;
 use super::super::*;
-use super::{CommandEncoderDesc, ComputePassDesc, ComputeStage, buffer, mip_texture, with_device};
-use crate::api::BufferSlice;
-use crate::api::{DirectInterpolatedKind, DirectKind, InterpolatedKind};
+use super::{buffer, mip_texture, with_device};
+use crate::api::resource::BufferSlice;
+use crate::api::resource::{DirectInterpolatedKind, DirectKind, InterpolatedKind};
 use crate::backend::{GpuCommand, GraphCommand};
 use crate::types::{MipLevels, ResourceAccess, SampledFormat, StorageFormat};
 
@@ -15,7 +17,7 @@ fn records_in_order_and_defers_validation_errors() -> Result<()> {
 
         let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         encoder.copy_buffer(&BufferSlice::whole(&a), &BufferSlice::whole(&b));
-        encoder.barrier::<_, crate::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
+        encoder.barrier::<_, crate::api::resource::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: &b,
             before: BufferUse::COPY_WRITE,
             after: BufferUse::COMPUTE_SHADER_READ,
@@ -96,18 +98,18 @@ fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
         let (a, b) = (buffer(&device, 64)?, buffer(&device, 64)?);
         let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         // Read->read with unchanged kind is dropped.
-        encoder.barrier::<_, crate::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
+        encoder.barrier::<_, crate::api::resource::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: &a,
             before: BufferUse::COMPUTE_STORAGE_READ,
             after: BufferUse::VERTEX_STORAGE_READ,
         }]);
-        encoder.barrier::<_, crate::api::AnyTextureKind>(&[ResourceBarrier::Buffer {
+        encoder.barrier::<_, crate::api::resource::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: &a,
             before: BufferUse::COPY_WRITE,
             after: BufferUse::COMPUTE_STORAGE_READ,
         }]);
         // Adjacent barriers merge: oldest before, union after.
-        encoder.barrier::<_, crate::api::AnyTextureKind>(&[
+        encoder.barrier::<_, crate::api::resource::AnyTextureKind>(&[
             ResourceBarrier::Buffer {
                 buffer: &a,
                 before: BufferUse::COMPUTE_STORAGE_READ,
@@ -144,12 +146,12 @@ fn adjacent_barriers_coalesce_and_read_read_drops() -> Result<()> {
 fn declared_uses_emit_marker_before_dispatch() -> Result<()> {
     with_device(|device| -> Result<()> {
         let target = buffer(&device, 64)?;
-        let shader = device.create_shader_as::<ComputeStage>(&crate::api::ShaderDesc {
+        let shader = device.create_shader_as::<ComputeStage>(&crate::api::shader::ShaderDesc {
             label: None,
             source: crate::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_compute_pipeline::<crate::api::AnySignature, _>(
+        let pipeline = device.create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
             (),
             None,
             &ComputePipelineDesc {

@@ -62,7 +62,7 @@ pub const MAX_COLOR_TARGETS: usize = 8;
 /// draw entry points need no range validation.
 ///
 /// ```rust
-/// let range = ngpu::api::DrawRange::new(6, 6);
+/// let range = ngpu::api::encoder::DrawRange::new(6, 6);
 /// assert_eq!(range.first(), 6);
 /// assert_eq!(range.count_of(), 6);
 /// ```

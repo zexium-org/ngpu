@@ -1,13 +1,15 @@
 //! Built-in Slang sources, included from `shaders/` at compile time.
 //!
 //! These use ngpu entry-point attributes (`[ngpu_vertex]`, ...).
-//! The raw `[shader("...")]` variants live in
-//! [`builtins`]; names are kept distinct
-//! across the two modules so a source is never ambiguous.
+//! The raw `[shader("...")]` variants ([`crate::api::shaders::VERTEX_COLOR_2D`],
+//! [`crate::api::shaders::SOLID_COLOR`]) are re-exported here too; names are kept
+//! distinct so a source is never ambiguous.
+
+pub use crate::shader::builtins::{SOLID_COLOR, VERTEX_COLOR_2D};
 
 /// Simple 2D vertex + fragment shader for colored vertices, with
 /// ngpu entry-point attributes. The raw-attribute variant is
-/// `api::builtins::VERTEX_COLOR_2D`.
+/// [`crate::api::shaders::VERTEX_COLOR_2D`].
 pub const VERTEX_COLOR_2D_NGPU_ENTRY: &str = include_str!("../shaders/vertex_color_2d.slang");
 
 /// Simple colored triangle shader (procedural vertices from vertex ID)

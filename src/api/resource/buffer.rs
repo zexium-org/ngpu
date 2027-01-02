@@ -1,5 +1,5 @@
-use super::super::Result;
 use super::super::brand::Brand;
+use super::super::error::Result;
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{
     AnyAccess, AnyBufferKind, AnyCategory, BroadcastCategory, BroadcastKind, BufferKindMarker,
@@ -264,8 +264,8 @@ impl<'d, K: BufferKindMarker> Buffer<'d, K> {
         self.shared.stamp.as_ref().map(UseStamp::acquire)
     }
 
-    pub(in super::super) fn keepalive(&self) -> super::super::encoder::Keepalive {
-        Arc::clone(&self.shared) as super::super::encoder::Keepalive
+    pub(in super::super) fn keepalive(&self) -> super::super::encoder_impl::Keepalive {
+        Arc::clone(&self.shared) as super::super::encoder_impl::Keepalive
     }
 
     pub(in super::super) fn check_range(&self, offset: u64, len: u64) -> Result<()> {

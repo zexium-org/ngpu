@@ -2,19 +2,23 @@
 //! bound in declaration order via `set_bindings`.
 //! Run: `cargo run --example textured_quad --features examples`
 
-use ngpu::api::{
-    AdapterRequestDesc, AddressMode, Anisotropy, AnyAccess, AnyCategory, AnySignature, BufferUsage,
-    Color, ColorTargetState, CommandEncoderDesc, Extent2D, FilterMode, Instance, InterpolatedKind,
-    LoadOp, LodRange, MemoryPlacement, MipLevels, PrimitiveTopology, ResourceAccess, RuntimeDesc,
-    SampledFormat, SamplerDesc, ScatteredKind, SlotPolicy, StoreOp, TextureFlags, Unstaged,
-    Vertex2DUv,
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc, SlotPolicy};
+use ngpu::api::device::{Device, Queue};
+use ngpu::api::encoder::{Color, CommandEncoderDesc, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, RenderPassDesc};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{AnySignature, ColorTargetState, PrimitiveTopology, Vertex2DUv};
+use ngpu::api::pipeline::{RenderPipeline, RenderPipelineDesc};
+use ngpu::api::resource::{
+    AddressMode, Anisotropy, AnyAccess, AnyCategory, BufferUsage, Extent2D, FilterMode,
+    InterpolatedKind, LodRange, MemoryPlacement, MipLevels, ResourceAccess, SampledFormat,
+    SamplerDesc, ScatteredKind, TextureFlags,
 };
-use ngpu::api::{
-    BindlessId, Buffer, BufferInitDesc, ColorAttachment, Device, Queue, RenderPassDesc,
-    RenderPipeline, RenderPipelineDesc, Sampler, ShaderDesc, Texture, TextureDataLayout,
-    TextureDesc,
+use ngpu::api::resource::{
+    BindlessId, Buffer, BufferInitDesc, Sampler, Texture, TextureDataLayout, TextureDesc,
 };
-use ngpu::api::{NgpuError, Result};
+use ngpu::api::shader::ShaderDesc;
+use ngpu::api::shader::Unstaged;
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -204,7 +208,7 @@ impl<'d> App<'d> {
                     ..Default::default()
                 }],
                 depth_stencil: None,
-                sample_count: ngpu::api::SampleCount::X1,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
             },
         )?;
 
@@ -214,7 +218,7 @@ impl<'d> App<'d> {
                 label: Some("quad_vertices"),
                 contents: bytemuck::cast_slice(&QUAD_VERTICES),
                 kind: ScatteredKind {
-                    element_stride: Some(ngpu::api::stride_of::<Vertex2DUv>()),
+                    element_stride: Some(ngpu::api::resource::stride_of::<Vertex2DUv>()),
                     placement: MemoryPlacement::DeviceLocal,
                 },
                 usage: BufferUsage::empty(),
@@ -277,12 +281,12 @@ impl<'d> App<'d> {
             let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_bindings(
                 &[gpu.texture_id, gpu.sampler_id],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.draw(
-                ngpu::api::DrawRange::count(6),
-                ngpu::api::DrawRange::count(1),
+                ngpu::api::encoder::DrawRange::count(6),
+                ngpu::api::encoder::DrawRange::count(1),
             );
         }
         let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;

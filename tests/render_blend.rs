@@ -2,19 +2,24 @@ mod common;
 
 use bytemuck::cast_slice;
 use common::{Gpu, with_gpu};
-use ngpu::api::Result;
-use ngpu::api::builtins;
+use ngpu::api::device::Maintain;
+use ngpu::api::device::{Device, SlotPolicy};
+use ngpu::api::encoder::{Color, CommandEncoderDesc, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, RenderPassDesc};
+use ngpu::api::error::Result;
+use ngpu::api::pipeline::{
+    AnySignature, Blend, BlendState, ColorTargetState, PrimitiveTopology, SampleCount, Vertex2D,
+};
+use ngpu::api::pipeline::{RenderPipeline, RenderPipelineDesc, RenderTargetDesc};
 use ngpu::api::readback::ReadbackRing;
-use ngpu::api::{
-    AnySignature, Blend, BlendState, BufferUsage, Color, ColorTargetState, CommandEncoderDesc,
-    Device, DirectKind, Extent2D, LoadOp, MemoryPlacement, MipLevels, PrimitiveTopology,
-    RenderFormat, SampleCount, ScatteredKind, SlotPolicy, StorageFormat, StoreOp, TextureFlags,
-    TextureFormat, Unstaged, Vertex2D,
+use ngpu::api::resource::{BufferInitDesc, TextureDesc};
+use ngpu::api::resource::{
+    BufferUsage, DirectKind, Extent2D, MemoryPlacement, MipLevels, RenderFormat, ScatteredKind,
+    StorageFormat, TextureFlags, TextureFormat,
 };
-use ngpu::api::{
-    BufferInitDesc, ColorAttachment, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
-    RenderTargetDesc, ShaderDesc, ShaderModule, TextureDesc,
-};
+use ngpu::api::shader::Unstaged;
+use ngpu::api::shader::{ShaderDesc, ShaderModule};
+use ngpu::api::shaders;
 
 const SIZE: u32 = 4;
 const CHANNELS: usize = 4;
@@ -105,7 +110,7 @@ fn create_blend_pipeline<'d>(
 )> {
     let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
         label: Some("render_blend"),
-        source: builtins::VERTEX_COLOR_2D,
+        source: shaders::VERTEX_COLOR_2D,
         gpu_types: &[],
     })?;
     let pipeline: RenderPipeline<'d, 1, AnySignature> = device.create_render_pipeline(
@@ -141,7 +146,7 @@ fn render_and_read(gpu: &Gpu<'_>, blend: BlendState, samples: SampleCount) -> Re
             label: Some("render_blend_vertices"),
             contents: cast_slice(&vertices),
             kind: ScatteredKind {
-                element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+                element_stride: Some(ngpu::api::resource::stride_of::<Vertex2D>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::empty(),
@@ -153,8 +158,8 @@ fn render_and_read(gpu: &Gpu<'_>, blend: BlendState, samples: SampleCount) -> Re
         &RenderTargetDesc {
             label: None,
             extent: Extent2D::new(
-                ngpu::api::nonzero_u32::<SIZE>(),
-                ngpu::api::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
             ),
             color_formats: [RenderFormat::Rgba8Unorm],
             depth: None,
@@ -166,8 +171,8 @@ fn render_and_read(gpu: &Gpu<'_>, blend: BlendState, samples: SampleCount) -> Re
         &TextureDesc {
             label: Some("render_blend_readable"),
             extent: Extent2D::new(
-                ngpu::api::nonzero_u32::<SIZE>(),
-                ngpu::api::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
             ),
             kind: DirectKind {
                 format: StorageFormat::Rgba8Unorm,
@@ -203,12 +208,12 @@ fn render_and_read(gpu: &Gpu<'_>, blend: BlendState, samples: SampleCount) -> Re
         let mut pass = pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(&vertex_buffer, 0);
         pass.draw(
-            ngpu::api::DrawRange::count(6),
-            ngpu::api::DrawRange::count(1),
+            ngpu::api::encoder::DrawRange::count(6),
+            ngpu::api::encoder::DrawRange::count(1),
         );
         pass.draw(
-            ngpu::api::DrawRange::new(6, 6),
-            ngpu::api::DrawRange::count(1),
+            ngpu::api::encoder::DrawRange::new(6, 6),
+            ngpu::api::encoder::DrawRange::count(1),
         );
     }
     encoder.copy_render_target_to_texture(&target, &readable);
@@ -222,7 +227,7 @@ fn render_and_read(gpu: &Gpu<'_>, blend: BlendState, samples: SampleCount) -> Re
         ring.try_read(ticket, &mut pixels)?,
         ngpu::api::readback::ReadbackOutcome::Pending(_)
     ) {
-        return Err(ngpu::api::NgpuError::Validation(
+        return Err(ngpu::api::error::NgpuError::Validation(
             "readback not ready".to_string(),
         ));
     }
@@ -235,7 +240,7 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
         let columns = expected_columns(reference);
         let row_bytes = SIZE as usize * CHANNELS;
         if pixels.len() != row_bytes * SIZE as usize {
-            return Err(ngpu::api::NgpuError::Validation(format!(
+            return Err(ngpu::api::error::NgpuError::Validation(format!(
                 "unexpected readback size {}",
                 pixels.len()
             )));
@@ -250,7 +255,7 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
                         (f32::from(got) - want).abs().partial_cmp(&TOLERANCE),
                         Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
                     ) {
-                        return Err(ngpu::api::NgpuError::Validation(format!(
+                        return Err(ngpu::api::error::NgpuError::Validation(format!(
                             "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
                         )));
                     }
@@ -279,7 +284,7 @@ fn msaa_resolve_matches_single_sample() -> Result<()> {
         let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
         let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
         if single != resolved {
-            return Err(ngpu::api::NgpuError::Validation(
+            return Err(ngpu::api::error::NgpuError::Validation(
                 "4x resolve differs from single sample".to_string(),
             ));
         }

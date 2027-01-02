@@ -1,10 +1,12 @@
 use super::*;
-use crate::api::signature::AnySignature;
-use crate::api::{
-    Buffer, BufferDesc, BufferSlice, BufferUsage, CommandEncoderDesc, ComputePassDesc,
-    ComputePipeline, ComputePipelineDesc, ComputeStage, MemoryPlacement, Queue, ResourceAccess,
-    ScatteredKind, ShaderDesc, SlotPolicy,
+use crate::api::device::{Queue, SlotPolicy};
+use crate::api::encoder::{CommandEncoderDesc, ComputePassDesc};
+use crate::api::pipeline::AnySignature;
+use crate::api::pipeline::{ComputePipeline, ComputePipelineDesc};
+use crate::api::resource::{
+    Buffer, BufferDesc, BufferSlice, BufferUsage, MemoryPlacement, ResourceAccess, ScatteredKind,
 };
+use crate::api::shader::{ComputeStage, ShaderDesc};
 
 fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
     crate::test_support::with_mock_device(f)

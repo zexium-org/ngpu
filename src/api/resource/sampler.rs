@@ -1,5 +1,5 @@
-use super::super::Result;
 use super::super::brand::Brand;
+use super::super::error::Result;
 use super::common::{BindlessId, Owned, backend_of};
 use super::kind::{ReadAccess, SamplerCategory};
 use crate::handles::SamplerHandle;

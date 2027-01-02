@@ -2,14 +2,21 @@ mod common;
 
 use bytemuck::cast_slice;
 use common::{Gpu, with_gpu};
-use ngpu::api::builtins;
-use ngpu::api::{
-    Buffer, BufferDesc, BufferInitDesc, BufferUsage, Color, ColorAttachment, ColorTargetState,
-    CommandEncoderDesc, CompareFunction, DepthFormat, DepthStencilState, DepthWrite, Device,
-    Extent2D, LoadOp, MemoryPlacement, NgpuError, PrimitiveTopology, RenderFormat, RenderPassDesc,
-    RenderPipelineDesc, RenderTarget, RenderTargetDesc, Result, SampleCount, ScatteredKind,
-    ShaderDesc, SlotPolicy, StoreOp, Unstaged, Vertex2D,
+use ngpu::api::device::{Device, SlotPolicy};
+use ngpu::api::encoder::{
+    Color, ColorAttachment, CommandEncoderDesc, LoadOp, RenderPassDesc, StoreOp,
 };
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{
+    ColorTargetState, DepthStencilState, DepthWrite, PrimitiveTopology, RenderPipelineDesc,
+    RenderTarget, RenderTargetDesc, SampleCount, Vertex2D,
+};
+use ngpu::api::resource::{
+    Buffer, BufferDesc, BufferInitDesc, BufferUsage, CompareFunction, DepthFormat, Extent2D,
+    MemoryPlacement, RenderFormat, ScatteredKind,
+};
+use ngpu::api::shader::{ShaderDesc, Unstaged};
+use ngpu::api::shaders;
 
 const SIZE: u32 = 4;
 const SCISSOR: [u32; 4] = [1, 2, 2, 1];
@@ -23,8 +30,8 @@ fn create_target_and_depth<'d>(
         &RenderTargetDesc {
             label: None,
             extent: Extent2D::new(
-                ngpu::api::nonzero_u32::<SIZE>(),
-                ngpu::api::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
             ),
             color_formats: [RenderFormat::Rgba8Unorm],
             depth: Some(DepthFormat::Depth32Float),
@@ -39,7 +46,7 @@ fn create_target_and_depth<'d>(
             size: std::num::NonZeroU64::new(u64::from(row * SIZE))
                 .unwrap_or(std::num::NonZeroU64::MIN),
             kind: ScatteredKind {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
@@ -72,10 +79,10 @@ fn scissored_depth_is_read_back() -> Result<()> {
         let Gpu { device, queue, .. } = gpu;
         let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("depth_scissor"),
-            source: builtins::VERTEX_COLOR_2D,
+            source: shaders::VERTEX_COLOR_2D,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_render_pipeline::<ngpu::api::AnySignature, _>(
+        let pipeline = device.create_render_pipeline::<ngpu::api::pipeline::AnySignature, _>(
             None,
             &RenderPipelineDesc {
                 label: None,
@@ -103,7 +110,7 @@ fn scissored_depth_is_read_back() -> Result<()> {
                 label: Some("fullscreen"),
                 contents: cast_slice(&vertices),
                 kind: ScatteredKind {
-                    element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+                    element_stride: Some(ngpu::api::resource::stride_of::<Vertex2D>()),
                     placement: MemoryPlacement::DeviceLocal,
                 },
                 usage: BufferUsage::empty(),
@@ -131,15 +138,18 @@ fn scissored_depth_is_read_back() -> Result<()> {
             let [x, y, width, height] = SCISSOR;
             pass.set_scissor_rect(
                 target
-                    .prove_scissor(ngpu::api::ScissorRect::new(x, y, width, height))
+                    .prove_scissor(ngpu::api::encoder::ScissorRect::new(x, y, width, height))
                     .expect("scissor fits target"),
             );
             pass.draw(
-                ngpu::api::DrawRange::count(3),
-                ngpu::api::DrawRange::count(1),
+                ngpu::api::encoder::DrawRange::count(3),
+                ngpu::api::encoder::DrawRange::count(1),
             );
         }
-        encoder.copy_render_target_depth_to_buffer(&target, &ngpu::api::BufferSlice::whole(&depth));
+        encoder.copy_render_target_depth_to_buffer(
+            &target,
+            &ngpu::api::resource::BufferSlice::whole(&depth),
+        );
         let _ = queue.submit([encoder.finish()?])?;
 
         let row_words = (row / 4) as usize;

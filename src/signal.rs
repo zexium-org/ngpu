@@ -1,4 +1,4 @@
-//! Backend signals for [`crate::api::Queue::poll_signals`]: async signals
+//! Backend signals for [`crate::api::device::Queue::poll_signals`]: async signals
 //! queue per-device from callback threads; synchronous ones accumulate
 //! on the calling thread and merge at drain.
 //!
@@ -31,7 +31,7 @@ pub enum OversubscribedReason {
 }
 
 /// Non-blocking backend notification. `BoundaryCrossed` is serviced in
-/// [`crate::api::Queue::poll_signals`], not returned to clients.
+/// [`crate::api::device::Queue::poll_signals`], not returned to clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     /// A swapchain drawable was handed to the client (`Surface::begin` / acquire).

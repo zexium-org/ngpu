@@ -7,8 +7,10 @@
 //! before in-flight ones, settling by submission epoch.
 
 use super::device::SlotPolicy;
+use super::device::{Device, Queue, RetainedBudget};
+use super::error::Result;
 use super::resource::{AnyTextureKind, TextureKindMarker};
-use super::{Device, Queue, Result, RetainedBudget, Texture, TextureDesc};
+use super::resource::{Texture, TextureDesc};
 use crate::error::NgpuError;
 use crate::signal::{OversubscribedReason, Signal, push_sync_signal};
 use crate::sync::MutexExt;
@@ -268,9 +270,10 @@ impl<K: TextureKindMarker> Drop for PooledTexture<'_, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::encoder::{CommandEncoderDesc, ComputePassDesc};
+    use crate::api::pipeline::AnySignature;
     use crate::api::resource::InterpolatedKind;
-    use crate::api::signature::AnySignature;
-    use crate::api::{CommandEncoderDesc, ComputePassDesc, ComputeStage};
+    use crate::api::shader::ComputeStage;
     use crate::types::{Extent2D, MipLevels, SampledFormat, TextureFlags};
 
     fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>, Queue<'d>) -> R) -> R {
@@ -280,11 +283,11 @@ mod tests {
     fn submit_pooled<'d>(
         device: &Device<'d>,
         queue: &Queue<'d>,
-        pipeline: &crate::api::ComputePipeline<'d, AnySignature>,
+        pipeline: &crate::api::pipeline::ComputePipeline<'d, AnySignature>,
         texture: &Texture<'d, InterpolatedKind>,
-        usage: crate::api::TextureUse,
+        usage: crate::api::encoder::TextureUse,
     ) {
-        use crate::api::ResourceUse;
+        use crate::api::encoder::ResourceUse;
         let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         {
             let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
@@ -343,7 +346,9 @@ mod tests {
     #[test]
     fn pooled_reuse_keeps_tracker_state_for_barrier_derivation() {
         fixture(|device, queue| {
-            use crate::api::{ComputePipelineDesc, ShaderDesc, TextureUse};
+            use crate::api::encoder::TextureUse;
+            use crate::api::pipeline::ComputePipelineDesc;
+            use crate::api::shader::ShaderDesc;
             let pool = TexturePool::new(
                 &device,
                 &queue,

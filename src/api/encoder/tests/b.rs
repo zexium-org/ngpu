@@ -1,11 +1,11 @@
-use super::super::super::Result;
+use super::super::super::error::Result;
 use super::super::*;
 use super::{buffer, record_binding, scattered_pipeline, with_device, with_device_with};
-use crate::api::BufferSlice;
-use crate::api::{
-    BlasDesc, BroadcastKind, BufferDesc, BufferUsage, CommandEncoderDesc, ComputePassDesc,
-    SlotPolicy, TlasDesc,
-};
+use crate::api::accel::{BlasDesc, TlasDesc};
+use crate::api::device::SlotPolicy;
+use crate::api::encoder::{CommandEncoderDesc, ComputePassDesc};
+use crate::api::resource::BufferSlice;
+use crate::api::resource::{BroadcastKind, BufferDesc, BufferUsage};
 use crate::types::BroadcastPlacement;
 use crate::types::{ResourceAccess, ResourceCategory};
 
@@ -279,12 +279,14 @@ fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
 
         // Out-of-range geometry (4 vertices need 48 bytes) fails and
         // returns the unbuilt BLAS; the tight 3-vertex range passes.
-        let geometry = |vertex_count| crate::api::BlasGeometry {
+        let geometry = |vertex_count| crate::api::encoder::BlasGeometry {
             vertex_buffer: &vertices,
             vertex_offset: 0,
             vertex_count,
             vertex_stride: 12,
-            index_buffer: None::<&crate::api::Buffer<'_, crate::api::ScatteredKind>>,
+            index_buffer: None::<
+                &crate::api::resource::Buffer<'_, crate::api::resource::ScatteredKind>,
+            >,
             index_offset: 0,
             index_count: 0,
         };
@@ -305,11 +307,11 @@ fn blas_geometry_and_unbuilt_instances_are_validated() -> Result<()> {
         let tlas = encoder
             .build_tlas(
                 tlas,
-                &[crate::api::AccelInstance {
+                &[crate::api::accel::AccelInstance {
                     blas: &blas,
                     transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
                     mask: 0xFF,
-                    custom_index: crate::api::InstanceCustomIndex::ZERO,
+                    custom_index: crate::api::accel::InstanceCustomIndex::ZERO,
                 }],
             )
             .expect("built instance builds");

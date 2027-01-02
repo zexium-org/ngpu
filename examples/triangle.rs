@@ -1,15 +1,15 @@
 //! Offscreen render pass copied to the window (or capture) output.
 //! Run: `cargo run --example triangle --features examples`
 
-use ngpu::api::{
-    AdapterRequestDesc, Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RuntimeDesc,
-    StoreOp, Vertex2D, builtins,
-};
-use ngpu::api::{
-    AnySignature, Buffer, BufferInitDesc, BufferUsage, ColorAttachment, CommandEncoderDesc, Device,
-    MemoryPlacement, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ScatteredKind,
-    ShaderDesc, SlotPolicy, Unstaged,
-};
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Queue, SlotPolicy};
+use ngpu::api::encoder::{Color, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, CommandEncoderDesc, RenderPassDesc};
+use ngpu::api::pipeline::{AnySignature, RenderPipeline, RenderPipelineDesc};
+use ngpu::api::pipeline::{ColorTargetState, PrimitiveTopology, Vertex2D};
+use ngpu::api::resource::{Buffer, BufferInitDesc, BufferUsage, MemoryPlacement, ScatteredKind};
+use ngpu::api::shader::{ShaderDesc, Unstaged};
+use ngpu::api::shaders;
 use ngpu_example_support::{
     FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     leak_window, reveal_window, run_limit_secs,
@@ -74,7 +74,7 @@ impl<'d> App<'d> {
         run_limit_secs().unwrap_or(60.0)
     }
 
-    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
+    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::error::Result<()> {
         let device = self.device.clone();
         let queue = self.queue.clone();
         let output = match window {
@@ -93,7 +93,7 @@ impl<'d> App<'d> {
                 label: Some("triangle_vertices"),
                 contents: bytemuck::cast_slice(&vertices),
                 kind: ScatteredKind {
-                    element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
+                    element_stride: Some(ngpu::api::resource::stride_of::<Vertex2D>()),
                     placement: MemoryPlacement::DeviceLocal,
                 },
                 usage: BufferUsage::empty(),
@@ -102,7 +102,7 @@ impl<'d> App<'d> {
 
         let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("vertex_color_2d"),
-            source: builtins::VERTEX_COLOR_2D,
+            source: shaders::VERTEX_COLOR_2D,
             gpu_types: &[],
         })?;
         let pipeline = device.create_render_pipeline(
@@ -118,7 +118,7 @@ impl<'d> App<'d> {
                     ..Default::default()
                 }],
                 depth_stencil: None,
-                sample_count: ngpu::api::SampleCount::X1,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
             },
         )?;
 
@@ -133,7 +133,7 @@ impl<'d> App<'d> {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> ngpu::api::Result<()> {
+    fn render_frame(&mut self) -> ngpu::api::error::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -162,8 +162,8 @@ impl<'d> App<'d> {
             let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.draw(
-                ngpu::api::DrawRange::count(3),
-                ngpu::api::DrawRange::count(1),
+                ngpu::api::encoder::DrawRange::count(3),
+                ngpu::api::encoder::DrawRange::count(1),
             );
         }
         let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;
@@ -265,7 +265,7 @@ impl ApplicationHandler for App<'_> {
     }
 }
 
-fn main() -> ngpu::api::Result<()> {
+fn main() -> ngpu::api::error::Result<()> {
     init_tracing();
 
     let instance = Instance::new()?;

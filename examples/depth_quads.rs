@@ -1,15 +1,15 @@
 //! Two fullscreen quads whose depths cross periodically, depth-tested offscreen.
 //! Run: `cargo run --example depth_quads --features examples`
 
-use ngpu::api::{
-    AdapterRequestDesc, Color, ColorTargetState, CompareFunction, DepthFormat, DepthStencilState,
-    DepthWrite, Instance, LoadOp, PrimitiveTopology, RuntimeDesc, StoreOp, StructuredBufferElement,
-};
-use ngpu::api::{
-    AnySignature, Buffer, BufferInitDesc, BufferUsage, ColorAttachment, CommandEncoderDesc, Device,
-    MemoryPlacement, Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ScatteredKind,
-    ShaderDesc, SlotPolicy, Unstaged,
-};
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Queue, SlotPolicy};
+use ngpu::api::encoder::{Color, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, CommandEncoderDesc, RenderPassDesc};
+use ngpu::api::pipeline::{AnySignature, RenderPipeline, RenderPipelineDesc};
+use ngpu::api::pipeline::{ColorTargetState, DepthStencilState, DepthWrite, PrimitiveTopology};
+use ngpu::api::resource::{Buffer, BufferInitDesc, BufferUsage, MemoryPlacement, ScatteredKind};
+use ngpu::api::resource::{CompareFunction, DepthFormat, StructuredBufferElement};
+use ngpu::api::shader::{ShaderDesc, Unstaged};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -90,7 +90,7 @@ impl<'d> App<'d> {
         label: &str,
         z: f32,
         color: [f32; 3],
-    ) -> ngpu::api::Result<Buffer<'d, ScatteredKind>> {
+    ) -> ngpu::api::error::Result<Buffer<'d, ScatteredKind>> {
         device.create_buffer_init_sync(
             SlotPolicy::Wait,
             &BufferInitDesc {
@@ -107,7 +107,7 @@ impl<'d> App<'d> {
         )
     }
 
-    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
+    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::error::Result<()> {
         let device = self.device.clone();
         let queue = self.queue.clone();
         let output = match window {
@@ -138,7 +138,7 @@ impl<'d> App<'d> {
                     depth_write: DepthWrite::Enabled,
                     depth_compare: CompareFunction::Less,
                 }),
-                sample_count: ngpu::api::SampleCount::X1,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
             },
         )?;
 
@@ -155,7 +155,7 @@ impl<'d> App<'d> {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> ngpu::api::Result<()> {
+    fn render_frame(&mut self) -> ngpu::api::error::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -210,8 +210,8 @@ impl<'d> App<'d> {
             for quad in [&gpu.warm, &gpu.cool] {
                 pass.set_vertex_buffer(quad, 0);
                 pass.draw(
-                    ngpu::api::DrawRange::count(QUAD_VERTEX_COUNT),
-                    ngpu::api::DrawRange::count(1),
+                    ngpu::api::encoder::DrawRange::count(QUAD_VERTEX_COUNT),
+                    ngpu::api::encoder::DrawRange::count(1),
                 );
             }
         }
@@ -297,7 +297,7 @@ impl ApplicationHandler for App<'_> {
     }
 }
 
-fn main() -> ngpu::api::Result<()> {
+fn main() -> ngpu::api::error::Result<()> {
     init_tracing();
 
     let instance = Instance::new()?;

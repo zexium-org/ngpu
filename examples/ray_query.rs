@@ -2,16 +2,20 @@
 //! `RuntimeCapabilities::ray_query` or on WebGPU (no `TraceRayInline`).
 //! Run: `cargo run --example ray_query --features examples`
 
-use ngpu::api::{
-    AccelInstance, AccelRecorded, AdapterRequestDesc, AnyAccess, AnyCategory, AnySignature,
-    BindlessId, Blas, Buffer, BufferDesc, BufferInitDesc, BufferUsage, CommandEncoderDesc,
-    ComputePassDesc, ComputePipeline, ComputePipelineDesc, ComputeStage, Device, DirectKind,
-    Extent2D, Instance, InstanceCustomIndex, Maintain, MemoryPlacement, MipLevels, Queue,
-    ResourceBarrier, RuntimeDesc, ScatteredKind, ShaderDesc, SlotPolicy, StorageFormat,
-    SubmissionIndex, Texture, TextureDesc, TextureUse, Tlas,
+use ngpu::api::accel::{AccelInstance, AccelRecorded, Blas, InstanceCustomIndex, Tlas};
+use ngpu::api::device::{
+    AdapterRequestDesc, Device, Instance, Maintain, Queue, RuntimeDesc, SlotPolicy, SubmissionIndex,
 };
-use ngpu::api::{NgpuError, Result};
-use ngpu::api::{ResourceAccess, TextureFlags};
+use ngpu::api::encoder::{CommandEncoderDesc, ComputePassDesc, ResourceBarrier, TextureUse};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::resource::{
+    AnyAccess, AnyCategory, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferUsage,
+    DirectKind, Extent2D, MemoryPlacement, MipLevels, ScatteredKind, StorageFormat, Texture,
+    TextureDesc,
+};
+use ngpu::api::resource::{ResourceAccess, TextureFlags};
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -112,7 +116,7 @@ struct App<'d> {
 fn build_triangle_accel<'d>(
     device: &Device<'d>,
     queue: &Queue<'d>,
-    accel: ngpu::api::AccelCap<'d>,
+    accel: ngpu::api::accel::AccelCap<'d>,
 ) -> Result<(Blas<'d, AccelRecorded>, Tlas<'d, AccelRecorded>)> {
     let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
     let verts = device.create_buffer_init_sync(
@@ -121,7 +125,7 @@ fn build_triangle_accel<'d>(
             label: Some("triangle_positions"),
             contents: bytemuck::cast_slice(&positions),
             kind: ScatteredKind {
-                element_stride: Some(ngpu::api::nonzero_u32::<12>()),
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<12>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::ACCEL_INPUT,
@@ -130,19 +134,19 @@ fn build_triangle_accel<'d>(
     let blas = device.create_blas(
         SlotPolicy::Wait,
         accel,
-        &ngpu::api::BlasDesc {
+        &ngpu::api::accel::BlasDesc {
             label: Some("triangle_blas"),
-            max_triangles: ngpu::api::nonzero_u32::<1>(),
-            max_vertices: ngpu::api::nonzero_u32::<3>(),
+            max_triangles: ngpu::api::resource::nonzero_u32::<1>(),
+            max_vertices: ngpu::api::resource::nonzero_u32::<3>(),
             vertex_stride: 12,
         },
     )?;
     let tlas = device.create_tlas(
         SlotPolicy::Wait,
         accel,
-        &ngpu::api::TlasDesc {
+        &ngpu::api::accel::TlasDesc {
             label: Some("triangle_tlas"),
-            max_instances: ngpu::api::nonzero_u32::<1>(),
+            max_instances: ngpu::api::resource::nonzero_u32::<1>(),
         },
     )?;
 
@@ -152,7 +156,7 @@ fn build_triangle_accel<'d>(
     let blas = encoder
         .build_blas(
             blas,
-            &ngpu::api::BlasGeometry {
+            &ngpu::api::encoder::BlasGeometry {
                 vertex_buffer: &verts,
                 vertex_offset: 0,
                 vertex_count: 3,
@@ -162,7 +166,7 @@ fn build_triangle_accel<'d>(
                 index_count: 0,
             },
         )
-        .map_err(|_| ngpu::api::NgpuError::Validation("BLAS build rejected".to_string()))?;
+        .map_err(|_| ngpu::api::error::NgpuError::Validation("BLAS build rejected".to_string()))?;
     let tlas = encoder
         .build_tlas(
             tlas,
@@ -173,7 +177,7 @@ fn build_triangle_accel<'d>(
                 custom_index: InstanceCustomIndex::ZERO,
             }],
         )
-        .map_err(|_| ngpu::api::NgpuError::Validation("TLAS build rejected".to_string()))?;
+        .map_err(|_| ngpu::api::error::NgpuError::Validation("TLAS build rejected".to_string()))?;
     let built = queue.submit([encoder.finish()?])?;
     queue.poll(Maintain::WaitForSubmission(built))?;
     Ok((blas, tlas))
@@ -229,7 +233,7 @@ fn create_scratch<'d>(
             kind: DirectKind {
                 format: StorageFormat::from_texture_format(output.format().get()).ok_or_else(
                     || {
-                        ngpu::api::NgpuError::Validation(
+                        ngpu::api::error::NgpuError::Validation(
                             "ray_query scratch requires a non-sRGB output format".to_string(),
                         )
                     },
@@ -250,7 +254,7 @@ impl<'d> App<'d> {
             std::process::exit(0);
         };
         let ray_query_cap = accel;
-        let accel: ngpu::api::AccelCap<'d> = accel.into();
+        let accel: ngpu::api::accel::AccelCap<'d> = accel.into();
         let output = match &window {
             Some(window) => Output::window(&device, &queue, leak_window(window.clone()))?,
             None => Output::capture(&device, &queue)?,
@@ -276,9 +280,9 @@ impl<'d> App<'d> {
             SlotPolicy::Wait,
             &BufferDesc {
                 label: Some("uniforms"),
-                size: ngpu::api::nonzero_u64::<{ size_of::<Uniforms>() as u64 }>(),
+                size: ngpu::api::resource::nonzero_u64::<{ size_of::<Uniforms>() as u64 }>(),
                 kind: ScatteredKind {
-                    element_stride: Some(ngpu::api::stride_of::<Uniforms>()),
+                    element_stride: Some(ngpu::api::resource::stride_of::<Uniforms>()),
                     placement: MemoryPlacement::DeviceLocal,
                 },
                 usage: BufferUsage::empty(),
@@ -286,7 +290,8 @@ impl<'d> App<'d> {
         )?;
         let scratch = create_scratch(&device, &output)?;
         let tlas_id = binding(
-            tlas.bindless_id().map(ngpu::api::BindlessId::erase_kind),
+            tlas.bindless_id()
+                .map(ngpu::api::resource::BindlessId::erase_kind),
             "TLAS",
         )?;
 
@@ -338,7 +343,7 @@ impl RenderState<'_> {
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDesc {
             label: Some("ray_query"),
         });
-        encoder.barrier::<ngpu::api::AnyBufferKind, _>(&[ResourceBarrier::Texture {
+        encoder.barrier::<ngpu::api::resource::AnyBufferKind, _>(&[ResourceBarrier::Texture {
             texture: &self.scratch,
             before: TextureUse::COPY_READ,
             after: TextureUse::COMPUTE_STORAGE_WRITE,
@@ -360,17 +365,17 @@ impl RenderState<'_> {
                         "output texture",
                     )?,
                 ],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::from_u32(width.div_ceil(8))
+                ngpu::api::encoder::WorkgroupCount::from_u32(width.div_ceil(8))
                     .ok_or_else(|| NgpuError::Validation("width too large".into()))?,
-                ngpu::api::WorkgroupCount::from_u32(height.div_ceil(8))
+                ngpu::api::encoder::WorkgroupCount::from_u32(height.div_ceil(8))
                     .ok_or_else(|| NgpuError::Validation("height too large".into()))?,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
-        encoder.barrier::<ngpu::api::AnyBufferKind, _>(&[ResourceBarrier::Texture {
+        encoder.barrier::<ngpu::api::resource::AnyBufferKind, _>(&[ResourceBarrier::Texture {
             texture: &self.scratch,
             before: TextureUse::COMPUTE_STORAGE_WRITE,
             after: TextureUse::COPY_READ,

@@ -405,12 +405,18 @@ impl<'d> AnyAccelerationStructure<'d> {
     #[must_use]
     pub fn bindless_id(
         &self,
-    ) -> Option<crate::api::BindlessId<'d, crate::api::AccelCategory, crate::api::ReadAccess>> {
+    ) -> Option<
+        crate::api::resource::BindlessId<
+            'd,
+            crate::api::resource::AccelCategory,
+            crate::api::resource::ReadAccess,
+        >,
+    > {
         if !self.is_gpu_built() {
             return None;
         }
         self.handle(ResourceAccess::Read).map(|handle| {
-            crate::api::BindlessId::issue(
+            crate::api::resource::BindlessId::issue(
                 self.runtime(),
                 ResourceCategory::Accel,
                 ResourceAccess::Read,
@@ -432,10 +438,14 @@ macro_rules! recorded_bindless_id {
             pub fn bindless_id(
                 &self,
             ) -> Option<
-                crate::api::BindlessId<'d, crate::api::AccelCategory, crate::api::ReadAccess>,
+                crate::api::resource::BindlessId<
+                    'd,
+                    crate::api::resource::AccelCategory,
+                    crate::api::resource::ReadAccess,
+                >,
             > {
                 self.inner.handle(ResourceAccess::Read).map(|handle| {
-                    crate::api::BindlessId::issue(
+                    crate::api::resource::BindlessId::issue(
                         self.inner.runtime(),
                         ResourceCategory::Accel,
                         ResourceAccess::Read,

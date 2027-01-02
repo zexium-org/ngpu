@@ -10,14 +10,14 @@
 //! only a frame-borrowed encoder may record them, which the
 //! `&'f SurfaceTexture` argument proves.
 
-use super::super::Result;
+use super::super::encoder::{FrameCommandEncoder, ResourceBarrier, TextureUse};
+use super::super::error::Result;
+use super::super::pipeline::AnySignature;
 use super::super::pipeline::{ComputePipeline, ComputePipelineDesc};
-use super::super::range::{BufferSlice, TextureRegion};
 use super::super::resource::{
     AnyTextureKind, Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker,
 };
-use super::super::signature::AnySignature;
-use super::{FrameCommandEncoder, ResourceBarrier, TextureUse};
+use super::super::resource::{BufferSlice, TextureRegion};
 use crate::backend::GpuCommand;
 use crate::error::NgpuError;
 use crate::handles::BufferHandle;
@@ -205,7 +205,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub fn write_surface_texture(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         data: impl Into<Arc<[u8]>>,
         region: &TextureDataLayout,
     ) {
@@ -222,7 +222,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub fn copy_buffer_to_surface_texture<K: BufferKindMarker>(
         &mut self,
         src: &BufferSlice<'d, '_, K, 1>,
-        dst: &'f super::super::SurfaceTexture<'d, '_>,
+        dst: &'f super::super::surface::SurfaceTexture<'d, '_>,
         region: &TextureDataLayout,
     ) {
         if self.check_surface_texture(dst) {
@@ -241,7 +241,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub fn copy_texture_to_surface_texture<K: TextureKindMarker>(
         &mut self,
         src: &TextureRegion<'d, '_, K>,
-        dst: &'f super::super::SurfaceTexture<'d, '_>,
+        dst: &'f super::super::surface::SurfaceTexture<'d, '_>,
         dst_x: u32,
         dst_y: u32,
     ) {
@@ -267,7 +267,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub fn copy_surface_texture_to_texture<K: TextureKindMarker>(
         &mut self,
-        src: &'f super::super::SurfaceTexture<'d, '_>,
+        src: &'f super::super::surface::SurfaceTexture<'d, '_>,
         src_x: u32,
         src_y: u32,
         dst: &TextureRegion<'d, '_, K>,
@@ -295,7 +295,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub fn copy_render_target_to_surface_texture<const N: usize>(
         &mut self,
         src: &super::super::pipeline::RenderTarget<'d, N>,
-        dst: &'f super::super::SurfaceTexture<'d, '_>,
+        dst: &'f super::super::surface::SurfaceTexture<'d, '_>,
     ) {
         if self.check_surface_texture(dst) {
             self.copy_render_target_to_texture(src, dst.texture());
@@ -500,15 +500,15 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     /// Consumes the encoder; recording after `finish` does not compile.
     ///
     /// ```no_run
-    /// use ngpu::api::CommandEncoder;
+    /// use ngpu::api::encoder::CommandEncoder;
     /// fn once(encoder: CommandEncoder<'_>) { let _ = encoder.finish(); }
     /// ```
     ///
     /// ```compile_fail
-    /// use ngpu::api::CommandEncoder;
+    /// use ngpu::api::encoder::CommandEncoder;
     /// fn twice(mut encoder: CommandEncoder<'_>) {
     ///     let _ = encoder.finish();
-    ///     let _pass = encoder.begin_compute_pass(&ngpu::api::ComputePassDesc { label: None });
+    ///     let _pass = encoder.begin_compute_pass(&ngpu::api::encoder::ComputePassDesc { label: None });
     /// }
     /// ```
     ///

@@ -1,5 +1,5 @@
-use super::super::Result;
 use super::super::brand::{Brand, ExternalTextureCap};
+use super::super::error::Result;
 use super::common::{BindlessId, FrameBindlessId, Owned, backend_of};
 use super::kind::{
     AnyAccess, AnyCategory, AnyTextureKind, DirectInterpolatedKind, DirectKind, InterpolatedKind,
@@ -21,7 +21,7 @@ use std::sync::Arc;
 /// Texture creation descriptor, typed by kind marker `K`:
 /// creating from it yields `Texture<'d, K>`. `K = AnyTextureKind`
 /// is the explicit erased form, whose `kind` is the runtime
-/// [`TextureKindDesc`](crate::api::TextureKindDesc).
+/// [`TextureKindDesc`](crate::api::resource::TextureKindDesc).
 pub struct TextureDesc<'a, K: TextureKindMarker> {
     /// Optional label.
     pub label: Option<&'a str>,
@@ -119,7 +119,7 @@ struct TextureShared {
     flags: TextureFlags,
     slots: TextureSlots,
     /// Owner of a borrowed texture (render target/surface), kept alive.
-    _parent: Option<super::super::encoder::Keepalive>,
+    _parent: Option<super::super::encoder_impl::Keepalive>,
     /// Reuse-tracking use record, pool-managed textures only.
     stamp: Option<Arc<UseStamp>>,
 }
@@ -348,7 +348,7 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
         handle: TextureHandle,
         extent_format: (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
-        parent: Option<super::super::encoder::Keepalive>,
+        parent: Option<super::super::encoder_impl::Keepalive>,
     ) -> Texture<'d, AnyTextureKind> {
         Self::borrowed_kind(runtime, handle, extent_format, (kind, flags), parent)
     }
@@ -361,7 +361,7 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
         runtime: &Runtime,
         handle: TextureHandle,
         extent_format: (u32, u32, TextureFormat),
-        parent: Option<super::super::encoder::Keepalive>,
+        parent: Option<super::super::encoder_impl::Keepalive>,
     ) -> Texture<'d, DirectKind> {
         Self::borrowed_kind(
             runtime,
@@ -378,7 +378,7 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
         handle: TextureHandle,
         (width, height, format): (u32, u32, TextureFormat),
         (kind, flags): (TextureKind, TextureFlags),
-        parent: Option<super::super::encoder::Keepalive>,
+        parent: Option<super::super::encoder_impl::Keepalive>,
     ) -> Texture<'d, L> {
         let backend = backend_of(runtime);
         let slots = TextureSlots::query(&**backend, handle, kind, 1);
@@ -407,8 +407,8 @@ impl<'d, K: TextureKindMarker> Texture<'d, K> {
         self.shared.stamp.as_ref().map(UseStamp::acquire)
     }
 
-    pub(in super::super) fn keepalive(&self) -> super::super::encoder::Keepalive {
-        Arc::clone(&self.shared) as super::super::encoder::Keepalive
+    pub(in super::super) fn keepalive(&self) -> super::super::encoder_impl::Keepalive {
+        Arc::clone(&self.shared) as super::super::encoder_impl::Keepalive
     }
 
     pub(in super::super) fn check_region(&self, region: &TextureDataLayout) -> Result<()> {

@@ -1,5 +1,5 @@
-use super::super::Result;
 use super::super::brand::Brand;
+use super::super::error::Result;
 use super::kind::{AccessMarker, AnyAccess, AnyCategory, CategoryMarker};
 use crate::backend::{BarrierResource, GpuBackend, SharedBackend};
 use crate::error::NgpuError;
@@ -18,13 +18,13 @@ pub fn backend_of(runtime: &Runtime) -> &SharedBackend {
 /// frame borrow for surface-image ids (`'static` for ordinary
 /// resources): a surface id can only be recorded into an encoder
 /// carrying the same frame borrow, and that encoder's
-/// [`CommandBuffer`](super::super::CommandBuffer) must be submitted
+/// [`CommandBuffer`](super::super::encoder::CommandBuffer) must be submitted
 /// before the frame can present, because presenting moves the
 /// frame while the borrow is live. No lease or expiry check
 /// remains; the borrow checker is the whole mechanism.
 ///
 /// `set_bindings` validates category/access at record time (errors
-/// at [`CommandEncoder::finish`](super::super::CommandEncoder::finish)).
+/// at [`CommandEncoder::finish`](super::super::encoder::CommandEncoder::finish)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameBindlessId<'d, 'f, C: CategoryMarker, A: AccessMarker> {
     /// Backend bindless slot; independent space per category.

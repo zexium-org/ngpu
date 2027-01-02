@@ -3,10 +3,10 @@
 //! [`CommandEncoder::finish`].
 
 use super::brand::Brand;
+use super::pipeline::AnySignature;
 use super::pipeline::ComputePipeline;
 use super::resource::{AnyBufferKind, AnyTextureKind, BufferKindMarker, TextureKindMarker};
 use super::resource::{Buffer, Texture};
-use super::signature::AnySignature;
 use crate::backend::{BarrierResource, DeclaredUse, GraphCommand};
 pub use crate::barrier::{Access, Stage, Usage};
 pub use crate::barrier::{BufferUse, TextureUse};
@@ -16,14 +16,21 @@ use crate::use_stamp::StampGuard;
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
+#[path = "encoder/accel.rs"]
 mod accel;
+#[path = "encoder/barrier.rs"]
 mod barrier;
+#[path = "encoder/command.rs"]
 mod command;
+#[path = "encoder/copy.rs"]
 mod copy;
+#[path = "encoder/passes.rs"]
 mod passes;
 #[cfg(feature = "graphics")]
+#[path = "encoder/render_pass.rs"]
 mod render_pass;
 #[cfg(test)]
+#[path = "encoder/tests.rs"]
 mod tests;
 
 pub use accel::BlasGeometry;
@@ -154,7 +161,7 @@ pub struct TextureCopyRegion {
 ///
 /// `'d` is the device brand. `'f` is a surface-frame borrow
 /// (`'static` for ordinary encoders from
-/// [`Device::create_command_encoder`](super::Device::create_command_encoder);
+/// [`Device::create_command_encoder`](super::device::Device::create_command_encoder);
 /// a frame borrow for encoders from
 /// `SurfaceFrame::create_encoder`). Only a frame-borrowed encoder
 /// can record surface-image work, and its command buffer must be

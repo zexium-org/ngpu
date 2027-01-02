@@ -1,8 +1,10 @@
 use super::super::brand::Brand;
-use super::super::queue::Queue;
-use super::super::resource::{Texture, backend_of};
-use super::super::{Device, Result};
-use super::frame::{SurfaceFrame, SurfaceTexture};
+use super::super::device::Device;
+use super::super::device::Queue;
+use super::super::error::Result;
+use super::super::resource::Texture;
+use super::super::resource_impl::backend_of;
+use super::super::surface::{SurfaceFrame, SurfaceTexture};
 use super::inner::{SurfaceInner, SurfaceState};
 use crate::error::{NgpuError, SurfaceError};
 use crate::sync::MutexExt;
@@ -21,8 +23,9 @@ use std::sync::{Arc, Mutex};
 /// The window borrow cannot be escaped: a surface cannot outlive its window.
 ///
 /// ```no_run
-/// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-/// use ngpu::api::{Device, Queue, Surface, SurfaceDesc};
+/// use ngpu::api::surface::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+/// use ngpu::api::device::{Device, Queue};
+/// use ngpu::api::surface::{Surface, SurfaceDesc};
 /// fn keep<'d, 'w, W: HasWindowHandle + HasDisplayHandle>(
 ///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceDesc<'_>,
 /// ) -> Surface<'d, 'w> {
@@ -31,8 +34,9 @@ use std::sync::{Arc, Mutex};
 /// ```
 ///
 /// ```compile_fail
-/// use ngpu::api::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-/// use ngpu::api::{Device, Queue, Surface, SurfaceDesc};
+/// use ngpu::api::surface::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+/// use ngpu::api::device::{Device, Queue};
+/// use ngpu::api::surface::{Surface, SurfaceDesc};
 /// fn escape<'d, 'w, W: HasWindowHandle + HasDisplayHandle>(
 ///     device: &Device<'d>, queue: &Queue<'d>, window: &'w W, config: &SurfaceDesc<'_>,
 /// ) -> Surface<'d, 'static> {
@@ -100,7 +104,7 @@ impl<'d, 'w> Surface<'d, 'w> {
     /// frame is alive does not compile.
     ///
     /// ```compile_fail
-    /// use ngpu::api::{Surface, SurfaceFrame};
+    /// use ngpu::api::surface::{Surface, SurfaceFrame};
     /// fn twice(surface: &mut Surface<'_, '_>) {
     ///     let _frame = surface.begin_frame();
     ///     let _again = surface.begin_frame();
@@ -108,7 +112,7 @@ impl<'d, 'w> Surface<'d, 'w> {
     /// ```
     ///
     /// ```compile_fail
-    /// use ngpu::api::Surface;
+    /// use ngpu::api::surface::Surface;
     /// fn resize_during_frame(surface: &mut Surface<'_, '_>) {
     ///     let _frame = surface.begin_frame();
     ///     let _ = surface.resize(640, 480);
@@ -140,7 +144,7 @@ impl<'d, 'w> Surface<'d, 'w> {
             &self.inner.runtime,
             texture_handle,
             (width, height, format),
-            Some(Arc::clone(&self.inner) as super::super::encoder::Keepalive),
+            Some(Arc::clone(&self.inner) as super::super::encoder_impl::Keepalive),
         );
         Ok(SurfaceFrame {
             inner: Arc::clone(&self.inner),

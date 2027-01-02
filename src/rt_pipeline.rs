@@ -5,7 +5,7 @@
 //! pipeline machinery, only on shader modules and the backend, so
 //! grouping it with graphics pipelines would invent a dependency
 //! that does not exist. Its descriptor is re-exported flat at
-//! `api::RayTracingPipelineDesc` like every other public type.
+//! `api::pipeline::RayTracingPipelineDesc` like every other public type.
 
 use crate::api::brand::RayTracingPipelinesCap;
 use crate::backend::{GpuRayTracingPipelineDesc, RayTracingPipelineHandle, SharedBackend};
@@ -22,7 +22,7 @@ pub struct RayTracingPipeline {
     pub(crate) handle: RayTracingPipelineHandle,
 }
 
-/// Shader modules for [`crate::api::Device::create_ray_tracing_pipeline`].
+/// Shader modules for [`crate::api::device::Device::create_ray_tracing_pipeline`].
 ///
 /// Contract: triangle hit group only (no any-hit, intersection, or
 /// callable shaders); hit attributes are the built-in barycentrics

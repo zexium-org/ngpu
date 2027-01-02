@@ -288,7 +288,7 @@ pub enum FilterMode {
 /// cannot be constructed; [`Anisotropy::new`] is the only entry.
 ///
 /// ```compile_fail
-/// let anisotropy = ngpu::api::Anisotropy::Max(f32::NAN);
+/// let anisotropy = ngpu::api::resource::Anisotropy::Max(f32::NAN);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Anisotropy(AnisotropyKind);
@@ -339,7 +339,7 @@ impl Default for Anisotropy {
 /// constructed; [`LodRange::new`] is the only entry.
 ///
 /// ```compile_fail
-/// let lod = ngpu::api::LodRange { min: 4.0, max: 2.0 };
+/// let lod = ngpu::api::resource::LodRange { min: 4.0, max: 2.0 };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LodRange {

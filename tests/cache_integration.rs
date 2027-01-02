@@ -1,10 +1,9 @@
 #[cfg(feature = "vulkan")]
-use ngpu::api::BackendType;
+use ngpu::api::device::BackendType;
+use ngpu::api::device::{AdapterRequestDesc, Device, Instance, RuntimeDesc};
+use ngpu::api::pipeline::ComputePipelineDesc;
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 use ngpu::api::shader_cache::{NGPU_SHADER_CACHE_MAGIC, ShaderBytecodeDiskCache};
-use ngpu::api::{
-    AdapterRequestDesc, ComputePipelineDesc, ComputeStage, Device, Instance, RuntimeDesc,
-    ShaderDesc,
-};
 const CACHE_TEST_COMPUTE: &str = r"
 import ngpu_std;
 
@@ -18,7 +17,7 @@ void cs_main(Scattered<uint> data, ThreadId id) {
 /// Compile the test shader and create (then drop) a compute
 /// pipeline on a branded device over `runtime`; the caller drops
 /// its runtime clone afterwards to trigger device teardown.
-fn create_pipeline_on(runtime: ngpu::api::Runtime) {
+fn create_pipeline_on(runtime: ngpu::api::device::Runtime) {
     Device::with(runtime, |api_device, _queue| {
         let shader = api_device
             .create_shader_as::<ComputeStage>(&ShaderDesc {
@@ -28,7 +27,7 @@ fn create_pipeline_on(runtime: ngpu::api::Runtime) {
             })
             .expect("compile CACHE_TEST_COMPUTE");
         let pipeline = api_device
-            .create_compute_pipeline::<ngpu::api::AnySignature, _>(
+            .create_compute_pipeline::<ngpu::api::pipeline::AnySignature, _>(
                 (),
                 None,
                 &ComputePipelineDesc {
@@ -43,7 +42,7 @@ fn create_pipeline_on(runtime: ngpu::api::Runtime) {
 }
 
 #[cfg(feature = "vulkan")]
-fn try_vulkan_gpu() -> Option<(Instance, ngpu::api::Runtime)> {
+fn try_vulkan_gpu() -> Option<(Instance, ngpu::api::device::Runtime)> {
     let instance = Instance::new().ok()?;
     let device = instance
         .request_adapter(&AdapterRequestDesc::default())

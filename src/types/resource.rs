@@ -4,7 +4,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// Compile-time-checked nonzero `u32` for descriptor fields.
 ///
 /// ```compile_fail
-/// let n = ngpu::api::nonzero_u32::<0>();
+/// let n = ngpu::api::resource::nonzero_u32::<0>();
 /// ```
 #[must_use]
 pub const fn nonzero_u32<const N: u32>() -> NonZeroU32 {
@@ -16,7 +16,7 @@ pub const fn nonzero_u32<const N: u32>() -> NonZeroU32 {
 /// Compile-time-checked nonzero `u64` for descriptor fields.
 ///
 /// ```compile_fail
-/// let n = ngpu::api::nonzero_u64::<0>();
+/// let n = ngpu::api::resource::nonzero_u64::<0>();
 /// ```
 #[must_use]
 pub const fn nonzero_u64<const N: u64>() -> NonZeroU64 {
@@ -28,7 +28,7 @@ pub const fn nonzero_u64<const N: u64>() -> NonZeroU64 {
 /// Element stride of `T` as a nonzero `u32`, checked at compile time.
 ///
 /// ```rust
-/// assert_eq!(ngpu::api::stride_of::<u16>().get(), 2);
+/// assert_eq!(ngpu::api::resource::stride_of::<u16>().get(), 2);
 /// ```
 #[must_use]
 pub const fn stride_of<T>() -> NonZeroU32 {
@@ -56,7 +56,7 @@ use bytemuck::{Pod, Zeroable};
 /// component (indirect dispatch treats it as no work).
 ///
 /// ```compile_fail
-/// let shape = ngpu::api::DispatchShape { x: 1, y: 1, z: 1 };
+/// let shape = ngpu::api::encoder::DispatchShape { x: 1, y: 1, z: 1 };
 /// ```
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Pod, Zeroable)]
@@ -100,12 +100,12 @@ impl DispatchShape {
 /// in the same range). Zero is allowed and records no work.
 ///
 /// ```rust
-/// let n = ngpu::api::WorkgroupCount::new::<64>();
+/// let n = ngpu::api::encoder::WorkgroupCount::new::<64>();
 /// assert_eq!(n.get(), 64);
 /// ```
 ///
 /// ```compile_fail
-/// let n = ngpu::api::WorkgroupCount::new::<65536>();
+/// let n = ngpu::api::encoder::WorkgroupCount::new::<65536>();
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct WorkgroupCount(u32);
@@ -203,16 +203,16 @@ impl PushWord for f32 {
 /// compile time, so an over-long bind cannot be expressed.
 ///
 /// ```rust
-/// let words = ngpu::api::PushWords::new([1u32, 2]);
+/// let words = ngpu::api::encoder::PushWords::new([1u32, 2]);
 /// assert_eq!(words.len(), 2);
 /// ```
 ///
 /// ```compile_fail
-/// let words = ngpu::api::PushWords::new([0u32; 9]);
+/// let words = ngpu::api::encoder::PushWords::new([0u32; 9]);
 /// ```
 ///
 /// ```compile_fail
-/// let words = ngpu::api::PushWords::<9>::default();
+/// let words = ngpu::api::encoder::PushWords::<9>::default();
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PushWords<const N: usize>([u32; N]);

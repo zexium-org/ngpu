@@ -1,7 +1,7 @@
 //! Planar video frames (NV12/YUV420P/P010): upload and bindless ids.
 //!
 //! Planes are `Interpolated` textures. No backend sets
-//! [`RuntimeFeatures::YCBCR_SAMPLER`], so conversion is manual: sample the
+//! [RuntimeFeatures::YCBCR_SAMPLER](crate::api::device::RuntimeFeatures::YCBCR_SAMPLER), so conversion is manual: sample the
 //! planes and convert in shader via the `ngpu_sample_*` / `ngpu_yuv_*`
 //! helpers in `ngpu_std`. Uploaded P010 raw bytes are held as `Rg8Unorm`
 //! (Y) / `Rgba8Unorm` (UV) and must be sampled with a nearest filter,
@@ -9,10 +9,12 @@
 //! code. An imported P010 image instead exposes true `R16Unorm` /
 //! `Rg16Unorm` plane views (sample with `ngpu_sample_p010_unorm`).
 
-use crate::api::{
-    BindlessId, Device, ExternalTextureCap, FrameCommandEncoder, InterpolatedKind, Queue,
-    ReadAccess, Result, SlotPolicy, Texture, TextureCategory, TextureDataLayout, TextureDesc,
-    TextureRegion,
+use crate::api::device::{Device, Queue, SlotPolicy};
+use crate::api::encoder::FrameCommandEncoder;
+use crate::api::error::Result;
+use crate::api::resource::{
+    BindlessId, ExternalTextureCap, InterpolatedKind, ReadAccess, Texture, TextureCategory,
+    TextureDataLayout, TextureDesc, TextureRegion,
 };
 use crate::error::NgpuError;
 use crate::runtime::RuntimeFeatures;

@@ -1,11 +1,13 @@
+use super::super::super::encoder::FrameRenderPass;
+use super::super::super::encoder::ResourceUse;
 use super::super::passes::{BoundDraw, Mesh, Raster};
-use super::super::{Access, ResourceUse, Stage};
-use super::{DrawKind, FrameRenderPass, RenderPassState};
-use crate::api::encoder_pool::BindingSet;
+use super::super::{Access, Stage};
+use super::{DrawKind, RenderPassState};
+use crate::api::encoder::BindingSet;
 use crate::api::pipeline::ProvenScissor;
+use crate::api::pipeline::{MeshPipeline, RenderPipeline};
 use crate::api::resource::{Buffer, BufferKindMarker, FrameBindlessId};
 use crate::api::signature::{AnySignature, PipelineSignature};
-use crate::api::{MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
 use crate::types::{DrawRange, IndexFormat, PushWords, SampleCount, WorkgroupCount};
 
@@ -56,7 +58,7 @@ impl<'d, 'f, 'a, S, const N: usize> FrameRenderPass<'d, 'f, 'a, S, N> {
     #[cfg(feature = "graphics")]
     pub fn declare_surface_use(
         &mut self,
-        texture: &'f crate::api::SurfaceTexture<'d, '_>,
+        texture: &'f crate::api::surface::SurfaceTexture<'d, '_>,
         usage: super::super::TextureUse,
     ) {
         let inner = &mut self.inner;
@@ -197,7 +199,7 @@ impl<'d, 'f, 'a, S, const N: usize> FrameRenderPass<'d, 'f, 'a, S, N> {
     }
 
     /// Limit later draws to a rectangle proven to fit this pass's
-    /// target by [`AnyRenderTarget::prove_scissor`](crate::api::AnyRenderTarget::prove_scissor).
+    /// target by [`AnyRenderTarget::prove_scissor`](crate::api::pipeline::AnyRenderTarget::prove_scissor).
     /// A proof minted for another target is a validation error.
     pub fn set_scissor_rect(&mut self, proof: ProvenScissor<'d>) {
         if self.inner.target != Some(proof.target_raw) {
@@ -285,7 +287,12 @@ impl<'d, 'f, Kind, Sig: PipelineSignature<'d>, const N: usize>
 
     fn bind(
         &mut self,
-        resources: &[FrameBindlessId<'d, 'f, crate::api::AnyCategory, crate::api::AnyAccess>],
+        resources: &[FrameBindlessId<
+            'd,
+            'f,
+            crate::api::resource::AnyCategory,
+            crate::api::resource::AnyAccess,
+        >],
         words: &[u32],
         proven: bool,
     ) {

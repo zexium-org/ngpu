@@ -22,7 +22,7 @@
 //! Broadcast buffers have no write id:
 //!
 //! ```compile_fail
-//! use ngpu::api::{BroadcastKind, Buffer};
+//! use ngpu::api::resource::{BroadcastKind, Buffer};
 //! fn f(buffer: &Buffer<'_, BroadcastKind>) {
 //!     let _ = buffer.write_id();
 //! }
@@ -31,7 +31,7 @@
 //! Interpolated textures have no write id:
 //!
 //! ```compile_fail
-//! use ngpu::api::{InterpolatedKind, Texture};
+//! use ngpu::api::resource::{InterpolatedKind, Texture};
 //! fn f(texture: &Texture<'_, InterpolatedKind>) {
 //!     let _ = texture.write_id(0);
 //! }
@@ -40,7 +40,7 @@
 //! A scattered write id cannot fill a broadcast read slot:
 //!
 //! ```compile_fail
-//! use ngpu::api::{
+//! use ngpu::api::resource::{
 //!     BindlessId, BroadcastCategory, ReadAccess, ScatteredCategory, WriteAccess,
 //! };
 //! fn f(id: BindlessId<'_, ScatteredCategory, WriteAccess>) {

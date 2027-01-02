@@ -1,19 +1,24 @@
 //! Compute ping-pong into a fullscreen render pass; idle redraws skip the step.
 //! Run: `cargo run --example game_of_life --features examples`
 
-use ngpu::api::ResourceAccess;
-use ngpu::api::{
-    AdapterRequestDesc, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RuntimeDesc,
-    StoreOp, VertexBufferLayout,
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Queue, SlotPolicy};
+use ngpu::api::encoder::{
+    BufferUse, ColorAttachment, CommandEncoderDesc, ComputePassDesc, RenderPassDesc,
+    ResourceBarrier,
 };
-use ngpu::api::{
-    AnyAccess, AnyCategory, AnySignature, BindlessId, Buffer, BufferInitDesc, BufferUsage,
-    BufferUse, ColorAttachment, CommandEncoderDesc, ComputePassDesc, ComputePipeline,
-    ComputePipelineDesc, ComputeStage, Device, MemoryPlacement, Queue, RenderPassDesc,
-    RenderPipeline, RenderPipelineDesc, ResourceBarrier, ScatteredKind, ShaderDesc, SlotPolicy,
-    Unstaged,
+use ngpu::api::encoder::{LoadOp, StoreOp};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{
+    AnySignature, ComputePipeline, ComputePipelineDesc, RenderPipeline, RenderPipelineDesc,
 };
-use ngpu::api::{NgpuError, Result};
+use ngpu::api::pipeline::{ColorTargetState, PrimitiveTopology, VertexBufferLayout};
+use ngpu::api::resource::ResourceAccess;
+use ngpu::api::resource::{
+    AnyAccess, AnyCategory, BindlessId, Buffer, BufferInitDesc, BufferUsage, MemoryPlacement,
+    ScatteredKind,
+};
+use ngpu::api::shader::{ComputeStage, ShaderDesc, Unstaged};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -211,7 +216,7 @@ impl<'d> RenderState<'d> {
                     label: Some("cells"),
                     contents: bytemuck::cast_slice(&initial_state),
                     kind: ScatteredKind {
-                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                        element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                         placement: MemoryPlacement::DeviceLocal,
                     },
                     usage: BufferUsage::empty(),
@@ -242,7 +247,7 @@ impl<'d> RenderState<'d> {
                     ..Default::default()
                 }],
                 depth_stencil: None,
-                sample_count: ngpu::api::SampleCount::X1,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
             },
         )?;
 
@@ -270,7 +275,7 @@ impl<'d> RenderState<'d> {
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDesc {
             label: Some("game_of_life"),
         });
-        encoder.barrier::<_, ngpu::api::AnyTextureKind>(&[
+        encoder.barrier::<_, ngpu::api::resource::AnyTextureKind>(&[
             write_to_read(read, BufferUse::COMPUTE_STORAGE_READ),
             ResourceBarrier::Buffer {
                 buffer: write,
@@ -288,12 +293,12 @@ impl<'d> RenderState<'d> {
                     binding(read, ResourceAccess::Read)?,
                     binding(write, ResourceAccess::Write)?,
                 ],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::new::<{ GRID_WIDTH.div_ceil(8) }>(),
-                ngpu::api::WorkgroupCount::new::<{ GRID_HEIGHT.div_ceil(8) }>(),
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::new::<{ GRID_WIDTH.div_ceil(8) }>(),
+                ngpu::api::encoder::WorkgroupCount::new::<{ GRID_HEIGHT.div_ceil(8) }>(),
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
         encoder.barrier(&[write_to_read(write, BufferUse::FRAGMENT_STORAGE_READ)]);
@@ -312,11 +317,11 @@ impl<'d> RenderState<'d> {
             let mut pass = pass.set_pipeline(&self.render_pipeline);
             pass.set_bindings(
                 &[binding(write, ResourceAccess::Read)?],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.draw(
-                ngpu::api::DrawRange::count(3),
-                ngpu::api::DrawRange::count(1),
+                ngpu::api::encoder::DrawRange::count(3),
+                ngpu::api::encoder::DrawRange::count(1),
             );
         }
         let _ = self.output.present(&self.device, &self.queue, encoder)?;

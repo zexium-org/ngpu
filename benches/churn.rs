@@ -6,12 +6,14 @@
 //! Run: `cargo bench --no-default-features --features mock --bench churn`
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
-use ngpu::api::{
-    AnySignature, Buffer, BufferDesc, BufferPool, BufferUsage, BufferUse, CommandEncoderDesc,
-    ComputePassDesc, ComputePipeline, ComputePipelineDesc, ComputeStage, Device, EncoderPool,
-    EncoderPoolBudget, Maintain, MemoryPlacement, PooledBuffer, Queue, ResourceUse, RetainedBudget,
-    Sampler, SamplerDesc, ScatteredKind, ShaderDesc, SlotPolicy,
+use ngpu::api::device::{Device, Maintain, Queue, RetainedBudget, SlotPolicy};
+use ngpu::api::encoder::{BufferUse, CommandEncoderDesc, ComputePassDesc, ResourceUse};
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::pool::{BufferPool, EncoderPool, EncoderPoolBudget, PooledBuffer};
+use ngpu::api::resource::{
+    Buffer, BufferDesc, BufferUsage, MemoryPlacement, Sampler, SamplerDesc, ScatteredKind,
 };
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 use std::collections::VecDeque;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -76,9 +78,9 @@ fn run_frame<'d>(
                     SlotPolicy::Wait,
                     &BufferDesc {
                         label: Some("item"),
-                        size: ngpu::api::nonzero_u64::<64>(),
+                        size: ngpu::api::resource::nonzero_u64::<64>(),
                         kind: ScatteredKind {
-                            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                            element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                             placement: MemoryPlacement::DeviceLocal,
                         },
                         usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
@@ -106,9 +108,9 @@ fn run_frame<'d>(
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let _ = queue
@@ -144,9 +146,9 @@ fn run_pooled_frame<'d>(
                     SlotPolicy::Wait,
                     &BufferDesc {
                         label: Some("item"),
-                        size: ngpu::api::nonzero_u64::<64>(),
+                        size: ngpu::api::resource::nonzero_u64::<64>(),
                         kind: ScatteredKind {
-                            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                            element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                             placement: MemoryPlacement::DeviceLocal,
                         },
                         usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
@@ -174,9 +176,9 @@ fn run_pooled_frame<'d>(
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let _ = queue

@@ -1,14 +1,17 @@
 //! `Queue` submission, host writes, and completion polling.
 
-use super::super::Result;
-use super::super::encoder::{CommandEncoder, FrameCommandBuffer};
-use super::super::range::{BufferSlice, TextureRegion as ProvenTextureRegion};
-use super::super::resource::{
-    Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker, backend_of,
+use super::super::device::TrySubmitError;
+use super::super::device::{
+    InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex,
 };
-use super::TrySubmitError;
+use super::super::encoder::{CommandEncoder, FrameCommandBuffer};
+use super::super::error::Result;
+use super::super::resource::{
+    Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker,
+};
+use super::super::resource::{BufferSlice, TextureRegion as ProvenTextureRegion};
+use super::super::resource_impl::backend_of;
 use super::derive::{derive_barriers, lower_compute_bindings, submit_resources};
-use super::{InFlightBudget, Maintain, Queue, RetainedBudget, RetainedPressure, SubmissionIndex};
 use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
 use crate::context::{Context, ContextGpuTiming};
 use crate::error::NgpuError;

@@ -1,9 +1,10 @@
-use super::super::Result;
-use super::super::queue::SubmissionIndex;
+use super::super::device::SubmissionIndex;
+use super::super::error::Result;
 use super::super::resource::{
     AnyAccess, AnyCategory, DirectKind, FrameBindlessId, ReadWriteAccess, StorageImageCategory,
-    Texture, WriteAccess, backend_of,
+    Texture, WriteAccess,
 };
+use super::super::resource_impl::backend_of;
 use super::handle::Surface;
 use super::inner::SurfaceInner;
 use crate::backend::{BarrierResource, FrameToken};
@@ -18,7 +19,7 @@ use std::sync::Arc;
 /// former lease escapes are closed by lifetimes instead:
 /// [`Self::bindless_id`] carries the borrow of this texture, so it
 /// can only be recorded into a frame-borrowed encoder, and that
-/// encoder's [`CommandBuffer`](super::super::CommandBuffer) must
+/// encoder's [`CommandBuffer`](super::super::encoder::CommandBuffer) must
 /// be submitted before the frame can present (presenting moves
 /// the frame while the borrow is live). No lease, generation, or
 /// expiry check remains.
@@ -157,7 +158,8 @@ impl<'d> SurfaceFrame<'d, '_, '_> {
     /// record surface work at all:
     ///
     /// ```compile_fail
-    /// use ngpu::api::{CommandEncoder, SurfaceTexture, TextureUse};
+    /// use ngpu::api::encoder::{CommandEncoder, TextureUse};
+    /// use ngpu::api::surface::SurfaceTexture;
     /// fn ordinary<'d>(
     ///     encoder: &mut CommandEncoder<'d>,
     ///     texture: &SurfaceTexture<'d, '_>,
@@ -174,7 +176,8 @@ impl<'d> SurfaceFrame<'d, '_, '_> {
     /// compile:
     ///
     /// ```compile_fail
-    /// use ngpu::api::{Device, SurfaceFrame};
+    /// use ngpu::api::device::Device;
+    /// use ngpu::api::surface::SurfaceFrame;
     /// fn early<'d>(frame: SurfaceFrame<'_, '_, 'd>, device: &Device<'d>) {
     ///     let encoder = frame.encoder(device);
     ///     let buffer = encoder.finish().unwrap();
@@ -187,15 +190,16 @@ impl<'d> SurfaceFrame<'d, '_, '_> {
     /// (frame-less) id for use after present:
     ///
     /// ```compile_fail
-    /// use ngpu::api::{BindlessId, ResourceAccess, SurfaceFrame};
-    /// fn stash<'d>(frame: &SurfaceFrame<'d, '_, '_>) -> BindlessId<'d, ngpu::api::AnyCategory, ngpu::api::AnyAccess> {
+    /// use ngpu::api::resource::{BindlessId, ResourceAccess};
+    /// use ngpu::api::surface::SurfaceFrame;
+    /// fn stash<'d>(frame: &SurfaceFrame<'d, '_, '_>) -> BindlessId<'d, ngpu::api::resource::AnyCategory, ngpu::api::resource::AnyAccess> {
     ///     frame.texture().bindless_id(ResourceAccess::Write, 0).unwrap()
     /// }
     /// ```
     pub fn encoder(
         &self,
-        device: &super::super::Device<'d>,
-    ) -> super::super::FrameCommandEncoder<'d, '_> {
+        device: &super::super::device::Device<'d>,
+    ) -> super::super::encoder::FrameCommandEncoder<'d, '_> {
         device.create_command_encoder_for_frame()
     }
 
@@ -205,12 +209,12 @@ impl<'d> SurfaceFrame<'d, '_, '_> {
     /// Consumes the frame; presenting twice does not compile.
     ///
     /// ```no_run
-    /// use ngpu::api::SurfaceFrame;
+    /// use ngpu::api::surface::SurfaceFrame;
     /// fn once(frame: SurfaceFrame<'_, '_, '_>) { let _ = frame.present(None); }
     /// ```
     ///
     /// ```compile_fail
-    /// use ngpu::api::SurfaceFrame;
+    /// use ngpu::api::surface::SurfaceFrame;
     /// fn twice(frame: SurfaceFrame<'_, '_, '_>) {
     ///     let _ = frame.present(None);
     ///     let _ = frame.present(None);

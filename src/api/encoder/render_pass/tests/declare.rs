@@ -1,7 +1,9 @@
-use super::super::super::{ResourceUse, Stage, TextureUse};
+use super::super::super::super::encoder::{ResourceUse, TextureUse};
+use super::super::super::Stage;
 use super::super::*;
 use super::{texture, with_fixture, with_fixture_with};
-use crate::api::{CommandEncoderDesc, Result};
+use crate::api::encoder::CommandEncoderDesc;
+use crate::api::error::Result;
 use crate::backend::{BarrierResource, GpuCommand, GraphCommand};
 use crate::types::{Color, LoadOp, ResourceAccess, StoreOp};
 
@@ -216,7 +218,11 @@ fn submit_render_then_compute_sampled_read_derives_barrier() -> Result<()> {
         let mut encoder = fixture
             .device
             .create_command_encoder(&CommandEncoderDesc { label: None });
-        fixture.record_draw::<crate::api::DirectInterpolatedKind>(&mut encoder, None, None);
+        fixture.record_draw::<crate::api::resource::DirectInterpolatedKind>(
+            &mut encoder,
+            None,
+            None,
+        );
         fixture.record_dispatch(
             &mut encoder,
             Some((&attachment, TextureUse::COMPUTE_SAMPLED_READ)),
@@ -260,7 +266,11 @@ fn submit_missing_declaration_is_rejected_by_mock_validation() -> Result<()> {
         let mut encoder = fixture
             .device
             .create_command_encoder(&CommandEncoderDesc { label: None });
-        fixture.record_draw::<crate::api::DirectInterpolatedKind>(&mut encoder, None, None);
+        fixture.record_draw::<crate::api::resource::DirectInterpolatedKind>(
+            &mut encoder,
+            None,
+            None,
+        );
         fixture.record_dispatch(&mut encoder, None, Some(&attachment));
         assert!(fixture.queue.submit([encoder.finish()?]).is_err());
         Ok(())

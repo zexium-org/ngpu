@@ -5,7 +5,7 @@
 //! Lifetime order is brand first, then borrow:
 //! `BufferSlice<'d, 'a, K, A>`.
 
-use super::Result;
+use super::error::Result;
 use super::resource::{Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker};
 use crate::error::NgpuError;
 

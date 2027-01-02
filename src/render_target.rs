@@ -1,4 +1,4 @@
-//! Offscreen render target backing [`crate::api::RenderTarget`].
+//! Offscreen render target backing [`crate::api::pipeline::RenderTarget`].
 
 use crate::backend::{BarrierResource, RenderTargetHandle, TextureHandle};
 use crate::runtime::Runtime;

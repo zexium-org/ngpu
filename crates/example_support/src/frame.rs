@@ -1,13 +1,16 @@
 use crate::recording::CaptureDump;
+use ngpu::api::device::{Device, Maintain, Queue, SlotPolicy, SubmissionIndex};
+use ngpu::api::encoder::CommandEncoder;
+use ngpu::api::pipeline::{RenderTarget, RenderTargetDesc};
 use ngpu::api::readback::{ReadbackOutcome, ReadbackRing};
-use ngpu::api::{
-    AnyTextureKind, CommandEncoder, Device, DirectKind, Maintain, Queue, RenderTarget,
-    RenderTargetDesc, SlotPolicy, SubmissionIndex, Surface, Texture, TextureDesc,
-    TextureKindMarker, TextureRegion,
+use ngpu::api::resource::{
+    AnyTextureKind, DirectKind, Texture, TextureDesc, TextureKindMarker, TextureRegion,
 };
-use ngpu::api::{
-    DepthFormat, Extent2D, MipLevels, RenderFormat, StorageFormat, SurfaceDesc, TextureFlags,
+use ngpu::api::resource::{
+    DepthFormat, Extent2D, MipLevels, RenderFormat, StorageFormat, TextureFlags,
 };
+use ngpu::api::surface::Surface;
+use ngpu::api::surface::SurfaceDesc;
 use winit::window::Window;
 
 struct Capture<'d> {
@@ -40,7 +43,7 @@ impl<'d, 'w> Output<'d, 'w> {
         format: RenderFormat,
         (width, height): (u32, u32),
         depth: Option<DepthFormat>,
-    ) -> ngpu::api::Result<RenderTarget<'d, 1>> {
+    ) -> ngpu::api::error::Result<RenderTarget<'d, 1>> {
         device.create_render_target(
             SlotPolicy::Wait,
             &RenderTargetDesc {
@@ -51,7 +54,7 @@ impl<'d, 'w> Output<'d, 'w> {
                 ),
                 color_formats: [format],
                 depth,
-                sample_count: ngpu::api::SampleCount::X1,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
             },
         )
     }
@@ -64,7 +67,7 @@ impl<'d, 'w> Output<'d, 'w> {
         mut self,
         device: &Device<'d>,
         depth: DepthFormat,
-    ) -> ngpu::api::Result<Self> {
+    ) -> ngpu::api::error::Result<Self> {
         self.depth = Some(depth);
         self.target = Self::target_for(device, self.target.format(), self.size(), self.depth)?;
         Ok(self)
@@ -78,7 +81,7 @@ impl<'d, 'w> Output<'d, 'w> {
         device: &Device<'d>,
         queue: &Queue<'d>,
         window: &'w Window,
-    ) -> ngpu::api::Result<Self> {
+    ) -> ngpu::api::error::Result<Self> {
         // The window size is the initial extent: platforms that do
         // not fix one (Vulkan/Wayland) otherwise start occluded at
         // (0, 0) until the first resize event.
@@ -101,7 +104,7 @@ impl<'d, 'w> Output<'d, 'w> {
     ///
     /// # Errors
     /// Dump file, capture texture, readback ring, or render target creation fails.
-    pub fn capture(device: &Device<'d>, queue: &Queue<'d>) -> ngpu::api::Result<Self> {
+    pub fn capture(device: &Device<'d>, queue: &Queue<'d>) -> ngpu::api::error::Result<Self> {
         const READBACK_SLOTS: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(3) {
             Some(slots) => slots,
             None => std::num::NonZeroUsize::MIN,
@@ -187,7 +190,7 @@ impl<'d, 'w> Output<'d, 'w> {
         device: &Device<'d>,
         width: u32,
         height: u32,
-    ) -> ngpu::api::Result<()> {
+    ) -> ngpu::api::error::Result<()> {
         if let Sink::Window(surface) = &mut self.sink {
             surface.resize(width, height)?;
             self.target =
@@ -212,7 +215,7 @@ impl<'d, 'w> Output<'d, 'w> {
         device: &Device<'d>,
         queue: &Queue<'d>,
         encoder: CommandEncoder<'d>,
-    ) -> ngpu::api::Result<SubmissionIndex<'d>> {
+    ) -> ngpu::api::error::Result<SubmissionIndex<'d>> {
         self.submit(device, queue, encoder, &Source::Target)
     }
 
@@ -226,7 +229,7 @@ impl<'d, 'w> Output<'d, 'w> {
         queue: &Queue<'d>,
         encoder: CommandEncoder<'d>,
         source: &Texture<'d, K>,
-    ) -> ngpu::api::Result<SubmissionIndex<'d>> {
+    ) -> ngpu::api::error::Result<SubmissionIndex<'d>> {
         let erased = source.clone().erase_kind();
         self.submit(device, queue, encoder, &Source::Texture(&erased))
     }
@@ -237,7 +240,7 @@ impl<'d, 'w> Output<'d, 'w> {
         queue: &Queue<'d>,
         mut encoder: CommandEncoder<'d>,
         source: &Source<'d, '_>,
-    ) -> ngpu::api::Result<SubmissionIndex<'d>> {
+    ) -> ngpu::api::error::Result<SubmissionIndex<'d>> {
         let submitted = match &mut self.sink {
             Sink::Window(surface) => {
                 // The caller's encoder cannot record the surface
@@ -251,8 +254,9 @@ impl<'d, 'w> Output<'d, 'w> {
                     Source::Target => frame_encoder
                         .copy_render_target_to_surface_texture(&self.target, frame.texture()),
                     Source::Texture(texture) => {
-                        let region = TextureRegion::whole(texture)
-                            .map_err(|error| ngpu::api::NgpuError::Validation(error.to_string()))?;
+                        let region = TextureRegion::whole(texture).map_err(|error| {
+                            ngpu::api::error::NgpuError::Validation(error.to_string())
+                        })?;
                         frame_encoder.copy_texture_to_surface_texture(
                             &region,
                             frame.texture(),
@@ -270,10 +274,12 @@ impl<'d, 'w> Output<'d, 'w> {
                         encoder.copy_render_target_to_texture(&self.target, &capture.texture);
                     }
                     Source::Texture(texture) => {
-                        let src = TextureRegion::whole(texture)
-                            .map_err(|error| ngpu::api::NgpuError::Validation(error.to_string()))?;
-                        let dst = TextureRegion::whole(&capture.texture)
-                            .map_err(|error| ngpu::api::NgpuError::Validation(error.to_string()))?;
+                        let src = TextureRegion::whole(texture).map_err(|error| {
+                            ngpu::api::error::NgpuError::Validation(error.to_string())
+                        })?;
+                        let dst = TextureRegion::whole(&capture.texture).map_err(|error| {
+                            ngpu::api::error::NgpuError::Validation(error.to_string())
+                        })?;
                         encoder.copy_texture_to_texture(&src, &dst);
                     }
                 }
@@ -287,7 +293,7 @@ impl<'d, 'w> Output<'d, 'w> {
                     capture.ring.try_read(ticket, &mut capture.pixels)?,
                     ReadbackOutcome::Pending(_)
                 ) {
-                    return Err(ngpu::api::NgpuError::Validation(
+                    return Err(ngpu::api::error::NgpuError::Validation(
                         "capture readback not ready".to_string(),
                     ));
                 }

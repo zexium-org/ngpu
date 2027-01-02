@@ -1,7 +1,7 @@
 //! Shared GPU test setup; tests skip when no adapter is available.
 
-use ngpu::api::{AdapterRequestDesc, Instance, RuntimeDesc};
-use ngpu::api::{Device, Queue};
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Queue};
 
 /// Fields drop in declaration order: `Instance` last, never before the device.
 pub struct Gpu<'d> {

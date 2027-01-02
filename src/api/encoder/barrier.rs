@@ -1,4 +1,5 @@
-use super::{FrameCommandEncoder, ResourceBarrier, ResourceUse, Stage};
+use super::super::encoder::{FrameCommandEncoder, ResourceBarrier, ResourceUse};
+use super::Stage;
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, coalesce_barriers};
 
 impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
@@ -88,7 +89,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub fn barrier_surface(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         before: super::TextureUse,
         after: super::TextureUse,
     ) {
@@ -121,7 +122,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     pub(super) fn stage_surface_use(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
         stage: Stage,
     ) {
@@ -134,7 +135,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     pub(in super::super) fn stage_surface_use_into(
         &mut self,
         out: &mut Vec<DeclaredUse>,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
         stage: Stage,
     ) {
@@ -146,7 +147,7 @@ impl<'d, 'f> FrameCommandEncoder<'d, 'f> {
     #[cfg(feature = "graphics")]
     fn surface_declared_use(
         &mut self,
-        texture: &'f super::super::SurfaceTexture<'d, '_>,
+        texture: &'f super::super::surface::SurfaceTexture<'d, '_>,
         usage: super::TextureUse,
         stage: Stage,
     ) -> Option<DeclaredUse> {

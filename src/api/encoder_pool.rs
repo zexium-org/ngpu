@@ -8,10 +8,12 @@
 //! across frames; updating a slot and applying the set to a pass
 //! allocate nothing after construction.
 
-use super::device::CommandEncoderDesc;
-use super::encoder::{CommandBuffer, CommandEncoder, EncoderCapacity};
+use super::device::Device;
+use super::encoder::CommandEncoderDesc;
+use super::encoder::{CommandBuffer, CommandEncoder};
+use super::encoder_impl::EncoderCapacity;
+use super::error::Result;
 use super::resource::{AnyAccess, AnyCategory, BindlessId};
-use super::{Device, Result};
 use crate::sync::MutexExt;
 use crate::types::{MAX_PUSH_WORDS, PushWords};
 use std::sync::{Arc, Mutex};

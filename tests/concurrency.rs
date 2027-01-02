@@ -3,8 +3,9 @@
 mod common;
 
 use common::with_gpu;
-use ngpu::api::{
-    Buffer, BufferDesc, BufferInitDesc, BufferUsage, MemoryPlacement, ScatteredKind, SlotPolicy,
+use ngpu::api::device::SlotPolicy;
+use ngpu::api::resource::{
+    Buffer, BufferDesc, BufferInitDesc, BufferUsage, MemoryPlacement, ScatteredKind,
 };
 
 const THREADS: usize = 8;
@@ -25,20 +26,25 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
                 handles.push(scope.spawn(move || {
                     let mut kept: Vec<Buffer<'_, ScatteredKind>> = Vec::new();
                     for index in 0..BUFFERS_PER_THREAD {
-                        let buffer: ngpu::api::Buffer<'_, ScatteredKind> = device
-                            .create_buffer(
-                                SlotPolicy::Wait,
-                                &BufferDesc {
-                                    label: None,
-                                    size: ngpu::api::nonzero_u64::<{ BUFFER_BYTES as u64 }>(),
-                                    kind: ScatteredKind {
-                                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                                        placement: MemoryPlacement::DeviceLocal,
+                        let buffer: ngpu::api::resource::Buffer<'_, ScatteredKind> =
+                            device
+                                .create_buffer(
+                                    SlotPolicy::Wait,
+                                    &BufferDesc {
+                                        label: None,
+                                        size: ngpu::api::resource::nonzero_u64::<
+                                            { BUFFER_BYTES as u64 },
+                                        >(),
+                                        kind: ScatteredKind {
+                                            element_stride: Some(
+                                                ngpu::api::resource::nonzero_u32::<4>(),
+                                            ),
+                                            placement: MemoryPlacement::DeviceLocal,
+                                        },
+                                        usage: BufferUsage::empty(),
                                     },
-                                    usage: BufferUsage::empty(),
-                                },
-                            )
-                            .expect("create_buffer");
+                                )
+                                .expect("create_buffer");
                         if index % 2 == 0 {
                             kept.push(buffer);
                         }
@@ -60,7 +66,7 @@ fn concurrent_buffer_create_and_cross_thread_drop() {
                     label: None,
                     contents: &PROBE,
                     kind: ScatteredKind {
-                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                        element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                         placement: MemoryPlacement::DeviceLocal,
                     },
                     usage: BufferUsage::COPY_SRC,

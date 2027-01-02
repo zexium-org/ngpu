@@ -1,12 +1,16 @@
 //! Render-pass recording; drop finalizes the pass as one draw segment.
 
+#[path = "render_pass/begin.rs"]
 mod begin;
+#[path = "render_pass/finalize.rs"]
 mod finalize;
+#[path = "render_pass/methods.rs"]
 mod methods;
 #[cfg(test)]
+#[path = "render_pass/tests.rs"]
 mod tests;
 
-use super::FrameCommandEncoder;
+use super::super::encoder::FrameCommandEncoder;
 use crate::api::pipeline::{PassProof, RenderTarget};
 use crate::backend::{BarrierResource, DeclaredUse, RenderCommand};
 use crate::handles::{RenderTargetHandle, TextureHandle};

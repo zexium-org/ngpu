@@ -9,12 +9,15 @@
 //! markers (`[ngpu dx12] teardown ...`, debug builds) in the log show
 //! which stage never completed; bisect by drop order from there.
 
-use ngpu::api::{
-    AdapterRequestDesc, AnyAccess, AnyCategory, AnySignature, BindlessId, Buffer, BufferDesc,
-    BufferInitDesc, BufferUsage, BufferUse, CommandEncoderDesc, ComputePassDesc, ComputePipeline,
-    ComputePipelineDesc, ComputeStage, Device, Instance, MemoryPlacement, NgpuError, Queue,
-    ResourceAccess, Result, RuntimeDesc, ScatteredKind, ShaderDesc, SlotPolicy,
+use ngpu::api::device::{AdapterRequestDesc, Device, Instance, Queue, RuntimeDesc, SlotPolicy};
+use ngpu::api::encoder::{BufferUse, CommandEncoderDesc, ComputePassDesc};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::resource::{
+    AnyAccess, AnyCategory, BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferUsage,
+    MemoryPlacement, ResourceAccess, ScatteredKind,
 };
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 
 const GROUP_SIZE: u32 = 64;
 const WORD_BYTES: u64 = 4;
@@ -60,7 +63,7 @@ fn storage_buffer<'d>(device: &Device<'d>, words: u32) -> Result<Buffer<'d, Scat
             label: Some("teardown"),
             contents: bytemuck::cast_slice(&values),
             kind: ScatteredKind {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
                 placement: MemoryPlacement::DeviceLocal,
             },
             usage: BufferUsage::COPY_SRC,
@@ -104,16 +107,19 @@ fn dispatch<'d>(
         let mut pass = encoder.begin_compute_pass(&ComputePassDesc {
             label: Some("double"),
         });
-        pass.declare_uses(&[ngpu::api::ResourceUse::buffer(
+        pass.declare_uses(&[ngpu::api::encoder::ResourceUse::buffer(
             buffer,
             BufferUse::COMPUTE_STORAGE_WRITE,
         )]);
         let mut pass = pass.set_pipeline(pipeline);
-        pass.set_bindings(&[read_write_binding(buffer)?], ngpu::api::PushWords::EMPTY);
+        pass.set_bindings(
+            &[read_write_binding(buffer)?],
+            ngpu::api::encoder::PushWords::EMPTY,
+        );
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::new::<4>(),
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::new::<4>(),
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let _ = rig.queue.submit([encoder.finish()?])?;
@@ -128,18 +134,21 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
     for _ in 0..4 {
         let Some(result) = with_rig(|rig| -> Result<()> {
             let buffer = storage_buffer(&rig.device, 4 * GROUP_SIZE)?;
-            let scratch = rig.device.create_buffer(
-                SlotPolicy::Wait,
-                &BufferDesc {
-                    label: Some("teardown-scratch"),
-                    size: ngpu::api::nonzero_u64::<{ 4 * GROUP_SIZE as u64 * WORD_BYTES }>(),
-                    kind: ScatteredKind {
-                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                        placement: MemoryPlacement::DeviceLocal,
+            let scratch =
+                rig.device.create_buffer(
+                    SlotPolicy::Wait,
+                    &BufferDesc {
+                        label: Some("teardown-scratch"),
+                        size: ngpu::api::resource::nonzero_u64::<
+                            { 4 * GROUP_SIZE as u64 * WORD_BYTES },
+                        >(),
+                        kind: ScatteredKind {
+                            element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
+                            placement: MemoryPlacement::DeviceLocal,
+                        },
+                        usage: BufferUsage::COPY_SRC,
                     },
-                    usage: BufferUsage::COPY_SRC,
-                },
-            )?;
+                )?;
             let pipeline = doubling_pipeline(&rig.device)?;
 
             // Upload (device-queue path on DX12), dispatch (context queue),
@@ -152,7 +161,7 @@ fn drop_after_fire_and_forget_submits() -> Result<()> {
                 label: Some("teardown-clear"),
             });
             encoder.clear_buffer(
-                &ngpu::api::BufferSlice::whole(&scratch)
+                &ngpu::api::resource::BufferSlice::whole(&scratch)
                     .try_aligned::<4>()
                     .unwrap(),
             );

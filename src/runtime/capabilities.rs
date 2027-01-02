@@ -21,7 +21,7 @@ bitflags! {
         const RAY_TRACING_PIPELINES = 1 << 5;
         /// Mesh shaders and mesh dispatch.
         const MESH_SHADERS = 1 << 6;
-        /// Amplification shaders; [`crate::api::MeshPipelineDesc::amplification`] may be set.
+        /// Amplification shaders; [`crate::api::pipeline::MeshPipelineDesc::amplification`] may be set.
         const AMPLIFICATION_SHADERS = 1 << 7;
         /// External image import without copying.
         const EXTERNAL_TEXTURE = 1 << 8;

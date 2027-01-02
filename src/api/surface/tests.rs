@@ -1,6 +1,7 @@
-use super::super::Result;
-use super::Surface;
-use crate::api::{ComputePassDesc, ComputeStage, TextureUse};
+use super::super::error::Result;
+use super::super::surface::Surface;
+use crate::api::encoder::{ComputePassDesc, TextureUse};
+use crate::api::shader::ComputeStage;
 use crate::backend::BarrierResource;
 use crate::error::{NgpuError, SurfaceError};
 use crate::types::{PresentMode, SurfaceDesc};
@@ -148,15 +149,15 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
     crate::test_support::with_mock_device(|device, queue| {
         let window = MockWindow;
         let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
-        let shader = device.create_shader_as::<ComputeStage>(&crate::api::ShaderDesc {
+        let shader = device.create_shader_as::<ComputeStage>(&crate::api::shader::ShaderDesc {
             label: None,
             source: crate::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_compute_pipeline::<crate::api::AnySignature, _>(
+        let pipeline = device.create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
             (),
             None,
-            &crate::api::ComputePipelineDesc {
+            &crate::api::pipeline::ComputePipelineDesc {
                 label: None,
                 shader: &shader,
             },

@@ -1,6 +1,7 @@
-use super::super::FrameCommandEncoder;
+use super::super::super::encoder::FrameCommandEncoder;
+use super::super::super::encoder::{ColorAttachment, FrameRenderPass, RenderPassDesc};
 use super::super::passes::NoPipeline;
-use super::{ColorAttachment, FrameRenderPass, RenderPassDesc, RenderPassInner, RenderPassState};
+use super::{RenderPassInner, RenderPassState};
 use crate::backend::RenderCommand;
 use crate::handles::{RenderTargetHandle, TextureHandle};
 use crate::types::{ColorPassOps, MAX_COLOR_TARGETS, SampleCount, TextureFormat};

@@ -1,12 +1,13 @@
 mod common;
 
 use common::with_gpu;
-use ngpu::api::Result;
-use ngpu::api::TextureFlags;
+use ngpu::api::device::{Maintain, SlotPolicy};
+use ngpu::api::encoder::CommandEncoderDesc;
+use ngpu::api::error::Result;
 use ngpu::api::readback::ReadbackRing;
-use ngpu::api::{
-    CommandEncoderDesc, DirectKind, Extent2D, Maintain, MipLevels, SlotPolicy, StorageFormat,
-    TextureDataLayout, TextureDesc,
+use ngpu::api::resource::TextureFlags;
+use ngpu::api::resource::{
+    DirectKind, Extent2D, MipLevels, StorageFormat, TextureDataLayout, TextureDesc,
 };
 
 const SIZE: u32 = 8;
@@ -65,8 +66,8 @@ fn generated_levels_match_box_filter() -> Result<()> {
             &TextureDesc {
                 label: Some("mipmap_test"),
                 extent: Extent2D::new(
-                    ngpu::api::nonzero_u32::<SIZE>(),
-                    ngpu::api::nonzero_u32::<SIZE>(),
+                    ngpu::api::resource::nonzero_u32::<SIZE>(),
+                    ngpu::api::resource::nonzero_u32::<SIZE>(),
                 ),
                 kind: DirectKind {
                     format: StorageFormat::Rgba8Unorm,
@@ -76,7 +77,7 @@ fn generated_levels_match_box_filter() -> Result<()> {
             },
         )?;
         if texture.mip_levels() != 4 {
-            return Err(ngpu::api::NgpuError::Validation(format!(
+            return Err(ngpu::api::error::NgpuError::Validation(format!(
                 "expected 4 levels, got {}",
                 texture.mip_levels()
             )));
@@ -122,18 +123,18 @@ fn generated_levels_match_box_filter() -> Result<()> {
                 ring.try_read(ticket, &mut actual)?,
                 ngpu::api::readback::ReadbackOutcome::Pending(_)
             ) {
-                return Err(ngpu::api::NgpuError::Validation(
+                return Err(ngpu::api::error::NgpuError::Validation(
                     "readback not ready".to_string(),
                 ));
             }
             if actual.len() != expected.len() {
-                return Err(ngpu::api::NgpuError::Validation(format!(
+                return Err(ngpu::api::error::NgpuError::Validation(format!(
                     "level {level}: size mismatch"
                 )));
             }
             for (offset, (&got, &want)) in actual.iter().zip(&expected).enumerate() {
                 if (i32::from(got) - i32::from(want)).abs() > TOLERANCE {
-                    return Err(ngpu::api::NgpuError::Validation(format!(
+                    return Err(ngpu::api::error::NgpuError::Validation(format!(
                         "level {level} byte {offset}: got {got}, expected {want}"
                     )));
                 }

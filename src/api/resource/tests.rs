@@ -1,9 +1,10 @@
 use super::buffer::BufferDesc;
 use super::texture::TextureDesc;
+use crate::api::device::SlotPolicy;
+use crate::api::error::Result;
 use crate::api::resource::{AnyTextureKind, ScatteredKind};
-use crate::api::{
-    BufferUsage, DirectKind, Extent2D, MemoryPlacement, MipLevels, Result, SlotPolicy,
-    StorageFormat,
+use crate::api::resource::{
+    BufferUsage, DirectKind, Extent2D, MemoryPlacement, MipLevels, StorageFormat,
 };
 use crate::types::{ResourceAccess, SampledFormat, TextureFlags, TextureFormat};
 
@@ -47,7 +48,7 @@ fn srgb_storage_texture_is_unrepresentable() -> Result<()> {
     }
     let runtime = (*crate::test_support::mock_runtime()).clone();
     crate::test_support::with_device(runtime.clone(), |device, _queue| -> Result<()> {
-        let mut kept: Vec<crate::api::Texture<'_, AnyTextureKind>> = Vec::new();
+        let mut kept: Vec<crate::api::resource::Texture<'_, AnyTextureKind>> = Vec::new();
         for format in [SampledFormat::Rgba8UnormSrgb, SampledFormat::Bgra8UnormSrgb] {
             kept.push(device.create_texture(
                 SlotPolicy::Wait,
@@ -135,13 +136,14 @@ fn drop_while_backend_lock_held_on_another_thread_does_not_block() -> Result<()>
 #[test]
 fn concurrent_buffer_create_and_cross_thread_drop() -> Result<()> {
     crate::test_support::with_mock_device(|device, _queue| -> Result<()> {
-        let mut kept: Vec<crate::api::Buffer<'_, ScatteredKind>> = Vec::new();
+        let mut kept: Vec<crate::api::resource::Buffer<'_, ScatteredKind>> = Vec::new();
         std::thread::scope(|scope| -> Result<()> {
             let handles: Vec<_> = (0..THREADS)
                 .map(|_| {
                     let device = device.clone();
                     scope.spawn(move || -> Result<Vec<_>> {
-                        let mut kept: Vec<crate::api::Buffer<'_, ScatteredKind>> = Vec::new();
+                        let mut kept: Vec<crate::api::resource::Buffer<'_, ScatteredKind>> =
+                            Vec::new();
                         for index in 0..BUFFERS_PER_THREAD {
                             let buffer = device.create_buffer(SlotPolicy::Wait, &desc())?;
                             if index % 2 == 0 {

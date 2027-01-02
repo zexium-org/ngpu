@@ -5,7 +5,7 @@ use std::borrow::Cow;
 /// Structured-buffer element types.
 ///
 /// Not for `u8`/`i8` (stride 1 mismatches shader structs; use raw bytes
-/// with explicit [`BufferDesc::element_stride`](crate::api::BufferDesc)).
+/// with explicit [`BufferDesc::element_stride`](crate::api::resource::BufferDesc)).
 /// `()` allows empty slices. [`GpuType`](struct@crate::slang::GpuType)
 /// packs to the Slang ABI; other types memcpy as `repr(C)`.
 /// Implement it through `gpu_struct!`, not by hand, so stride and

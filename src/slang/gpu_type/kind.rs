@@ -15,8 +15,8 @@ mod sealed {
 /// struct Lying(f32);
 /// unsafe impl ngpu::__private::Zeroable for Lying {}
 /// unsafe impl ngpu::__private::Pod for Lying {}
-/// impl ngpu::api::GpuFieldKind for Lying {
-///     const FIELD_TYPE: ngpu::api::GpuFieldType = ngpu::api::GpuFieldType::F32x4;
+/// impl ngpu::api::reflection::GpuFieldKind for Lying {
+///     const FIELD_TYPE: ngpu::api::reflection::GpuFieldType = ngpu::api::reflection::GpuFieldType::F32x4;
 /// }
 /// ```
 pub trait GpuFieldKind: bytemuck::Pod + sealed::Sealed {

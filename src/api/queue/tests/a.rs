@@ -300,7 +300,7 @@ fn read_buffer_forgets_freed_staging() -> Result<()> {
 #[cfg(feature = "graphics")]
 #[test]
 fn render_target_destroy_forgets_color_texture() -> Result<()> {
-    use crate::api::RenderTargetDesc;
+    use crate::api::pipeline::RenderTargetDesc;
     crate::test_support::with_mock_device(|device, queue| {
         let target = device.create_render_target(
             SlotPolicy::Wait,

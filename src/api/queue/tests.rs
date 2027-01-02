@@ -1,11 +1,16 @@
-use super::super::*;
-use super::{Queue, SubmissionIndex};
-use crate::api::{
-    AnySignature, BufferDesc, BufferUsage, BufferUse, CommandEncoderDesc, ComputePassDesc,
-    ComputePipeline, ComputePipelineDesc, ComputeStage, Device, DirectKind, Extent2D,
-    MemoryPlacement, MipLevels, RenderFormat, ResourceUse, ScatteredKind, ShaderDesc, SlotPolicy,
-    StorageFormat, TextureDesc, TextureKindMarker, TextureUse,
+use super::super::device::{Queue, SubmissionIndex};
+use crate::api::device::{Device, Maintain, SlotPolicy};
+use crate::api::encoder::{
+    BufferUse, CommandBuffer, CommandEncoderDesc, ComputePassDesc, ResourceUse, TextureUse,
 };
+use crate::api::error::{NgpuError, Result};
+use crate::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use crate::api::resource::BufferSlice;
+use crate::api::resource::{
+    Buffer, BufferDesc, BufferUsage, DirectKind, Extent2D, MemoryPlacement, MipLevels,
+    RenderFormat, ScatteredKind, StorageFormat, Texture, TextureDesc, TextureKindMarker,
+};
+use crate::api::shader::{ComputeStage, ShaderDesc};
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand, ResourceBarrier};
 use crate::barrier::{Usage, UsageTracker};
 use crate::types::TextureFlags;

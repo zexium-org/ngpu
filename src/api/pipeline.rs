@@ -7,13 +7,13 @@
 //! forms are `AnyRenderPipeline` / `AnyRenderTarget`, reached with
 //! `erase_count()` and narrowed with `try_from_erased()`.
 
-use super::Result;
 use super::brand::{
     AmplificationCap, Brand, MeshShadersCap, RayQueryProof, RayTracingPipelinesCap,
 };
-use super::encoder::Keepalive;
+use super::encoder_impl::Keepalive;
+use super::error::Result;
+use super::pipeline::{AnySignature, PipelineSignature};
 use super::resource::Texture;
-use super::signature::{AnySignature, PipelineSignature};
 #[cfg(feature = "graphics")]
 use crate::error::NgpuError;
 use crate::handles::{
@@ -784,7 +784,7 @@ impl<'d> AnyRenderTarget<'d> {
             },
         )?;
         if let Some(label) = desc.label {
-            let backend = super::resource::backend_of(runtime);
+            let backend = super::resource_impl::backend_of(runtime);
             for index in 0..N {
                 if let Some(handle) = inner.color_texture(index) {
                     backend.set_texture_debug_name(handle, label);
@@ -833,7 +833,7 @@ impl<'d> AnyRenderTarget<'d> {
     }
 
     /// Bytes per row of the depth copied by
-    /// [`CommandEncoder::copy_render_target_depth_to_buffer`](super::CommandEncoder::copy_render_target_depth_to_buffer).
+    /// [`CommandEncoder::copy_render_target_depth_to_buffer`](super::encoder::CommandEncoder::copy_render_target_depth_to_buffer).
     #[must_use]
     pub fn depth_row_bytes(&self) -> u32 {
         crate::types::depth_row_bytes(self.inner.width())
