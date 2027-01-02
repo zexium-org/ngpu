@@ -1,6 +1,7 @@
 use super::super::passes::{Bound, Mesh, Raster};
 use super::super::{Access, ResourceUse, Stage};
 use super::{DrawKind, RenderPass, RenderPassState};
+use crate::api::encoder_pool::BindingSet;
 use crate::api::pipeline::{PassProof, RenderPipelineN};
 use crate::api::{BindlessId, Buffer, MeshPipeline, RenderPipeline};
 use crate::backend::{BarrierResource, RenderCommand};
@@ -263,6 +264,14 @@ impl<K, const C: usize> RenderPass<'_, Bound<K>, C> {
     /// [`super::super::CommandEncoder::finish`](super::super::CommandEncoder::finish).
     pub fn set_bindings<const N: usize>(&mut self, resources: &[BindlessId], words: PushWords<N>) {
         self.bind(resources, words.as_slice());
+    }
+
+    /// Apply a persistent [`BindingSet`]: its present slots in slot
+    /// order plus its push words, exactly as [`Self::set_bindings`]
+    /// with those resources and words. Neither updating the set nor
+    /// applying it reallocates; an empty set records nothing.
+    pub fn set_binding_set<const N: usize>(&mut self, set: &BindingSet<N>) {
+        self.bind(set.resources(), set.words());
     }
 
     fn bind(&mut self, resources: &[BindlessId], words: &[u32]) {

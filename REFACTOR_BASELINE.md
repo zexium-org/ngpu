@@ -120,3 +120,29 @@ against the stage 0 measurement: 2,984 us/frame, 1,194 ns/resource
 exclude driver work, so they bound CPU-side cost only. Real-device Madoka
 reproduction on Windows is tracked separately and is not closed by mock
 numbers.
+
+## Stage 9 outcome (capacity types)
+
+`CapacityBuffer` (capacity/len, `GrowthPolicy::{Exact, Geometric}`,
+content-preserving resize via queue copy), size-class `BufferPool`
+(smallest sufficient retained buffer, kind/usage exact, bucketed by
+class so acquisition does not scan retained entries) and
+`TexturePool::acquire_at_least` (creation rounded to the power-of-two
+size class, smallest sufficient reuse), sampler interning (same
+descriptor, same slot, weak retention), `PipelineCache`
+(descriptor-keyed compute/render, caller-set capacity, LRU),
+`EncoderPool` (peak-usage capacity reservation) and `BindingSet`
+(persistent slot array + push words). Retained memory is explicit
+through `RetainedBudget` (bytes and/or count) on both pools and
+caller-set capacities on the caches; no library-side budget constants
+were added. Eviction is least-recently-released, idle before
+in-flight, settling by submission epoch.
+
+Churn re-measurement (mock, release, this machine, 2027-01-02):
+creation path 2,313 us/frame (925 ns/resource; sampler interning
+already applies), pooled path 2,096 us/frame (838 ns/resource) with
+148,000 pool hits / 2,000 misses over the run. The first pooled
+measurement was 5,046 us/frame: pool acquisition scanned all
+retained buffers and stamp dedup was linear per recording, both
+superlinear at 500 items/frame; bucketing and hash-set dedup fixed
+that before landing. Mock numbers exclude driver work.

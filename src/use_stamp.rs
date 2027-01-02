@@ -69,6 +69,7 @@ pub struct StampGuard {
 }
 
 impl StampGuard {
+    #[cfg(test)]
     pub(crate) fn same_stamp(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.stamp, &other.stamp)
     }

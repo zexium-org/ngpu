@@ -1,9 +1,11 @@
-//! Exact-key texture pool core under one byte budget.
+//! Texture pool core under one byte budget.
 //!
 //! Released items reissue only when [`UseState::Idle`]; `reserve` evicts
-//! idle entries before possibly-in-use ones, FIFO within each class, and
-//! returns evicted items for
-//! dropping outside locks.
+//! idle entries before possibly-in-use ones, least-recently-released
+//! (LRU) within each class, and returns evicted items for dropping
+//! outside locks. Exact-key `take` is the fast path; `take_best`
+//! serves size-class requests (actual extent at least the requested
+//! one) by scanning distinct pooled keys, not entries.
 
 use crate::timeline::TimelineValue;
 use crate::types::{TextureFlags, TextureFormat, TextureKind};
@@ -38,6 +40,30 @@ impl PoolKey {
             kind,
             flags,
         }
+    }
+
+    pub(crate) const fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub(crate) const fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub(crate) const fn mip_levels(&self) -> u32 {
+        self.mip_levels
+    }
+
+    pub(crate) const fn format(&self) -> TextureFormat {
+        self.format
+    }
+
+    pub(crate) const fn kind(&self) -> TextureKind {
+        self.kind
+    }
+
+    pub(crate) const fn flags(&self) -> TextureFlags {
+        self.flags
     }
 
     /// Bytes of the full mip chain at the format's pixel size (driver padding excluded).
@@ -111,14 +137,21 @@ pub struct TexturePoolCore<T> {
     /// Smallest ready-bucket epoch, `MAX` when none: settle peeks O(1).
     next_ready_epoch: TimelineValue,
     budget: u64,
+    budget_count: Option<usize>,
     live: u64,
+    live_count: usize,
     pooled: u64,
     clock: u64,
     last_completed: TimelineValue,
 }
 
 impl<T> TexturePoolCore<T> {
+    #[cfg(test)]
     pub(crate) fn new(budget: u64) -> Self {
+        Self::with_limits(budget, None)
+    }
+
+    pub(crate) fn with_limits(budget: u64, budget_count: Option<usize>) -> Self {
         Self {
             entries: HashMap::new(),
             idle_by_key: HashMap::new(),
@@ -128,7 +161,9 @@ impl<T> TexturePoolCore<T> {
             ready_buckets: BTreeMap::new(),
             next_ready_epoch: TimelineValue::MAX,
             budget,
+            budget_count,
             live: 0,
+            live_count: 0,
             pooled: 0,
             clock: 0,
             last_completed: 0,
@@ -141,6 +176,14 @@ impl<T> TexturePoolCore<T> {
 
     pub(crate) const fn pooled_bytes(&self) -> u64 {
         self.pooled
+    }
+
+    pub(crate) const fn live_count(&self) -> usize {
+        self.live_count
+    }
+
+    pub(crate) fn pooled_count(&self) -> usize {
+        self.entries.len()
     }
 
     fn mark_idle(&mut self, id: u64) {
@@ -253,8 +296,54 @@ impl<T> TexturePoolCore<T> {
             let stored = self.entries.remove(&id)?;
             self.pooled = self.pooled.saturating_sub(stored.entry.bytes);
             self.live = self.live.saturating_add(stored.entry.bytes);
+            self.live_count = self.live_count.saturating_add(1);
             return Some(stored.entry);
         }
+    }
+
+    /// Checks out the smallest idle item whose key satisfies
+    /// `matches`, with its actual key. Settles matching retired keys
+    /// first, then scans idle entries of matching keys only.
+    pub(crate) fn take_best(
+        &mut self,
+        completed: TimelineValue,
+        matches: impl Fn(&PoolKey) -> bool,
+    ) -> Option<(PoolKey, PooledEntry<T>)> {
+        self.last_completed = self.last_completed.max(completed);
+        self.settle_ready(completed);
+        let matching: Vec<PoolKey> = self
+            .retired_by_key
+            .keys()
+            .filter(|key| matches(key))
+            .copied()
+            .collect();
+        for key in &matching {
+            self.settle_key(key, completed);
+        }
+        let mut best: Option<(u64, u64)> = None;
+        for (key, ids) in &self.idle_by_key {
+            if !matches(key) {
+                continue;
+            }
+            for &id in ids {
+                let Some(stored) = self.entries.get(&id) else {
+                    continue;
+                };
+                if stored.state != EntryState::Idle {
+                    continue;
+                }
+                let candidate = (stored.entry.bytes, id);
+                if best.is_none_or(|current| candidate < current) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        let (_, id) = best?;
+        let stored = self.entries.remove(&id)?;
+        self.pooled = self.pooled.saturating_sub(stored.entry.bytes);
+        self.live = self.live.saturating_add(stored.entry.bytes);
+        self.live_count = self.live_count.saturating_add(1);
+        Some((stored.key, stored.entry))
     }
 
     /// Accounts `bytes` for a new item, evicting released items to fit the budget.
@@ -266,7 +355,9 @@ impl<T> TexturePoolCore<T> {
         bytes: u64,
         completed: TimelineValue,
     ) -> Result<Vec<T>, PoolError> {
-        if self.live.saturating_add(bytes) > self.budget {
+        if self.live.saturating_add(bytes) > self.budget
+            || self.budget_count.is_some_and(|max| self.live_count >= max)
+        {
             return Err(PoolError::Exhausted {
                 requested: bytes,
                 budget: self.budget,
@@ -275,24 +366,34 @@ impl<T> TexturePoolCore<T> {
         self.last_completed = self.last_completed.max(completed);
         self.settle_ready(completed);
         let mut evicted = Vec::new();
-        while self.live.saturating_add(self.pooled).saturating_add(bytes) > self.budget {
+        while self.live.saturating_add(self.pooled).saturating_add(bytes) > self.budget
+            || self.budget_count.is_some_and(|max| {
+                self.live_count
+                    .saturating_add(self.entries.len())
+                    .saturating_add(1)
+                    > max
+            })
+        {
             let Some(item) = self.evict_oldest() else {
                 break;
             };
             evicted.push(item);
         }
         self.live = self.live.saturating_add(bytes);
+        self.live_count = self.live_count.saturating_add(1);
         Ok(evicted)
     }
 
     /// Reverts a [`Self::reserve`] whose item was not created.
     pub(crate) const fn cancel(&mut self, bytes: u64) {
         self.live = self.live.saturating_sub(bytes);
+        self.live_count = self.live_count.saturating_sub(1);
     }
 
     /// Returns a checked-out item. It becomes reusable once `stamp` is idle.
     pub(crate) fn release(&mut self, key: PoolKey, item: T, bytes: u64, stamp: Arc<UseStamp>) {
         self.live = self.live.saturating_sub(bytes);
+        self.live_count = self.live_count.saturating_sub(1);
         self.pooled = self.pooled.saturating_add(bytes);
         self.clock = self.clock.saturating_add(1);
         let id = self.clock;
@@ -505,6 +606,24 @@ mod tests {
         }
         assert_eq!(pool.reserve(100, 0).unwrap(), vec![0]);
         assert_eq!(pool.reserve(100, 0).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn take_best_picks_smallest_sufficient() {
+        let mut pool = TexturePoolCore::new(10_000);
+        for width in [64_u32, 16, 32] {
+            let bytes = key(width).estimated_bytes();
+            pool.reserve(bytes, 0).unwrap();
+            pool.release(key(width), width, bytes, idle_stamp());
+        }
+        let (actual, entry) = pool
+            .take_best(0, |candidate| candidate.width() >= 20)
+            .unwrap();
+        assert_eq!((actual.width(), entry.item), (32, 32));
+        assert!(
+            pool.take_best(0, |candidate| candidate.width() >= 128)
+                .is_none()
+        );
     }
 
     #[test]

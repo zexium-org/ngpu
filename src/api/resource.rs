@@ -18,4 +18,5 @@ pub use kind::{
     ScatteredKind, StorageImageCategory, TextureCategory, TextureKindMarker, WriteAccess,
 };
 pub use sampler::{Sampler, ShaderDesc};
+pub(super) use sampler::{SamplerKey, WeakSampler};
 pub use texture::{Texture, TextureDataLayout, TextureDesc};

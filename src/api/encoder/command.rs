@@ -3,7 +3,8 @@ use super::super::frame::FrameSlice;
 use super::super::pipeline::ComputePipeline;
 use super::super::resource::{BindlessId, Buffer, Texture, TextureLease};
 use super::{
-    CommandEncoder, ComputePass, Keepalive, RayTracingPass, declare_miss, declare_miss_message,
+    CommandEncoder, ComputePass, EncoderCapacity, Keepalive, RayTracingPass, declare_miss,
+    declare_miss_message,
 };
 use crate::backend::{BarrierResource, DeclaredUse, GpuCommand, GraphCommand};
 use crate::error::NgpuError;
@@ -25,6 +26,7 @@ impl CommandEncoder {
             keepalive: Vec::new(),
             leases: Vec::new(),
             stamps: Vec::new(),
+            stamp_seen: std::collections::HashSet::new(),
             error: None,
             mip_pipeline,
             declared_uses: Vec::new(),
@@ -33,6 +35,71 @@ impl CommandEncoder {
                 .contains(crate::validation_env::Validation::DECLARE),
             bound_resources: Vec::new(),
         }
+    }
+
+    /// Reserve recording-vector capacity for a recording of `capacity`
+    /// entries, so recording up to that size does not reallocate.
+    /// Existing contents and behaviour are unchanged.
+    pub(in super::super) fn reserve_capacity(&mut self, capacity: EncoderCapacity) {
+        self.commands
+            .reserve(capacity.commands.saturating_sub(self.commands.len()));
+        self.keepalive
+            .reserve(capacity.keepalive.saturating_sub(self.keepalive.len()));
+        self.leases
+            .reserve(capacity.leases.saturating_sub(self.leases.len()));
+        self.stamps
+            .reserve(capacity.stamps.saturating_sub(self.stamps.len()));
+        self.stamp_seen
+            .reserve(capacity.stamps.saturating_sub(self.stamp_seen.len()));
+        self.declared_uses.reserve(
+            capacity
+                .declared_uses
+                .saturating_sub(self.declared_uses.len()),
+        );
+        self.bound_resources.reserve(
+            capacity
+                .bound_resources
+                .saturating_sub(self.bound_resources.len()),
+        );
+    }
+
+    /// Current recording-vector lengths: what this recording used.
+    pub(in super::super) fn usage_capacity(&self) -> EncoderCapacity {
+        EncoderCapacity {
+            commands: self.commands.len(),
+            keepalive: self.keepalive.len(),
+            leases: self.leases.len(),
+            stamps: self.stamps.len(),
+            declared_uses: self.declared_uses.len(),
+            bound_resources: self.bound_resources.len(),
+        }
+    }
+
+    /// Current recording-vector capacities: what is reserved.
+    pub(in super::super) fn reserved_capacity(&self) -> EncoderCapacity {
+        EncoderCapacity {
+            commands: self.commands.capacity(),
+            keepalive: self.keepalive.capacity(),
+            leases: self.leases.capacity(),
+            stamps: self.stamps.capacity(),
+            declared_uses: self.declared_uses.capacity(),
+            bound_resources: self.bound_resources.capacity(),
+        }
+    }
+
+    /// Discard the recording, keeping vector capacities for reuse.
+    /// The encoder pool returns dropped encoders through here; a
+    /// finished encoder's vectors move into its `CommandBuffer`
+    /// instead, so only its recorded usage carries over.
+    pub(in super::super) fn reset_for_reuse(&mut self) {
+        self.commands.clear();
+        self.keepalive.clear();
+        self.leases.clear();
+        self.stamps.clear();
+        self.stamp_seen.clear();
+        self.declared_uses.clear();
+        self.bound_resources.clear();
+        self.error = None;
     }
 
     pub(super) fn push(&mut self, command: GpuCommand) {
@@ -65,7 +132,13 @@ impl CommandEncoder {
 
     pub(in super::super) fn check_buffer(&mut self, buffer: &Buffer) -> bool {
         let outcome = buffer.check_runtime(&self.runtime);
-        self.check(outcome)
+        if !self.check(outcome) {
+            return false;
+        }
+        if let Some(guard) = buffer.stamp_guard() {
+            self.add_stamp(guard);
+        }
+        true
     }
 
     pub(in super::super) fn check_texture(&mut self, texture: &Texture) -> bool {
@@ -83,7 +156,7 @@ impl CommandEncoder {
     }
 
     fn add_stamp(&mut self, guard: StampGuard) {
-        if !self.stamps.iter().any(|held| held.same_stamp(&guard)) {
+        if self.stamp_seen.insert(guard.stamp_ptr()) {
             self.stamps.push(guard);
         }
     }
