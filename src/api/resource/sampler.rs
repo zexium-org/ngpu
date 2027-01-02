@@ -1,25 +1,19 @@
-use super::super::Result;
 use super::super::brand::Brand;
+use super::super::error::Result;
 use super::common::{BindlessId, Owned, backend_of};
-use super::kind::{AccelCategory, ReadAccess, SamplerCategory};
+use super::kind::{ReadAccess, SamplerCategory};
 use crate::handles::SamplerHandle;
 use crate::runtime::{Runtime, SlotPolicy};
 use crate::types::{AddressMode, CompareFunction, FilterMode, ResourceAccess, ResourceCategory};
 use std::sync::{Arc, Weak};
-
-pub struct ShaderDesc<'a> {
-    pub label: Option<&'a str>,
-    pub source: &'a str,
-    /// Rust-defined GPU types injected into the source.
-    pub gpu_types: &'a [crate::slang::GpuType<'a>],
-}
 
 struct SamplerShared {
     owned: Owned<SamplerHandle>,
     id: Option<u32>,
 }
 
-/// Interning key over every [`crate::types::SamplerDesc`] field;
+/// Interning key over every [`crate::types::SamplerDesc`] field
+/// except `label`, which is creation-time naming, not identity;
 /// floats key on their bits so equality is exact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in super::super) struct SamplerKey {
@@ -38,8 +32,9 @@ pub(in super::super) struct SamplerKey {
 impl SamplerKey {
     /// Destructuring makes a new descriptor field a compile error
     /// here instead of a silent interning collision.
-    pub(in super::super) const fn from_desc(desc: &crate::types::SamplerDesc) -> Self {
+    pub(in super::super) const fn from_desc(desc: &crate::types::SamplerDesc<'_>) -> Self {
         let crate::types::SamplerDesc {
+            label: _,
             address_mode_u,
             address_mode_v,
             address_mode_w,
@@ -92,7 +87,7 @@ pub struct Sampler<'d> {
 impl<'d> Sampler<'d> {
     pub(in super::super) fn create_with_policy(
         runtime: &Runtime,
-        desc: &crate::types::SamplerDesc,
+        desc: &crate::types::SamplerDesc<'_>,
         policy: SlotPolicy,
     ) -> Result<Self> {
         let backend = backend_of(runtime);
@@ -101,6 +96,9 @@ impl<'d> Sampler<'d> {
             |_| 1,
             || backend.create_sampler(runtime.inner.handle, desc),
         )?;
+        if let Some(label) = desc.label {
+            backend.set_sampler_debug_name(handle, label);
+        }
         let id = backend.sampler_bindless_index(handle);
         Ok(Self {
             _brand: Brand::new(),
@@ -121,6 +119,7 @@ impl<'d> Sampler<'d> {
     }
 
     #[must_use]
+    /// Sampler read id; `None` only for an unassigned slot.
     pub fn bindless_id(&self) -> Option<BindlessId<'d, SamplerCategory, ReadAccess>> {
         self.shared.id.map(|index| {
             BindlessId::issue(
@@ -128,26 +127,6 @@ impl<'d> Sampler<'d> {
                 ResourceCategory::Sampler,
                 ResourceAccess::Read,
                 index,
-                None,
-            )
-        })
-    }
-}
-
-impl<'d> crate::accel::AccelerationStructure<'d> {
-    #[must_use]
-    pub fn bindless_id(&self) -> Option<BindlessId<'d, AccelCategory, ReadAccess>> {
-        // An unbuilt structure has undefined contents; issuing an id would
-        // let a shader trace against it. Record a build first.
-        if !self.is_gpu_built() {
-            return None;
-        }
-        self.handle(ResourceAccess::Read).map(|handle| {
-            BindlessId::issue(
-                self.runtime(),
-                ResourceCategory::Accel,
-                ResourceAccess::Read,
-                handle.index(),
                 None,
             )
         })

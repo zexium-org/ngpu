@@ -1,13 +1,18 @@
 //! Descriptor-keyed pipeline cache with caller-set retention.
 //!
-//! The cache is owned by [`super::Device`] (clones share it) and
-//! retains nothing until the caller sets a capacity with
-//! [`PipelineCache::set_capacity`]: the retention budget is the
-//! caller's decision, not a library constant. Compute and render
-//! pipelines share one budget and one LRU order; inserting past
-//! capacity evicts the least recently used entry. Eviction only
-//! drops the cache's reference: pipelines already handed out stay
-//! alive until their last clone drops.
+//! The cache is a standalone object like the pools:
+//! `PipelineCache::new(&device, capacity)` with a nonzero
+//! retention budget chosen by the caller (there is no device-owned
+//! cache and no disabled-by-default state; `set_capacity(0)`
+//! disables retention explicitly). Pipelines are created through
+//! the device entry points with the cache as an argument, so
+//! signature, capability, and caching compose orthogonally:
+//! `device.create_compute_pipeline(cap, Some(&cache), desc)`.
+//! Compute, render, mesh, and ray-tracing pipelines share one
+//! budget and one LRU order; inserting past capacity evicts the
+//! least recently used entry. Eviction only drops the cache's
+//! reference: pipelines already handed out stay alive until their
+//! last clone drops.
 //!
 //! Keys cover every descriptor field that affects the compiled
 //! pipeline. `label` is excluded. A shader keys on its source plus
@@ -15,15 +20,18 @@
 //! optimization level), so two modules with equal source but
 //! different defines do not collide; layout checks only validate
 //! and do not affect compilation, so they stay out of the key.
+//! The cached value is the erased-signature pipeline; a typed
+//! request proves its signature against the retained pipeline.
 
-use super::Result;
 use super::brand::Brand;
-use super::pipeline::{ComputePipeline, ComputePipelineDesc};
+use super::device::Device;
+use super::error::Result;
+use super::pipeline::AnySignature;
 #[cfg(feature = "graphics")]
-use super::pipeline::{RenderPipeline, RenderPipelineDesc};
-#[cfg(feature = "graphics")]
-use crate::error::NgpuError;
-use crate::runtime::Runtime;
+use super::pipeline::{
+    AmplificationOption, AnyRenderPipeline, MeshPipeline, MeshPipelineDesc, RenderPipelineDesc,
+};
+use super::pipeline::{ComputePipeline, ComputePipelineDesc, RayTracingPipeline};
 use crate::shader::ShaderModule;
 use crate::sync::MutexExt;
 use std::collections::HashMap;
@@ -67,9 +75,37 @@ struct VertexLayoutKey {
     attributes: Box<[(u32, crate::types::VertexFormat, u32)]>,
 }
 
+#[cfg(feature = "graphics")]
+type DepthStencilKey = Option<(
+    crate::types::DepthFormat,
+    crate::types::DepthWrite,
+    crate::types::CompareFunction,
+)>;
+
+#[cfg(feature = "graphics")]
+const fn depth_stencil_key(
+    state: &crate::types::DepthStencilState,
+) -> (
+    crate::types::DepthFormat,
+    crate::types::DepthWrite,
+    crate::types::CompareFunction,
+) {
+    let crate::types::DepthStencilState {
+        format,
+        depth_write,
+        depth_compare,
+    } = *state;
+    (format, depth_write, depth_compare)
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum PipelineKey {
     Compute(ShaderKey),
+    RayTracing {
+        raygen: ShaderKey,
+        miss: ShaderKey,
+        closest_hit: ShaderKey,
+    },
     #[cfg(feature = "graphics")]
     Render {
         vertex: ShaderKey,
@@ -77,20 +113,27 @@ enum PipelineKey {
         vertex_layout: VertexLayoutKey,
         topology: crate::types::PrimitiveTopology,
         targets: Box<[crate::types::ColorTargetState]>,
-        depth_stencil: Option<(
-            crate::types::DepthFormat,
-            crate::types::DepthWrite,
-            crate::types::CompareFunction,
-        )>,
+        depth_stencil: DepthStencilKey,
         sample_count: crate::types::SampleCount,
+    },
+    #[cfg(feature = "graphics")]
+    Mesh {
+        mesh: ShaderKey,
+        fragment: ShaderKey,
+        amplification: Option<ShaderKey>,
+        target_format: crate::types::RenderFormat,
+        depth_stencil: DepthStencilKey,
     },
 }
 
 #[derive(Clone)]
 enum CachedPipeline<'d> {
-    Compute(ComputePipeline<'d>),
+    Compute(ComputePipeline<'d, AnySignature>),
+    RayTracing(RayTracingPipeline<'d, AnySignature>),
     #[cfg(feature = "graphics")]
-    Render(RenderPipeline<'d>),
+    Render(AnyRenderPipeline<'d, AnySignature>),
+    #[cfg(feature = "graphics")]
+    Mesh(MeshPipeline<'d, AnySignature>),
 }
 
 struct Entry<'d> {
@@ -109,14 +152,14 @@ struct Inner<'d> {
 }
 
 impl<'d> Inner<'d> {
-    fn lookup(&mut self, key: &PipelineKey) -> Option<&CachedPipeline<'d>> {
+    fn lookup(&mut self, key: &PipelineKey) -> Option<CachedPipeline<'d>> {
         if self.entries.contains_key(key) {
             self.hits += 1;
             self.tick += 1;
             let tick = self.tick;
             let entry = self.entries.get_mut(key)?;
             entry.last_used = tick;
-            Some(&entry.pipeline)
+            Some(entry.pipeline.clone())
         } else {
             self.misses += 1;
             None
@@ -186,24 +229,28 @@ pub struct PipelineCacheStats {
 
 /// Descriptor-keyed pipeline cache; clones share one cache.
 ///
-/// Obtained from [`super::Device::pipeline_cache`]. Creation runs
-/// outside the cache lock, so concurrent creators of the same
-/// descriptor may both compile; the first inserted entry wins and
-/// every caller receives that same pipeline.
+/// Created with [`Self::new`] and passed to the device pipeline
+/// entry points. Creation runs outside the cache lock, so
+/// concurrent creators of the same descriptor may both compile;
+/// the first inserted entry wins and every caller receives that
+/// same pipeline.
 #[derive(Clone)]
 pub struct PipelineCache<'d> {
-    runtime: Runtime,
     inner: Arc<Mutex<Inner<'d>>>,
     _brand: Brand<'d>,
 }
 
 impl<'d> PipelineCache<'d> {
-    pub(super) fn new(runtime: Runtime) -> Self {
+    /// Create a cache on `device` retaining at most `capacity`
+    /// pipelines. The budget is the caller's decision, stated at
+    /// construction; there is no disabled default.
+    #[must_use]
+    pub fn new(device: &Device<'d>, capacity: std::num::NonZeroUsize) -> Self {
+        let _ = device;
         Self {
-            runtime,
             _brand: Brand::new(),
             inner: Arc::new(Mutex::new(Inner {
-                capacity: 0,
+                capacity: capacity.get(),
                 entries: HashMap::new(),
                 tick: 0,
                 hits: 0,
@@ -213,12 +260,14 @@ impl<'d> PipelineCache<'d> {
     }
 
     /// Set the retention budget in entries, evicting LRU entries
-    /// past it. `0` retains nothing (every lookup creates).
+    /// past it. `0` retains nothing (every lookup creates): an
+    /// explicit disable, not a default.
     pub fn set_capacity(&self, capacity: usize) {
         self.inner.lock_unpoisoned().set_capacity(capacity);
     }
 
     #[must_use]
+    /// Cache statistics snapshot.
     pub fn stats(&self) -> PipelineCacheStats {
         let inner = self.inner.lock_unpoisoned();
         PipelineCacheStats {
@@ -229,45 +278,63 @@ impl<'d> PipelineCache<'d> {
         }
     }
 
-    /// Cached compute pipeline for `desc`; `label` is not part of
-    /// the key, so a hit keeps the label of the creating call.
-    ///
-    /// # Errors
-    /// Pipeline creation fails.
-    pub fn get_or_create_compute(
+    fn get_or_create(
         &self,
-        desc: &ComputePipelineDesc<'_, 'd>,
-    ) -> Result<ComputePipeline<'d>> {
-        let ComputePipelineDesc { label: _, shader } = *desc;
-        let key = PipelineKey::Compute(ShaderKey::from_module(shader));
+        key: PipelineKey,
+        create: impl FnOnce() -> Result<CachedPipeline<'d>>,
+    ) -> Result<CachedPipeline<'d>> {
         {
             let mut inner = self.inner.lock_unpoisoned();
-            if let Some(CachedPipeline::Compute(pipeline)) = inner.lookup(&key) {
-                return Ok(pipeline.clone());
+            if let Some(pipeline) = inner.lookup(&key) {
+                return Ok(pipeline);
             }
         }
-        let created = ComputePipeline::create(&self.runtime, desc)?;
+        let created = create()?;
         let mut inner = self.inner.lock_unpoisoned();
-        match inner.insert(key, CachedPipeline::Compute(created)) {
+        Ok(inner.insert(key, created))
+    }
+
+    pub(super) fn compute(
+        &self,
+        desc: &ComputePipelineDesc<'d, '_>,
+        create: impl FnOnce() -> Result<ComputePipeline<'d, AnySignature>>,
+    ) -> Result<ComputePipeline<'d, AnySignature>> {
+        let ComputePipelineDesc { label: _, shader } = *desc;
+        let key = PipelineKey::Compute(ShaderKey::from_module(shader));
+        match self.get_or_create(key, || create().map(CachedPipeline::Compute))? {
             CachedPipeline::Compute(pipeline) => Ok(pipeline),
-            #[cfg(feature = "graphics")]
-            CachedPipeline::Render(_) => Err(NgpuError::Validation(
-                "pipeline cache compute key held a render pipeline".to_owned(),
+            _ => Err(crate::error::NgpuError::Validation(
+                "pipeline cache compute key held another pipeline kind".to_owned(),
             )),
         }
     }
 
-    /// Cached render pipeline for `desc`; every descriptor field
-    /// is part of the key.
-    ///
-    /// # Errors
-    /// Stage linking or pipeline creation fails.
-    #[cfg(feature = "graphics")]
-    pub fn get_or_create_render(
+    pub(super) fn ray_tracing(
         &self,
-        desc: &RenderPipelineDesc<'_, 'd>,
-    ) -> Result<RenderPipeline<'d>> {
+        desc: &crate::rt_pipeline::RayTracingPipelineDesc<'d, '_>,
+        create: impl FnOnce() -> Result<RayTracingPipeline<'d, AnySignature>>,
+    ) -> Result<RayTracingPipeline<'d, AnySignature>> {
+        let key = PipelineKey::RayTracing {
+            raygen: ShaderKey::from_module(desc.raygen),
+            miss: ShaderKey::from_module(desc.miss),
+            closest_hit: ShaderKey::from_module(desc.closest_hit),
+        };
+        match self.get_or_create(key, || create().map(CachedPipeline::RayTracing))? {
+            CachedPipeline::RayTracing(pipeline) => Ok(pipeline),
+            _ => Err(crate::error::NgpuError::Validation(
+                "pipeline cache ray-tracing key held another pipeline kind".to_owned(),
+            )),
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    pub(super) fn render<const N: usize>(
+        &self,
+        desc: &RenderPipelineDesc<'d, '_, N>,
+        create: impl FnOnce() -> Result<AnyRenderPipeline<'d, AnySignature>>,
+    ) -> Result<AnyRenderPipeline<'d, AnySignature>> {
         let RenderPipelineDesc {
+            label: _,
             vertex,
             fragment,
             vertex_layout,
@@ -295,29 +362,35 @@ impl<'d> PipelineCache<'d> {
                     .collect(),
             },
             topology: *topology,
-            targets: (*targets).into(),
-            depth_stencil: depth_stencil.as_ref().map(|state| {
-                let crate::types::DepthStencilState {
-                    format,
-                    depth_write,
-                    depth_compare,
-                } = *state;
-                (format, depth_write, depth_compare)
-            }),
+            targets: targets.as_slice().into(),
+            depth_stencil: depth_stencil.as_ref().map(depth_stencil_key),
             sample_count: *sample_count,
         };
-        {
-            let mut inner = self.inner.lock_unpoisoned();
-            if let Some(CachedPipeline::Render(pipeline)) = inner.lookup(&key) {
-                return Ok(pipeline.clone());
-            }
-        }
-        let created = RenderPipeline::create(&self.runtime, desc)?;
-        let mut inner = self.inner.lock_unpoisoned();
-        match inner.insert(key, CachedPipeline::Render(created)) {
+        match self.get_or_create(key, || create().map(CachedPipeline::Render))? {
             CachedPipeline::Render(pipeline) => Ok(pipeline),
-            CachedPipeline::Compute(_) => Err(NgpuError::Validation(
-                "pipeline cache render key held a compute pipeline".to_owned(),
+            _ => Err(crate::error::NgpuError::Validation(
+                "pipeline cache render key held another pipeline kind".to_owned(),
+            )),
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    pub(super) fn mesh<'a, Amp: AmplificationOption<'d, 'a>>(
+        &self,
+        desc: &MeshPipelineDesc<'d, 'a, Amp>,
+        create: impl FnOnce() -> Result<MeshPipeline<'d, AnySignature>>,
+    ) -> Result<MeshPipeline<'d, AnySignature>> {
+        let key = PipelineKey::Mesh {
+            mesh: ShaderKey::from_module(desc.mesh),
+            fragment: ShaderKey::from_module(desc.fragment),
+            amplification: desc.amplification.shader().map(ShaderKey::from_module),
+            target_format: desc.target_format,
+            depth_stencil: desc.depth_stencil.as_ref().map(depth_stencil_key),
+        };
+        match self.get_or_create(key, || create().map(CachedPipeline::Mesh))? {
+            CachedPipeline::Mesh(pipeline) => Ok(pipeline),
+            _ => Err(crate::error::NgpuError::Validation(
+                "pipeline cache mesh key held another pipeline kind".to_owned(),
             )),
         }
     }
@@ -326,7 +399,8 @@ impl<'d> PipelineCache<'d> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Device, ShaderDesc};
+    use crate::api::device::Device;
+    use crate::api::shader::{ComputeStage, ShaderDesc, Unstaged};
 
     fn fixture<R>(f: impl for<'d> FnOnce(Device<'d>) -> R) -> R {
         crate::test_support::with_mock_device(|device, _queue| f(device))
@@ -335,9 +409,9 @@ mod tests {
     fn compute_shader<'d>(
         device: &Device<'d>,
         variant: u32,
-    ) -> crate::api::ShaderModule<'d, crate::api::ComputeStage> {
+    ) -> crate::api::shader::ShaderModule<'d, crate::api::shader::ComputeStage> {
         device
-            .create_compute_shader(&ShaderDesc {
+            .create_shader_as::<ComputeStage>(&ShaderDesc {
                 label: None,
                 source: &format!(
                     "// variant {variant}\nimport ngpu_std;\n[ngpu_compute]\n\
@@ -351,22 +425,29 @@ mod tests {
     #[test]
     fn hit_returns_same_pipeline_and_ignores_label() {
         fixture(|device| {
-            let cache = device.pipeline_cache();
-            cache.set_capacity(4);
+            let cache = PipelineCache::new(&device, std::num::NonZeroUsize::new(4).unwrap());
             let shader = compute_shader(&device, 0);
-            let first = cache
-                .get_or_create_compute(&ComputePipelineDesc {
-                    label: Some("first"),
-                    shader: &shader,
-                })
+            let first = device
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &ComputePipelineDesc {
+                        label: Some("first"),
+                        shader: &shader,
+                    },
+                )
                 .unwrap();
             // A separately compiled module with equal source also hits.
             let same_source = compute_shader(&device, 0);
-            let second = cache
-                .get_or_create_compute(&ComputePipelineDesc {
-                    label: Some("second"),
-                    shader: &same_source,
-                })
+            let second = device
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &ComputePipelineDesc {
+                        label: Some("second"),
+                        shader: &same_source,
+                    },
+                )
                 .unwrap();
             assert_eq!(second.raw(), first.raw());
             assert_eq!(
@@ -384,17 +465,20 @@ mod tests {
     #[test]
     fn lru_eviction_drops_least_recently_used() {
         fixture(|device| {
-            let cache = device.pipeline_cache();
-            cache.set_capacity(2);
+            let cache = PipelineCache::new(&device, std::num::NonZeroUsize::new(2).unwrap());
             let shaders: Vec<_> = (0..3)
                 .map(|variant| compute_shader(&device, variant))
                 .collect();
             let get = |index: usize| {
-                cache
-                    .get_or_create_compute(&ComputePipelineDesc {
-                        label: None,
-                        shader: &shaders[index],
-                    })
+                device
+                    .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                        (),
+                        Some(&cache),
+                        &ComputePipelineDesc {
+                            label: None,
+                            shader: &shaders[index],
+                        },
+                    )
                     .unwrap()
                     .raw()
             };
@@ -416,14 +500,27 @@ mod tests {
     #[test]
     fn zero_capacity_retains_nothing() {
         fixture(|device| {
-            let cache = device.pipeline_cache();
+            let cache = PipelineCache::new(&device, std::num::NonZeroUsize::MIN);
+            cache.set_capacity(0);
             let shader = compute_shader(&device, 0);
             let desc = ComputePipelineDesc {
                 label: None,
                 shader: &shader,
             };
-            let first = cache.get_or_create_compute(&desc).unwrap();
-            let second = cache.get_or_create_compute(&desc).unwrap();
+            let first = device
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &desc,
+                )
+                .unwrap();
+            let second = device
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &desc,
+                )
+                .unwrap();
             assert_ne!(second.raw(), first.raw());
             assert_eq!(
                 cache.stats(),
@@ -436,7 +533,13 @@ mod tests {
             );
             // Shrinking capacity evicts down to the new budget.
             cache.set_capacity(2);
-            let _ = cache.get_or_create_compute(&desc).unwrap();
+            let _ = device
+                .create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    (),
+                    Some(&cache),
+                    &desc,
+                )
+                .unwrap();
             assert_eq!(cache.stats().entries, 1);
             cache.set_capacity(0);
             assert_eq!(cache.stats().entries, 0);
@@ -450,36 +553,51 @@ mod tests {
             use crate::types::{
                 ColorTargetState, PrimitiveTopology, RenderFormat, SampleCount, VertexBufferLayout,
             };
-            let cache = device.pipeline_cache();
-            cache.set_capacity(4);
+            let cache = PipelineCache::new(&device, std::num::NonZeroUsize::new(4).unwrap());
             let shader = device
-                .create_shader(&ShaderDesc {
+                .create_shader_as::<Unstaged>(&ShaderDesc {
                     label: None,
                     source: crate::shaders::TRIANGLE,
                     gpu_types: &[],
                 })
                 .unwrap();
-            let vertex = shader.view().unwrap();
-            let fragment = shader.view().unwrap();
+            let vertex = shader.stage().unwrap();
+            let fragment = shader.stage().unwrap();
             let targets = [ColorTargetState {
                 format: RenderFormat::Rgba8Unorm,
                 ..Default::default()
             }];
             let desc = RenderPipelineDesc {
+                label: None,
                 vertex: &vertex,
                 fragment: &fragment,
                 vertex_layout: VertexBufferLayout::empty(),
                 topology: PrimitiveTopology::TriangleList,
-                targets: &targets,
+                targets,
                 depth_stencil: None,
                 sample_count: SampleCount::X1,
             };
-            let first = cache.get_or_create_render(&desc).unwrap();
-            let second = cache.get_or_create_render(&desc).unwrap();
+            let first = device
+                .create_render_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    Some(&cache),
+                    &desc,
+                )
+                .unwrap();
+            let second = device
+                .create_render_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    Some(&cache),
+                    &desc,
+                )
+                .unwrap();
             assert_eq!(second.raw(), first.raw());
             let mut other = desc.clone();
             other.topology = PrimitiveTopology::LineList;
-            let third = cache.get_or_create_render(&other).unwrap();
+            let third = device
+                .create_render_pipeline::<crate::api::pipeline::AnySignature, _>(
+                    Some(&cache),
+                    &other,
+                )
+                .unwrap();
             assert_ne!(third.raw(), first.raw());
             let stats = cache.stats();
             assert_eq!(stats.hits, 1);

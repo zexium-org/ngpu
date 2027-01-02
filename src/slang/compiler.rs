@@ -52,7 +52,9 @@ mod tests_d;
 
 pub use session::SlangCompiler;
 pub use types::{
-    CompiledShader, CompiledShaderWithReflection, FieldLayout, LayoutCheck, OwnedLayoutCheck,
-    ParameterBlockLayout, ResourceKind, ShaderReflection, ShaderTarget, StructFieldLayout,
-    StructLayout, builtin_type_stride,
+    CompiledShader, CompiledShaderWithReflection, FieldLayout, OwnedLayoutCheck,
+    ParameterBlockLayout, ResourceKind, ShaderReflection, ShaderTarget, builtin_type_stride,
 };
+// `pub` only so `api` can re-export these at `api::...`; the
+// `compiler` module itself is `pub(crate)`.
+pub use types::{LayoutCheck, StructFieldLayout, StructLayout};

@@ -13,7 +13,7 @@ use crate::types::{
 use std::sync::Arc;
 
 /// Render pipeline description; `targets[i].format` must match pass
-/// attachment `i`. Built from [`crate::api::RenderPipelineDesc`].
+/// attachment `i`. Built from [`crate::api::pipeline::RenderPipelineDesc`].
 #[derive(Clone, Debug)]
 pub struct RenderPipelineDesc {
     pub vertex_layout: VertexBufferLayout,
@@ -63,7 +63,7 @@ impl RenderPipeline {
     /// Create, auto-linking `[ngpu_vertex]`/`[ngpu_fragment]` stages.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Stage linking, descriptor validation, or backend pipeline creation fails.
     #[cfg(test)]
     pub fn new<'d>(
         device: &Runtime,
@@ -89,6 +89,7 @@ impl RenderPipeline {
             device,
             vertex: None,
             fragment: None,
+            label: None,
             desc: RenderPipelineDesc::default(),
         }
     }
@@ -123,6 +124,7 @@ pub struct RenderPipelineBuilder<'a, 'd> {
     device: &'a Runtime,
     vertex: Option<&'a ShaderModule<'d, VertexStage>>,
     fragment: Option<&'a ShaderModule<'d, FragmentStage>>,
+    label: Option<&'a str>,
     desc: RenderPipelineDesc,
 }
 
@@ -136,6 +138,14 @@ impl<'a, 'd> RenderPipelineBuilder<'a, 'd> {
     #[must_use]
     pub const fn fragment(mut self, shader: &'a ShaderModule<'d, FragmentStage>) -> Self {
         self.fragment = Some(shader);
+        self
+    }
+
+    /// GPU-debugger label, forwarded to the backend as the
+    /// pipeline debug name (as on mesh/compute pipelines).
+    #[must_use]
+    pub const fn label(mut self, label: Option<&'a str>) -> Self {
+        self.label = label;
         self
     }
 
@@ -194,7 +204,7 @@ impl<'a, 'd> RenderPipelineBuilder<'a, 'd> {
     }
 
     /// # Errors
-    /// Operation fails.
+    /// A required stage is missing, descriptor validation fails, or backend pipeline creation fails.
     pub fn build(self) -> Result<RenderPipeline> {
         let vertex_shader = self.vertex.ok_or_else(|| {
             crate::error::NgpuError::Validation(
@@ -262,6 +272,7 @@ impl<'a, 'd> RenderPipelineBuilder<'a, 'd> {
                 vertex_shader.handle(),
                 fragment_shader.handle(),
                 &raster,
+                self.label,
             )
             .map_err(crate::error::NgpuError::from_backend)?;
 

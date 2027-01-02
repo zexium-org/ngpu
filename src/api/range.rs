@@ -1,13 +1,12 @@
 //! Range-proof views: bounds and alignment are validated once at
 //! view construction, so copy/write/read recording takes the view
-//! and runs no range check. Device identity is still checked at
-//! record time (it depends on the encoder, not the view).
+//! and runs no range check. Device identity is proven by the
+//! brand `'d` shared with the encoder, never checked at runtime.
+//! Lifetime order is brand first, then borrow:
+//! `BufferSlice<'d, 'a, K, A>`.
 
-use super::Result;
-use super::resource::{
-    AnyBufferKind, AnyTextureKind, Buffer, BufferKindMarker, Texture, TextureDataLayout,
-    TextureKindMarker,
-};
+use super::error::Result;
+use super::resource::{Buffer, BufferKindMarker, Texture, TextureDataLayout, TextureKindMarker};
 use crate::error::NgpuError;
 
 /// Byte offset proven to be a multiple of `A` (a power of two).
@@ -17,8 +16,11 @@ pub struct AlignedOffset<const A: u64> {
 }
 
 impl<const A: u64> AlignedOffset<A> {
+    /// Offset 0.
     pub const ZERO: Self = Self { offset: 0 };
 
+    /// # Panics
+    /// `A` is not a power of two (const-asserted).
     #[must_use]
     pub const fn try_new(offset: u64) -> Option<Self> {
         const { assert!(A.is_power_of_two(), "alignment must be a power of two") }
@@ -30,6 +32,7 @@ impl<const A: u64> AlignedOffset<A> {
     }
 
     #[must_use]
+    /// The offset in bytes.
     pub const fn get(self) -> u64 {
         self.offset
     }
@@ -46,32 +49,41 @@ impl MipLevel {
     pub const BASE: Self = Self(0);
 
     #[must_use]
+    /// `level` as a proven mip level of `texture`; `None` when out of range.
     pub fn within<K: TextureKindMarker>(texture: &Texture<'_, K>, level: u32) -> Option<Self> {
         (level < texture.mip_levels()).then_some(Self(level))
     }
 
     #[must_use]
+    /// The level index.
     pub const fn get(self) -> u32 {
         self.0
     }
 }
 
-/// Borrowed buffer range proven in bounds. `A` additionally proves
-/// offset and length are multiples of `A` (see [`Self::try_aligned`]);
-/// the default `A = 1` is the plain range proof.
+/// Borrowed buffer range proven in bounds.
+///
+/// `A` additionally proves offset and length are multiples of `A`
+/// (see [`Self::try_aligned`]); `A = 1` is the plain range proof
+/// and is written explicitly: there are no default type arguments.
 #[derive(Clone, Copy)]
-pub struct BufferSlice<'a, 'd, K: BufferKindMarker = AnyBufferKind, const A: u64 = 1> {
+pub struct BufferSlice<'d, 'a, K: BufferKindMarker, const A: u64> {
     buffer: &'a Buffer<'d, K>,
     offset: u64,
     len: u64,
 }
 
-impl<'a, 'd, K: BufferKindMarker> BufferSlice<'a, 'd, K> {
+impl<'d, 'a, K: BufferKindMarker> BufferSlice<'d, 'a, K, 1> {
     /// Validate `offset..offset + len` against `buffer` once.
     ///
     /// # Errors
-    /// The range exceeds the buffer.
+    /// The range is empty or exceeds the buffer.
     pub fn new(buffer: &'a Buffer<'d, K>, offset: u64, len: u64) -> Result<Self> {
+        if len == 0 {
+            return Err(crate::error::NgpuError::Validation(
+                "buffer slice must be non-empty".to_owned(),
+            ));
+        }
         buffer.check_range(offset, len)?;
         Ok(Self {
             buffer,
@@ -91,23 +103,27 @@ impl<'a, 'd, K: BufferKindMarker> BufferSlice<'a, 'd, K> {
     }
 }
 
-impl<'a, 'd, K: BufferKindMarker, const A: u64> BufferSlice<'a, 'd, K, A> {
+impl<'d, 'a, K: BufferKindMarker, const A: u64> BufferSlice<'d, 'a, K, A> {
     #[must_use]
+    /// The sliced buffer.
     pub const fn buffer(&self) -> &'a Buffer<'d, K> {
         self.buffer
     }
 
     #[must_use]
+    /// Byte offset of the slice start.
     pub const fn offset(&self) -> u64 {
         self.offset
     }
 
     #[must_use]
+    /// Slice length in bytes.
     pub const fn len(&self) -> u64 {
         self.len
     }
 
     #[must_use]
+    /// Whether the slice is empty.
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -124,7 +140,7 @@ impl<'a, 'd, K: BufferKindMarker, const A: u64> BufferSlice<'a, 'd, K, A> {
     ///
     /// # Errors
     /// The sub-range exceeds this slice.
-    pub fn subslice(&self, offset: u64, len: u64) -> Result<BufferSlice<'a, 'd, K>> {
+    pub fn subslice(&self, offset: u64, len: u64) -> Result<BufferSlice<'d, 'a, K, 1>> {
         match offset.checked_add(len) {
             Some(end) if end <= self.len => Ok(BufferSlice {
                 buffer: self.buffer,
@@ -139,8 +155,11 @@ impl<'a, 'd, K: BufferKindMarker, const A: u64> BufferSlice<'a, 'd, K, A> {
     }
 
     /// Strengthen the proof: offset and length multiples of `B`.
+    ///
+    /// # Panics
+    /// `B` is not a power of two (const-asserted).
     #[must_use]
-    pub fn try_aligned<const B: u64>(self) -> Option<BufferSlice<'a, 'd, K, B>> {
+    pub fn try_aligned<const B: u64>(self) -> Option<BufferSlice<'d, 'a, K, B>> {
         const { assert!(B.is_power_of_two(), "alignment must be a power of two") }
         (self.offset.is_multiple_of(B) && self.len.is_multiple_of(B)).then_some(BufferSlice {
             buffer: self.buffer,
@@ -153,13 +172,13 @@ impl<'a, 'd, K: BufferKindMarker, const A: u64> BufferSlice<'a, 'd, K, A> {
 /// Borrowed texture rectangle proven inside one mip level, with its
 /// tightly packed byte size cached at construction.
 #[derive(Clone, Copy)]
-pub struct TextureRegion<'a, 'd, K: TextureKindMarker = AnyTextureKind> {
+pub struct TextureRegion<'d, 'a, K: TextureKindMarker> {
     texture: &'a Texture<'d, K>,
     layout: TextureDataLayout,
     bytes: u64,
 }
 
-impl<'a, 'd, K: TextureKindMarker> TextureRegion<'a, 'd, K> {
+impl<'d, 'a, K: TextureKindMarker> TextureRegion<'d, 'a, K> {
     /// Validate `layout` against `texture` once.
     ///
     /// # Errors
@@ -191,11 +210,13 @@ impl<'a, 'd, K: TextureKindMarker> TextureRegion<'a, 'd, K> {
     }
 
     #[must_use]
+    /// The region texture.
     pub const fn texture(&self) -> &'a Texture<'d, K> {
         self.texture
     }
 
     #[must_use]
+    /// The proven rectangle layout.
     pub const fn layout(&self) -> &TextureDataLayout {
         &self.layout
     }
@@ -207,6 +228,7 @@ impl<'a, 'd, K: TextureKindMarker> TextureRegion<'a, 'd, K> {
     }
 
     #[must_use]
+    /// The region mip level.
     pub const fn mip_level(&self) -> MipLevel {
         MipLevel(self.layout.mip_level)
     }

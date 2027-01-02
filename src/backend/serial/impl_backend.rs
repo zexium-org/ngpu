@@ -268,6 +268,14 @@ impl GpuBackend for SerialBackend {
         self.lock().set_texture_debug_name(handle, name);
     }
 
+    fn set_buffer_debug_name(&self, handle: BufferHandle, name: &str) {
+        self.lock().set_buffer_debug_name(handle, name);
+    }
+
+    fn set_sampler_debug_name(&self, handle: SamplerHandle, name: &str) {
+        self.lock().set_sampler_debug_name(handle, name);
+    }
+
     fn texture_bindless_index(&self, texture: TextureHandle, mip_level: u32) -> Option<u32> {
         self.lock().texture_bindless_index(texture, mip_level)
     }
@@ -276,7 +284,11 @@ impl GpuBackend for SerialBackend {
         self.lock().texture_bindless_sampled_index(texture)
     }
 
-    fn create_sampler(&self, device: DeviceHandle, desc: &SamplerDesc) -> Result<SamplerHandle> {
+    fn create_sampler(
+        &self,
+        device: DeviceHandle,
+        desc: &SamplerDesc<'_>,
+    ) -> Result<SamplerHandle> {
         self.lock().create_sampler(device, desc)
     }
 

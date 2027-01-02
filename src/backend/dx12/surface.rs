@@ -58,5 +58,6 @@ mod resize;
 
 pub(super) use acquire::{abandon_frame, acquire, frame_texture, submit_frame};
 pub(super) use create::{create, destroy};
+pub(super) use helpers::set_debug_name;
 pub(super) use present::{finish_present, prepare_present_work};
 pub(super) use resize::{capabilities, format, resize, set_present_mode, size};

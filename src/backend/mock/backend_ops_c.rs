@@ -83,7 +83,7 @@ impl MockBackend {
     pub(super) fn create_sampler_impl(
         &self,
         device: DeviceHandle,
-        desc: &SamplerDesc,
+        desc: &SamplerDesc<'_>,
     ) -> Result<SamplerHandle> {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -98,8 +98,9 @@ impl MockBackend {
             handle,
             MockSampler {
                 device_handle: device,
-                desc: desc.clone(),
+                desc: desc.without_label(),
                 bindless_index,
+                debug_name: None,
             },
         );
 

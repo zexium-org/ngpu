@@ -189,6 +189,7 @@ macro_rules! use_type {
             $($(#[$attr])* pub const $konst: Self = Self(Usage::new($access, $stage));)*
 
             #[must_use]
+            /// Whether this use writes (needs exclusive access in a barrier).
             pub const fn writes(self) -> bool {
                 self.0.writes()
             }
@@ -208,54 +209,95 @@ macro_rules! use_type {
 use_type!(
     BufferUse,
     "A buffer use: one side of a buffer barrier, or a declared buffer use.",
+    /// Storage-buffer/image read in the compute stage.
     COMPUTE_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::COMPUTE;
+    /// Storage read/write in the compute stage.
     COMPUTE_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::COMPUTE;
+    /// Uniform (broadcast) read in the compute stage.
     COMPUTE_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::COMPUTE;
     /// Storage or uniform read in compute; both kinds are synchronized.
     COMPUTE_SHADER_READ = Access::READ.union(Access::STORAGE).union(Access::UNIFORM), Stage::COMPUTE;
+    /// Storage read in the vertex stage.
     VERTEX_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::VERTEX;
+    /// Uniform (broadcast) read in the vertex stage.
     VERTEX_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::VERTEX;
+    /// Storage read in the fragment stage.
     FRAGMENT_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::FRAGMENT;
+    /// Storage read/write in the fragment stage.
     FRAGMENT_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::FRAGMENT;
+    /// Uniform (broadcast) read in the fragment stage.
     FRAGMENT_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::FRAGMENT;
+    /// Storage read in the mesh stage.
     MESH_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::MESH;
+    /// Storage read/write in the mesh stage.
     MESH_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::MESH;
+    /// Uniform (broadcast) read in the mesh stage.
     MESH_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::MESH;
+    /// Storage read in ray-tracing shaders.
     RAY_TRACING_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::RAY_TRACING;
+    /// Storage read/write in ray-tracing shaders.
     RAY_TRACING_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::RAY_TRACING;
+    /// Uniform (broadcast) read in ray-tracing shaders.
     RAY_TRACING_UNIFORM_READ = Access::READ.union(Access::UNIFORM), Stage::RAY_TRACING;
+    /// Indirect-argument read by the command processor.
     INDIRECT_READ = Access::READ.union(Access::INDIRECT), Stage::INDIRECT;
+    /// Vertex attribute fetch by the input assembler.
     VERTEX_FETCH = Access::READ.union(Access::VERTEX_FETCH), Stage::VERTEX_INPUT;
+    /// Index fetch by the input assembler.
     INDEX_FETCH = Access::READ.union(Access::INDEX_FETCH), Stage::VERTEX_INPUT;
+    /// Copy source read in the transfer stage.
     COPY_READ = Access::READ.union(Access::COPY), Stage::TRANSFER;
+    /// Copy destination write in the transfer stage.
     COPY_WRITE = Access::READ.union(Access::WRITE).union(Access::COPY), Stage::TRANSFER;
+    /// Acceleration-structure build input read.
     ACCEL_BUILD_READ = Access::READ.union(Access::STORAGE).union(Access::UNIFORM), Stage::ACCEL_BUILD;
 );
 
 use_type!(
     TextureUse,
     "A texture use: one side of a texture barrier, or a declared texture use.",
+    /// Sampled-texture read in the compute stage.
     COMPUTE_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::COMPUTE;
+    /// Storage-buffer/image read in the compute stage.
     COMPUTE_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::COMPUTE;
+    /// Storage read/write in the compute stage.
     COMPUTE_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::COMPUTE;
     /// Sampled or storage read in compute; both kinds are synchronized.
     COMPUTE_SHADER_READ = Access::READ.union(Access::SAMPLED).union(Access::STORAGE), Stage::COMPUTE;
+    /// Sampled-texture read in the vertex stage.
     VERTEX_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::VERTEX;
+    /// Storage read in the vertex stage.
     VERTEX_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::VERTEX;
+    /// Sampled-texture read in the fragment stage.
     FRAGMENT_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::FRAGMENT;
+    /// Storage read in the fragment stage.
     FRAGMENT_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::FRAGMENT;
+    /// Storage read/write in the fragment stage.
     FRAGMENT_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::FRAGMENT;
+    /// Sampled-texture read in the mesh stage.
     MESH_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::MESH;
+    /// Storage read in the mesh stage.
     MESH_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::MESH;
+    /// Storage read/write in the mesh stage.
     MESH_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::MESH;
+    /// Sampled-texture read in ray-tracing shaders.
     RAY_TRACING_SAMPLED_READ = Access::READ.union(Access::SAMPLED), Stage::RAY_TRACING;
+    /// Storage read in ray-tracing shaders.
     RAY_TRACING_STORAGE_READ = Access::READ.union(Access::STORAGE), Stage::RAY_TRACING;
+    /// Storage read/write in ray-tracing shaders.
     RAY_TRACING_STORAGE_WRITE = Access::READ.union(Access::WRITE).union(Access::STORAGE), Stage::RAY_TRACING;
+    /// Copy source read in the transfer stage.
     COPY_READ = Access::READ.union(Access::COPY), Stage::TRANSFER;
+    /// Copy destination write in the transfer stage.
     COPY_WRITE = Access::READ.union(Access::WRITE).union(Access::COPY), Stage::TRANSFER;
+    /// Color attachment read (load/blend) in the color-output stage.
     COLOR_ATTACHMENT_READ = Access::READ.union(Access::ATTACHMENT), Stage::COLOR_OUTPUT;
+    /// Color attachment write in the color-output stage.
     COLOR_ATTACHMENT_WRITE = Access::READ.union(Access::WRITE).union(Access::ATTACHMENT), Stage::COLOR_OUTPUT;
+    /// Depth/stencil attachment read in the depth-stencil stage.
     DEPTH_ATTACHMENT_READ = Access::READ.union(Access::ATTACHMENT), Stage::DEPTH_STENCIL;
+    /// Depth/stencil attachment write in the depth-stencil stage.
     DEPTH_ATTACHMENT_WRITE = Access::READ.union(Access::WRITE).union(Access::ATTACHMENT), Stage::DEPTH_STENCIL;
+    /// Swapchain image read by presentation.
     PRESENT_READ = Access::READ.union(Access::SAMPLED), Stage::PRESENT;
 );

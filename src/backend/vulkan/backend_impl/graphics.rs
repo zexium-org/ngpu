@@ -12,6 +12,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         let vs_module =
             self.ensure_shader_stage_compiled(vertex_shader, crate::slang::SlangStage::Vertex)?;
@@ -23,7 +24,10 @@ impl GpuBackendGraphicsMut for VulkanBackend {
             vertex_shader,
             fragment_shader,
         );
-        let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
+        let shader_debug_name = debug_name.map_or_else(
+            || format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})"),
+            str::to_owned,
+        );
 
         let bundle = pipeline::VulkanGraphicsPipelineCreateBundle {
             devices: &self.state.devices.logical,
@@ -82,7 +86,7 @@ impl GpuBackendGraphicsMut for VulkanBackend {
         device_handle: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle> {
         if !self.state.surface_extensions {
             anyhow::bail!(
@@ -114,6 +118,41 @@ impl GpuBackendGraphicsMut for VulkanBackend {
             display,
             config,
         )
+    }
+    fn set_surface_debug_name(&mut self, surface_handle: SurfaceHandle, name: &str) {
+        if !self.state.enable_validation {
+            return;
+        }
+        let Some(surface_state) = self.state.resources.surfaces.get_mut(&surface_handle) else {
+            return;
+        };
+        surface_state.debug_name = Some(name.to_owned());
+        let (device_handle, surface, swapchain) = (
+            surface_state.device_handle,
+            surface_state.surface,
+            surface_state.swapchain,
+        );
+        let Some(ld) = self.state.devices.logical.get(&device_handle) else {
+            return;
+        };
+        for (object_type, object_handle) in [
+            (
+                crate::backend::vulkan::sys::VkObjectType::OBJECT_TYPE_SURFACE_KHR,
+                surface.raw(),
+            ),
+            (
+                crate::backend::vulkan::sys::VkObjectType::OBJECT_TYPE_SWAPCHAIN_KHR,
+                swapchain.raw(),
+            ),
+        ] {
+            debug_utils::set_object_name(
+                &self.state.instance,
+                ld,
+                object_type,
+                object_handle,
+                name,
+            );
+        }
     }
     fn destroy_surface(&mut self, surface_handle: SurfaceHandle) {
         surface::destroy(&mut self.state, surface_handle);

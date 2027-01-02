@@ -6,11 +6,14 @@
 //! Run: `cargo bench --no-default-features --features mock --bench churn`
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
-use ngpu::api::{
-    Buffer, BufferDesc, BufferKindDesc, BufferPool, BufferUsage, BufferUse, ComputePipeline,
-    ComputePipelineDesc, Device, EncoderPool, EncoderPoolBudget, Maintain, MemoryPlacement,
-    PooledBuffer, Queue, ResourceUse, RetainedBudget, Sampler, SamplerDesc, ShaderDesc,
+use ngpu::api::device::{Device, Maintain, Queue, RetainedBudget, SlotPolicy};
+use ngpu::api::encoder::{BufferUse, CommandEncoderDesc, ComputePassDesc, ResourceUse};
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::pool::{BufferPool, EncoderPool, EncoderPoolBudget, PooledBuffer};
+use ngpu::api::resource::{
+    Buffer, BufferDesc, BufferUsage, MemoryPlacement, Sampler, SamplerDesc, ScatteredKind,
 };
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 use std::collections::VecDeque;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -31,7 +34,7 @@ fn count_f64(count: usize) -> f64 {
 }
 
 struct Frame<'d> {
-    buffers: Vec<Buffer<'d>>,
+    buffers: Vec<Buffer<'d, ScatteredKind>>,
     samplers: Vec<Sampler<'d>>,
 }
 
@@ -39,19 +42,23 @@ struct Frame<'d> {
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
+fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d, AnySignature> {
     let shader = device
-        .create_compute_shader(&ShaderDesc {
+        .create_shader_as::<ComputeStage>(&ShaderDesc {
             label: Some("churn"),
             source: ngpu::api::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
         })
         .expect("create churn shader");
     device
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: Some("churn"),
-            shader: &shader,
-        })
+        .create_compute_pipeline(
+            (),
+            None,
+            &ComputePipelineDesc {
+                label: Some("churn"),
+                shader: &shader,
+            },
+        )
         .expect("create churn pipeline")
 }
 
@@ -62,43 +69,48 @@ fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
 fn run_frame<'d>(
     device: &Device<'d>,
     queue: &Queue<'d>,
-    pipeline: &ComputePipeline<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
 ) -> Frame<'d> {
-    let buffers: Vec<Buffer<'d>> = (0..ITEMS)
+    let buffers: Vec<Buffer<'d, ScatteredKind>> = (0..ITEMS)
         .map(|_| {
             device
-                .create_buffer(&BufferDesc {
-                    label: Some("item"),
-                    size: ngpu::api::nonzero_u64::<64>(),
-                    kind: BufferKindDesc::Scattered {
-                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                        placement: MemoryPlacement::DeviceLocal,
+                .create_buffer(
+                    SlotPolicy::Wait,
+                    &BufferDesc {
+                        label: Some("item"),
+                        size: ngpu::api::resource::nonzero_u64::<64>(),
+                        kind: ScatteredKind {
+                            element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
+                            placement: MemoryPlacement::DeviceLocal,
+                        },
+                        usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
                     },
-                    usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
-                })
+                )
                 .expect("create item buffer")
         })
         .collect();
     let samplers: Vec<Sampler<'d>> = (0..ITEMS * BADGES_PER_ITEM)
         .map(|_| {
             device
-                .create_sampler(&SamplerDesc::default())
+                .create_sampler(SlotPolicy::Wait, &SamplerDesc::default())
                 .expect("create badge sampler")
         })
         .collect();
-    let uses: Vec<ResourceUse<'_, 'd>> = buffers
+    let uses: Vec<ResourceUse<'d, '_, ScatteredKind>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer, BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();
-    let mut encoder = device.create_command_encoder(Some("churn"));
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("churn"),
+    });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let _ = queue
@@ -108,13 +120,13 @@ fn run_frame<'d>(
 }
 
 struct PooledFrame<'d> {
-    buffers: Vec<PooledBuffer<'d>>,
+    buffers: Vec<PooledBuffer<'d, ScatteredKind>>,
     samplers: Vec<Sampler<'d>>,
 }
 
 /// Same shape as [`run_frame`], but buffers come from a
 /// [`BufferPool`], the encoder from an [`EncoderPool`], and badge
-/// samplers intern to one shared sampler: the stage-9 capacity
+/// samplers intern to one shared sampler: the capacity
 /// path, where a size-only change reuses instead of recreating.
 #[expect(
     clippy::expect_used,
@@ -123,45 +135,50 @@ struct PooledFrame<'d> {
 fn run_pooled_frame<'d>(
     device: &Device<'d>,
     queue: &Queue<'d>,
-    pipeline: &ComputePipeline<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
     buffers_pool: &BufferPool<'d>,
     encoders: &EncoderPool<'d>,
 ) -> PooledFrame<'d> {
-    let buffers: Vec<PooledBuffer<'d>> = (0..ITEMS)
+    let buffers: Vec<PooledBuffer<'d, ScatteredKind>> = (0..ITEMS)
         .map(|_| {
             buffers_pool
-                .acquire(&BufferDesc {
-                    label: Some("item"),
-                    size: ngpu::api::nonzero_u64::<64>(),
-                    kind: BufferKindDesc::Scattered {
-                        element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                        placement: MemoryPlacement::DeviceLocal,
+                .acquire(
+                    SlotPolicy::Wait,
+                    &BufferDesc {
+                        label: Some("item"),
+                        size: ngpu::api::resource::nonzero_u64::<64>(),
+                        kind: ScatteredKind {
+                            element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
+                            placement: MemoryPlacement::DeviceLocal,
+                        },
+                        usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
                     },
-                    usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
-                })
+                )
                 .expect("acquire item buffer")
         })
         .collect();
     let samplers: Vec<Sampler<'d>> = (0..ITEMS * BADGES_PER_ITEM)
         .map(|_| {
             device
-                .create_sampler(&SamplerDesc::default())
+                .create_sampler(SlotPolicy::Wait, &SamplerDesc::default())
                 .expect("create badge sampler")
         })
         .collect();
-    let uses: Vec<ResourceUse<'_, 'd>> = buffers
+    let uses: Vec<ResourceUse<'d, '_, ScatteredKind>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer.buffer(), BufferUse::COMPUTE_STORAGE_WRITE))
         .collect();
-    let mut encoder = encoders.acquire(Some("churn"));
+    let mut encoder = encoders.acquire(&CommandEncoderDesc {
+        label: Some("churn"),
+    });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let _ = queue
@@ -218,7 +235,7 @@ fn main() {
             1e9 / ns_per_frame,
         );
 
-        // Stage-9 capacity path: pooled buffers/encoders, interned
+        // Capacity path: pooled buffers/encoders, interned
         // samplers. Pool budget is caller-specified; uncapped here so
         // the measurement is reuse cost, not eviction cost.
         let buffers_pool = BufferPool::new(

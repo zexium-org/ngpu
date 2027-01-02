@@ -164,3 +164,71 @@ fn parallel_submit_sessions_rendezvous() {
     backend.set_submit_rendezvous(None);
     assert_ne!(first, second, "timeline values must be distinct");
 }
+
+#[test]
+fn debug_names_are_recorded_for_buffer_sampler_and_surface() {
+    let mut backend = MockBackend::new();
+    let device = backend
+        .create_device(0, crate::backend::DeviceCreateParams::default())
+        .unwrap();
+    let buffer = backend
+        .create_buffer(
+            device,
+            64,
+            BufferKind::Scattered,
+            None,
+            BufferFlags::empty(),
+        )
+        .unwrap();
+    backend.set_buffer_debug_name(buffer, "vertices");
+    let sampler = backend
+        .create_sampler(device, &crate::types::SamplerDesc::default())
+        .unwrap();
+    backend.set_sampler_debug_name(sampler, "linear");
+    let tables = backend.tables_mut();
+    assert_eq!(
+        tables.buffers[&buffer].debug_name.as_deref(),
+        Some("vertices")
+    );
+    assert_eq!(
+        tables.samplers[&sampler].debug_name.as_deref(),
+        Some("linear")
+    );
+    drop(tables);
+    #[cfg(feature = "graphics")]
+    {
+        struct Window;
+        impl raw_window_handle::HasWindowHandle for Window {
+            fn window_handle(
+                &self,
+            ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError>
+            {
+                Err(raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        impl raw_window_handle::HasDisplayHandle for Window {
+            fn display_handle(
+                &self,
+            ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError>
+            {
+                Err(raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        let window = Window;
+        let surface = backend
+            .create_surface(
+                device,
+                &window,
+                &window,
+                &crate::types::SurfaceDesc::default(),
+            )
+            .unwrap();
+        backend.set_surface_debug_name(surface, "main window");
+        assert_eq!(
+            backend.tables_mut().surfaces[&surface]
+                .debug_name
+                .as_deref(),
+            Some("main window")
+        );
+    }
+}

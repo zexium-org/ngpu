@@ -1,4 +1,5 @@
-use super::cuda_layout::{cuda_texture_element, hlsl_scalar_from_uint_word, resolve_cuda_params};
+#[cfg(test)]
+use super::cuda_layout::{hlsl_scalar_from_uint_word, resolve_cuda_params};
 use super::entry_transform::apply_entry_transforms;
 use super::types::{Param, ParamItem, ParamKind, Stage, find_all_entries};
 use super::wrapper::emit_wrapper;
@@ -82,7 +83,9 @@ pub fn validate_entry_user_words(source: &str) -> Result<(), NgpuError> {
 }
 
 /// How a `[ngpu_compute]` resource parameter is bound on the WebGPU prototype.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg(test)]
 pub enum WgpuComputeResourceKind {
     /// `Scattered` / `ByteAddress` → storage buffer (read-write).
     StorageReadWrite,
@@ -100,6 +103,7 @@ pub enum WgpuComputeResourceKind {
     AccelerationStructure,
 }
 
+#[cfg(test)]
 impl WgpuComputeResourceKind {
     /// Default slot access for this binding kind.
     #[must_use]
@@ -123,12 +127,15 @@ impl WgpuComputeResourceKind {
 /// or unannotated Slang). The backend then treats every registry key as a storage
 /// buffer. `scalar_count` is the number of `with_param` words packed into the
 /// trailing uniform cbuffer.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(test)]
 pub struct WgpuComputeLayout {
     pub resources: Option<Vec<WgpuComputeResourceKind>>,
     pub scalar_count: u32,
 }
 
+#[cfg(test)]
 impl WgpuComputeLayout {
     /// Layout used for shaders that did not go through `[ngpu_compute]` lowering.
     #[must_use]
@@ -137,12 +144,6 @@ impl WgpuComputeLayout {
             resources: None,
             scalar_count: 0,
         }
-    }
-
-    /// Number of `BindResourcesRaw.indices` words a dispatch of this layout consumes.
-    #[must_use]
-    pub fn registry_index_count(&self) -> Option<usize> {
-        self.resources.as_ref().map(std::vec::Vec::len)
     }
 
     /// Per-slot [`crate::types::ResourceAccess`] matching this layout (`BufRO` is Read).
@@ -165,6 +166,7 @@ impl WgpuComputeLayout {
 ///
 /// # Errors
 /// Returns an error if the operation fails.
+#[cfg(test)]
 pub fn extract_webgpu_compute_layout(
     source: &str,
     defines: &[(&str, &str)],
@@ -172,6 +174,7 @@ pub fn extract_webgpu_compute_layout(
     extract_webgpu_compute_layout_inner(source, defines).map_err(NgpuError::Validation)
 }
 
+#[cfg(test)]
 pub(super) fn extract_webgpu_compute_layout_inner(
     source: &str,
     defines: &[(&str, &str)],
@@ -246,6 +249,7 @@ pub(super) fn extract_webgpu_compute_layout_inner(
 ///
 /// # Errors
 /// Returns an error if the operation fails.
+#[cfg(test)]
 pub fn extract_webgpu_graphics_layout(source: &str) -> crate::error::Result<WgpuComputeLayout> {
     extract_webgpu_graphics_layout_with_remaps(source, None)
 }
@@ -254,6 +258,7 @@ pub fn extract_webgpu_graphics_layout(source: &str) -> crate::error::Result<Wgpu
 ///
 /// # Errors
 /// Returns an error if the operation fails.
+#[cfg(test)]
 pub fn extract_webgpu_graphics_layout_with_remaps(
     source: &str,
     remaps: Option<&StageRemaps>,
@@ -261,6 +266,7 @@ pub fn extract_webgpu_graphics_layout_with_remaps(
     extract_webgpu_graphics_layout_with_remaps_inner(source, remaps).map_err(NgpuError::Validation)
 }
 
+#[cfg(test)]
 pub(super) fn extract_webgpu_graphics_layout_with_remaps_inner(
     source: &str,
     remaps: Option<&StageRemaps>,
@@ -348,37 +354,4 @@ pub(super) fn extract_webgpu_graphics_layout_with_remaps_inner(
         resources: Some(resources),
         scalar_count,
     })
-}
-
-/// Logical `DirectSpatial<T>` element types in author order for WebGPU storage specialization.
-///
-/// # Errors
-/// Returns an error if the operation fails.
-pub fn webgpu_direct_spatial_texels(
-    source: &str,
-    defines: &[(&str, &str)],
-) -> Result<Vec<String>, String> {
-    let entries = find_all_entries(source);
-    let mut texels = Vec::new();
-    for entry in &entries {
-        if entry.stage != Stage::Compute {
-            continue;
-        }
-        texels.clear();
-        for param in resolve_cuda_params(&entry.params, defines) {
-            let ty = param.ty.trim();
-            if ty.starts_with("DirectSpatial<") {
-                let logical = cuda_texture_element(ty, "DirectSpatial<")?;
-                texels.push(
-                    logical
-                        .split(',')
-                        .next()
-                        .unwrap_or(&logical)
-                        .trim()
-                        .to_string(),
-                );
-            }
-        }
-    }
-    Ok(texels)
 }

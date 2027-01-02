@@ -4,6 +4,8 @@
 //! [`api`] is the sole public API; implementation modules are crate-private.
 //! Root items besides [`api`] are macros, which must export at crate root.
 
+#![warn(missing_docs)]
+
 extern crate self as ngpu;
 
 pub mod api;
@@ -55,13 +57,16 @@ pub mod __private {
     /// Mock device or context creation fails.
     #[cfg(feature = "mock")]
     pub fn mock_device_with<R>(
-        f: impl for<'brand> FnOnce(crate::api::Device<'brand>, crate::api::Queue<'brand>) -> R,
-    ) -> crate::api::Result<R> {
+        f: impl for<'brand> FnOnce(
+            crate::api::device::Device<'brand>,
+            crate::api::device::Queue<'brand>,
+        ) -> R,
+    ) -> crate::api::error::Result<R> {
         let runtime = crate::runtime::Runtime::from_backend(Box::new(
             crate::backend::mock::MockBackend::new(),
         ))
         .map_err(crate::error::NgpuError::from_backend)?;
-        crate::api::Device::with(runtime, f)
+        crate::api::device::Device::with(runtime, f)
     }
 }
 
@@ -72,7 +77,7 @@ pub use tracy_client as _tracy_client;
 /// Mock-backed runtime for unit tests.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use crate::api::Runtime;
+    use crate::api::device::Runtime;
     use crate::backend::mock::MockBackend;
     use std::sync::Arc;
 
@@ -93,7 +98,7 @@ pub(crate) mod test_support {
     /// branded values cannot escape the closure, exactly as in
     /// real code.
     pub fn with_mock_device<R>(
-        f: impl for<'d> FnOnce(crate::api::Device<'d>, crate::api::Queue<'d>) -> R,
+        f: impl for<'d> FnOnce(crate::api::device::Device<'d>, crate::api::device::Queue<'d>) -> R,
     ) -> R {
         with_device((*mock_runtime()).clone(), f)
     }
@@ -102,8 +107,8 @@ pub(crate) mod test_support {
     /// runtime, validation-enabled mock, ...).
     pub fn with_device<R>(
         runtime: Runtime,
-        f: impl for<'d> FnOnce(crate::api::Device<'d>, crate::api::Queue<'d>) -> R,
+        f: impl for<'d> FnOnce(crate::api::device::Device<'d>, crate::api::device::Queue<'d>) -> R,
     ) -> R {
-        crate::api::Device::with(runtime, f).expect("mock device")
+        crate::api::device::Device::with(runtime, f).expect("mock device")
     }
 }

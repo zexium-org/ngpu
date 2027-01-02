@@ -1,7 +1,16 @@
 //! Built-in Slang sources, included from `shaders/` at compile time.
+//!
+//! These use ngpu entry-point attributes (`[ngpu_vertex]`, ...).
+//! The raw `[shader("...")]` variants ([`crate::api::shaders::VERTEX_COLOR_2D`],
+//! [`crate::api::shaders::SOLID_COLOR`]) are re-exported here too; names are kept
+//! distinct so a source is never ambiguous.
 
-/// Simple 2D vertex + fragment shader for colored vertices. Used by: triangle
-pub const VERTEX_COLOR_2D: &str = include_str!("../shaders/vertex_color_2d.slang");
+pub use crate::shader::builtins::{SOLID_COLOR, VERTEX_COLOR_2D};
+
+/// Simple 2D vertex + fragment shader for colored vertices, with
+/// ngpu entry-point attributes. The raw-attribute variant is
+/// [`crate::api::shaders::VERTEX_COLOR_2D`].
+pub const VERTEX_COLOR_2D_NGPU_ENTRY: &str = include_str!("../shaders/vertex_color_2d.slang");
 
 /// Simple colored triangle shader (procedural vertices from vertex ID)
 pub const TRIANGLE: &str = include_str!("../shaders/triangle.slang");
@@ -27,15 +36,18 @@ mod tests {
     #[test]
     fn test_all_shaders_non_empty() {
         assert!(
-            !VERTEX_COLOR_2D.is_empty(),
-            "VERTEX_COLOR_2D shader is empty"
+            !VERTEX_COLOR_2D_NGPU_ENTRY.is_empty(),
+            "VERTEX_COLOR_2D_NGPU_ENTRY shader is empty"
         );
         assert!(!TRIANGLE.is_empty(), "TRIANGLE shader is empty");
     }
 
     #[test]
     fn test_shaders_have_entry_points() {
-        let shaders = [("VERTEX_COLOR_2D", VERTEX_COLOR_2D), ("TRIANGLE", TRIANGLE)];
+        let shaders = [
+            ("VERTEX_COLOR_2D_NGPU_ENTRY", VERTEX_COLOR_2D_NGPU_ENTRY),
+            ("TRIANGLE", TRIANGLE),
+        ];
 
         for (name, source) in shaders {
             assert!(
@@ -51,7 +63,10 @@ mod tests {
 
     #[test]
     fn test_shaders_have_main_functions() {
-        let shaders = [("VERTEX_COLOR_2D", VERTEX_COLOR_2D), ("TRIANGLE", TRIANGLE)];
+        let shaders = [
+            ("VERTEX_COLOR_2D_NGPU_ENTRY", VERTEX_COLOR_2D_NGPU_ENTRY),
+            ("TRIANGLE", TRIANGLE),
+        ];
 
         for (name, source) in shaders {
             assert!(

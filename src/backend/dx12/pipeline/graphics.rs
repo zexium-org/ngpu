@@ -28,7 +28,10 @@ pub(in crate::backend::dx12) fn create(
     let fs_bytecode =
         shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
 
-    let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
+    let shader_debug_name = desc.debug_name.map_or_else(
+        || format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})"),
+        str::to_owned,
+    );
 
     let key = pso_cache::graphics_pso_key(
         &vs_bytecode,
@@ -244,7 +247,10 @@ pub(in crate::backend::dx12) fn create_with_depth(
     let fs_bytecode =
         shader::ensure_stage_compiled(state, fragment_shader, crate::slang::SlangStage::Fragment)?;
 
-    let shader_debug_name = format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})");
+    let shader_debug_name = desc.debug_name.map_or_else(
+        || format!("shader(vs=#{vertex_shader}, fs=#{fragment_shader})"),
+        str::to_owned,
+    );
 
     let key = pso_cache::graphics_pso_key(
         &vs_bytecode,

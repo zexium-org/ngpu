@@ -8,9 +8,12 @@
 //! across frames; updating a slot and applying the set to a pass
 //! allocate nothing after construction.
 
-use super::encoder::{CommandBuffer, CommandEncoder, EncoderCapacity};
-use super::resource::BindlessId;
-use super::{Device, Result};
+use super::device::Device;
+use super::encoder::CommandEncoderDesc;
+use super::encoder::{CommandBuffer, CommandEncoder};
+use super::encoder_impl::EncoderCapacity;
+use super::error::Result;
+use super::resource::{AnyAccess, AnyCategory, BindlessId};
 use crate::sync::MutexExt;
 use crate::types::{MAX_PUSH_WORDS, PushWords};
 use std::sync::{Arc, Mutex};
@@ -85,12 +88,12 @@ impl<'d> EncoderPool<'d> {
     /// Check out an encoder reserved for the largest recording
     /// finished through this pool so far.
     #[must_use = "bind the encoder to a variable; dropping it returns it to the pool"]
-    pub fn acquire(&self, label: Option<&str>) -> PooledEncoder<'d> {
+    pub fn acquire(&self, desc: &CommandEncoderDesc<'_>) -> PooledEncoder<'d> {
         let (idle, peak) = {
             let mut inner = self.inner.lock_unpoisoned();
             (inner.idle.pop(), inner.peak)
         };
-        let mut encoder = idle.unwrap_or_else(|| self.device.create_command_encoder(label));
+        let mut encoder = idle.unwrap_or_else(|| self.device.create_command_encoder(desc));
         encoder.reserve_capacity(peak.capped(self.budget.max_reserved_entries));
         PooledEncoder {
             encoder: std::mem::ManuallyDrop::new(encoder),
@@ -100,6 +103,7 @@ impl<'d> EncoderPool<'d> {
     }
 
     #[must_use]
+    /// Pool statistics snapshot.
     pub fn stats(&self) -> EncoderPoolStats {
         let inner = self.inner.lock_unpoisoned();
         EncoderPoolStats {
@@ -202,9 +206,9 @@ impl Drop for PooledEncoder<'_> {
 /// cannot be stored here (they carry a frame borrow); bind them
 /// directly on a frame encoder.
 pub struct BindingSet<'d, const N: usize> {
-    slots: [Option<BindlessId<'d>>; N],
+    slots: [Option<BindlessId<'d, AnyCategory, AnyAccess>>; N],
     /// Present slots in order, capacity `N` reserved at construction.
-    dense: Vec<BindlessId<'d>>,
+    dense: Vec<BindlessId<'d, AnyCategory, AnyAccess>>,
     words: [u32; MAX_PUSH_WORDS],
     word_count: usize,
 }
@@ -223,7 +227,7 @@ impl<'d, const N: usize> BindingSet<'d, N> {
 
     /// Set with every slot present, in order.
     #[must_use]
-    pub fn from_ids(ids: [BindlessId<'d>; N]) -> Self {
+    pub fn from_ids(ids: [BindlessId<'d, AnyCategory, AnyAccess>; N]) -> Self {
         let mut set = Self::new();
         set.slots = ids.map(Some);
         set.rebuild_dense();
@@ -231,7 +235,10 @@ impl<'d, const N: usize> BindingSet<'d, N> {
     }
 
     /// Bind `id` at compile-time slot `SLOT`.
-    pub fn set<const SLOT: usize>(&mut self, id: BindlessId<'d>) {
+    ///
+    /// # Panics
+    /// `SLOT` is at or above `N` (const-asserted).
+    pub fn set<const SLOT: usize>(&mut self, id: BindlessId<'d, AnyCategory, AnyAccess>) {
         const { assert!(SLOT < N, "binding slot out of range") };
         if let Some(slot) = self.slots.get_mut(SLOT) {
             *slot = Some(id);
@@ -241,7 +248,7 @@ impl<'d, const N: usize> BindingSet<'d, N> {
 
     /// Bind `id` at runtime slot `slot`; `false` (and no change)
     /// when `slot` is out of range.
-    pub fn set_at(&mut self, slot: usize, id: BindlessId<'d>) -> bool {
+    pub fn set_at(&mut self, slot: usize, id: BindlessId<'d, AnyCategory, AnyAccess>) -> bool {
         let Some(entry) = self.slots.get_mut(slot) else {
             return false;
         };
@@ -251,6 +258,9 @@ impl<'d, const N: usize> BindingSet<'d, N> {
     }
 
     /// Clear compile-time slot `SLOT`.
+    ///
+    /// # Panics
+    /// `SLOT` is at or above `N` (const-asserted).
     pub fn clear<const SLOT: usize>(&mut self) {
         const { assert!(SLOT < N, "binding slot out of range") };
         if let Some(slot) = self.slots.get_mut(SLOT) {
@@ -291,8 +301,11 @@ impl<'d, const N: usize> BindingSet<'d, N> {
     }
 
     /// Id at compile-time slot `SLOT`, if present.
+    ///
+    /// # Panics
+    /// `SLOT` is at or above `N` (const-asserted).
     #[must_use]
-    pub fn get<const SLOT: usize>(&self) -> Option<BindlessId<'d>> {
+    pub fn get<const SLOT: usize>(&self) -> Option<BindlessId<'d, AnyCategory, AnyAccess>> {
         const { assert!(SLOT < N, "binding slot out of range") };
         self.slots.get(SLOT).copied().flatten()
     }
@@ -300,7 +313,7 @@ impl<'d, const N: usize> BindingSet<'d, N> {
     /// Present resources in slot order, compacted: exactly what
     /// applying this set records.
     #[must_use]
-    pub fn resources(&self) -> &[BindlessId<'d>] {
+    pub fn resources(&self) -> &[BindlessId<'d, AnyCategory, AnyAccess>] {
         &self.dense
     }
 

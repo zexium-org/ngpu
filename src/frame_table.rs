@@ -16,9 +16,9 @@
 //! overwritten after that token has completed on the GPU timeline, so
 //! no in-flight submission can observe its table or descriptor change.
 //! Rows are retained without bound; bounding retained frame-table
-//! memory is the in-flight budget's job (refactor plan stage 5), and
-//! submission-count backpressure comes from `InFlightBudget` (stage 3),
-//! not from row exhaustion.
+//! memory is the retained budget's job, and submission-count
+//! backpressure comes from `InFlightBudget`, not from row
+//! exhaustion.
 use crate::checked::sat_u32;
 
 /// First bindless slot available to program resources (low protocol slots reserved).

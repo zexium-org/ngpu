@@ -4,7 +4,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 /// Compile-time-checked nonzero `u32` for descriptor fields.
 ///
 /// ```compile_fail
-/// let n = ngpu::api::nonzero_u32::<0>();
+/// let n = ngpu::api::resource::nonzero_u32::<0>();
 /// ```
 #[must_use]
 pub const fn nonzero_u32<const N: u32>() -> NonZeroU32 {
@@ -16,7 +16,7 @@ pub const fn nonzero_u32<const N: u32>() -> NonZeroU32 {
 /// Compile-time-checked nonzero `u64` for descriptor fields.
 ///
 /// ```compile_fail
-/// let n = ngpu::api::nonzero_u64::<0>();
+/// let n = ngpu::api::resource::nonzero_u64::<0>();
 /// ```
 #[must_use]
 pub const fn nonzero_u64<const N: u64>() -> NonZeroU64 {
@@ -28,7 +28,7 @@ pub const fn nonzero_u64<const N: u64>() -> NonZeroU64 {
 /// Element stride of `T` as a nonzero `u32`, checked at compile time.
 ///
 /// ```rust
-/// assert_eq!(ngpu::api::stride_of::<u16>().get(), 2);
+/// assert_eq!(ngpu::api::resource::stride_of::<u16>().get(), 2);
 /// ```
 #[must_use]
 pub const fn stride_of<T>() -> NonZeroU32 {
@@ -56,7 +56,7 @@ use bytemuck::{Pod, Zeroable};
 /// component (indirect dispatch treats it as no work).
 ///
 /// ```compile_fail
-/// let shape = ngpu::api::DispatchShape { x: 1, y: 1, z: 1 };
+/// let shape = ngpu::api::encoder::DispatchShape { x: 1, y: 1, z: 1 };
 /// ```
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Pod, Zeroable)]
@@ -68,6 +68,7 @@ pub struct DispatchShape {
 
 impl DispatchShape {
     #[must_use]
+    /// Workgroup counts along x, y, and z; zero on any axis is no work.
     pub const fn new(x: u32, y: u32, z: u32) -> Self {
         Self { x, y, z }
     }
@@ -99,12 +100,12 @@ impl DispatchShape {
 /// in the same range). Zero is allowed and records no work.
 ///
 /// ```rust
-/// let n = ngpu::api::WorkgroupCount::new::<64>();
+/// let n = ngpu::api::encoder::WorkgroupCount::new::<64>();
 /// assert_eq!(n.get(), 64);
 /// ```
 ///
 /// ```compile_fail
-/// let n = ngpu::api::WorkgroupCount::new::<65536>();
+/// let n = ngpu::api::encoder::WorkgroupCount::new::<65536>();
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct WorkgroupCount(u32);
@@ -202,16 +203,16 @@ impl PushWord for f32 {
 /// compile time, so an over-long bind cannot be expressed.
 ///
 /// ```rust
-/// let words = ngpu::api::PushWords::new([1u32, 2]);
+/// let words = ngpu::api::encoder::PushWords::new([1u32, 2]);
 /// assert_eq!(words.len(), 2);
 /// ```
 ///
 /// ```compile_fail
-/// let words = ngpu::api::PushWords::new([0u32; 9]);
+/// let words = ngpu::api::encoder::PushWords::new([0u32; 9]);
 /// ```
 ///
 /// ```compile_fail
-/// let words = ngpu::api::PushWords::<9>::default();
+/// let words = ngpu::api::encoder::PushWords::<9>::default();
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PushWords<const N: usize>([u32; N]);
@@ -410,6 +411,7 @@ pub enum ResourceCategory {
 
 impl ResourceCategory {
     #[must_use]
+    /// Stable lowercase category name for diagnostics and shader slot naming.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Scattered => "scattered",
@@ -464,6 +466,7 @@ impl ResourceHandle {
     }
 
     #[must_use]
+    /// Descriptor category this handle indexes into.
     pub const fn category(self) -> ResourceCategory {
         self.category
     }
@@ -483,8 +486,11 @@ pub enum TextureKind {
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    /// Backend buffer flag encoding of kind, placement, and usage; prefer the typed descriptor fields.
     pub struct BufferFlags: u32 {
+        /// Buffer may be a copy source.
         const COPY_SRC = 1 << 0;
+        /// Buffer may be a copy destination.
         const COPY_DST = 1 << 1;
         /// Host-read hint; semantics identical without it (staged copy). See
         /// [`crate::runtime::RuntimeFeatures::ZERO_COPY_STORAGE_READBACK`].
@@ -534,7 +540,9 @@ bitflags! {
     /// Buffer uses orthogonal to kind and placement.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct BufferUsage: u32 {
+        /// Buffer may be a copy source.
         const COPY_SRC = 1 << 0;
+        /// Buffer may be a copy destination (uploads, blits into it).
         const COPY_DST = 1 << 1;
         /// BLAS build input; Vulkan adds device-address/build-input usage.
         const ACCEL_INPUT = 1 << 2;
@@ -547,11 +555,15 @@ bitflags! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BufferKindDesc {
     /// All threads read one address (uniform/constant buffer).
-    Broadcast { placement: BroadcastPlacement },
+    Broadcast {
+        /// Where the broadcast buffer lives.
+        placement: BroadcastPlacement,
+    },
     /// Any thread/address; views use the recorded element stride.
     Scattered {
         /// Structured-buffer element stride; `None` is a raw byte view.
         element_stride: Option<NonZeroU32>,
+        /// Where the scattered buffer lives.
         placement: MemoryPlacement,
     },
 }
@@ -625,11 +637,20 @@ impl Default for BufferKindDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureKindDesc {
     /// Filtered sampled image (`Texture2D` + sampler).
-    Interpolated { format: super::SampledFormat },
+    Interpolated {
+        /// Sampled texel format.
+        format: super::SampledFormat,
+    },
     /// Direct storage image (`RWTexture2D`), no filtering.
-    Direct { format: super::StorageFormat },
+    Direct {
+        /// Storage texel format (never sRGB).
+        format: super::StorageFormat,
+    },
     /// UAV write plus SRV read on one texture.
-    DirectInterpolated { format: super::StorageFormat },
+    DirectInterpolated {
+        /// Storage texel format (never sRGB), also sampled.
+        format: super::StorageFormat,
+    },
 }
 
 impl TextureKindDesc {

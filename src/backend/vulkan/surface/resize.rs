@@ -383,6 +383,18 @@ pub(in crate::backend::vulkan) fn resize(
         requested_present_mode: target.requested_present_mode,
     }
     .apply_to(surface_state);
+    // The recreated swapchain is a new object; reapply the stored
+    // label. `debug_name` is only stored when debug-utils naming is
+    // active, so this cannot call an unenabled extension.
+    if let Some(name) = surface_state.debug_name.clone() {
+        super::super::debug_utils::set_object_name(
+            instance,
+            logical_device,
+            sys::VkObjectType::OBJECT_TYPE_SWAPCHAIN_KHR,
+            surface_state.swapchain.raw(),
+            &name,
+        );
+    }
     new.armed = false;
     drop(new);
     crate::backend::vulkan::utils::log_failed(

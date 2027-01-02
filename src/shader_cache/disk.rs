@@ -33,6 +33,7 @@ fn empty_shader_cache_shell(disk_path: Option<PathBuf>) -> ShaderBytecodeDiskCac
     }
 }
 
+/// On-disk cache of compiled shader bytecode.
 pub struct ShaderBytecodeDiskCache {
     pub(super) map: HashMap<u64, ArchiveBlob>,
     pub(super) dirty: bool,
@@ -46,6 +47,7 @@ static DISK_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 
 impl ShaderBytecodeDiskCache {
     #[must_use]
+    /// Cache rooted at `path`.
     pub fn new_at_path(path: PathBuf) -> Self {
         let Ok(bytes) = std::fs::read(&path) else {
             return empty_shader_cache_shell(Some(path));
@@ -207,11 +209,13 @@ impl ShaderBytecodeDiskCache {
     }
 
     #[must_use]
+    /// Number of cached entries.
     pub fn len(&self) -> usize {
         self.map.len()
     }
 
     #[must_use]
+    /// Whether the cache holds no entries.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }

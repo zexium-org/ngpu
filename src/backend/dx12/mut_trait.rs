@@ -160,6 +160,25 @@ impl GpuBackendMut for Dx12Backend {
         buffer::destroy(&self.state, buffer_handle);
     }
 
+    fn set_buffer_debug_name(&mut self, handle: BufferHandle, name: &str) {
+        if let Some(buffer) = self
+            .state
+            .resources
+            .buffers
+            .read_unpoisoned()
+            .entries
+            .get(&handle)
+        {
+            let name: windows::core::HSTRING = name.into();
+            let _ = unsafe { buffer.resource.SetName(&name) };
+        }
+    }
+
+    fn set_sampler_debug_name(&mut self, _handle: SamplerHandle, _name: &str) {
+        // DX12 samplers are bare heap descriptors; there is no
+        // sampler object to name. Documented on `SamplerDesc::label`.
+    }
+
     fn write_buffer(
         &mut self,
         buffer_handle: BufferHandle,
@@ -318,6 +337,20 @@ impl GpuBackendMut for Dx12Backend {
         texture::destroy(&self.state, texture_handle);
     }
 
+    fn set_texture_debug_name(&mut self, handle: TextureHandle, name: &str) {
+        if let Some(texture) = self
+            .state
+            .resources
+            .textures
+            .read_unpoisoned()
+            .entries
+            .get(&handle)
+        {
+            let name: windows::core::HSTRING = name.into();
+            let _ = unsafe { texture.resource.SetName(&name) };
+        }
+    }
+
     fn texture_bindless_index(&self, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
         texture::bindless_index(&self.state, texture_handle, mip_level)
     }
@@ -329,7 +362,7 @@ impl GpuBackendMut for Dx12Backend {
     fn create_sampler(
         &mut self,
         device_handle: DeviceHandle,
-        desc: &crate::types::SamplerDesc,
+        desc: &crate::types::SamplerDesc<'_>,
     ) -> Result<SamplerHandle> {
         sampler::create(&self.state, device_handle, desc)
     }

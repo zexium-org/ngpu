@@ -14,8 +14,10 @@ mod kind;
 mod macros;
 mod packing;
 
+// `pub` only so `api` can re-export these at `api::...`; the
+// `gpu_type` module itself is private.
 pub use field::{GpuField, GpuFieldType, GpuType, PackedGpuField, PackedGpuLayout};
-pub use kind::{GpuFieldKind, has_reserved_field_prefix};
+pub use kind::GpuFieldKind;
 
 #[cfg(test)]
 mod tests;

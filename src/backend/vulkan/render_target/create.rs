@@ -12,7 +12,7 @@ use crate::sync::RwLockExt;
 use crate::types::{RenderTargetSpec, TextureFlags, TextureKind};
 use anyhow::{Context, Result};
 
-struct AttachmentSpec {
+struct AttachmentImageSpec {
     label: &'static str,
     format: sys::VkFormat,
     usage: sys::ImageUsage,
@@ -24,7 +24,7 @@ fn create_attachment(
     instance: &sys::Instance,
     ld: &LogicalDevice,
     (width, height): (u32, u32),
-    spec: &AttachmentSpec,
+    spec: &AttachmentImageSpec,
 ) -> Result<(sys::Image, sys::DeviceMemory, sys::ImageView)> {
     let label = spec.label;
     let format_limits = super::super::types::ImageFormatLimits::from(
@@ -172,7 +172,7 @@ fn create_msaa(
     }
     let mut msaa = Vec::with_capacity(spec.color_formats.len());
     for &format in spec.color_formats {
-        let attachment = AttachmentSpec {
+        let attachment = AttachmentImageSpec {
             label: "multisampled color",
             format: format_to_vk(format),
             usage: sys::ImageUsage::COLOR_ATTACHMENT,
@@ -225,7 +225,7 @@ pub(in crate::backend::vulkan) fn create_with_depth(
                 instance,
                 logical_device,
                 extent,
-                &AttachmentSpec {
+                &AttachmentImageSpec {
                     label: "depth buffer",
                     format: depth_format_to_vk(df),
                     usage: sys::ImageUsage::DEPTH_STENCIL_ATTACHMENT

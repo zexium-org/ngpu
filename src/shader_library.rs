@@ -1,4 +1,4 @@
-//! Reusable Slang modules registered with a [`Runtime`](crate::api::Runtime)
+//! Reusable Slang modules registered with a [`Runtime`]
 //! and available to shader `import`s; `ngpu` is registered by default.
 
 use crate::error::Result;
@@ -18,6 +18,7 @@ pub struct ShaderLibrary {
 impl ShaderLibrary {
     /// Single-module library; source starts with `module <name>;`.
     #[must_use]
+    /// Library name.
     pub fn from_source(name: &str, source: &str) -> Self {
         let mut modules = HashMap::new();
         modules.insert(name.to_string(), source.to_string());
@@ -30,7 +31,7 @@ impl ShaderLibrary {
     /// Create a library after injecting Slang declarations generated from Rust GPU types.
     ///
     /// # Errors
-    /// Operation fails.
+    /// GPU-type declaration generation or Slang source parsing fails.
     pub fn from_source_with_gpu_types(
         name: &str,
         source: &str,
@@ -57,6 +58,7 @@ impl ShaderLibrary {
 
     /// Multi-module library; first entry is primary, keyed by name.
     #[must_use]
+    /// Module sources by path.
     pub fn from_embedded(name: &str, modules: &[(&str, &str)]) -> Self {
         let modules = modules
             .iter()
@@ -71,7 +73,7 @@ impl ShaderLibrary {
     /// Library from a directory of `.slang` files; primary is `<name>.slang`.
     ///
     /// # Errors
-    /// Operation fails.
+    /// The primary module or a submodule cannot be read.
     pub fn from_directory(name: &str, path: &Path) -> Result<Self> {
         let mut modules = HashMap::new();
 
@@ -126,21 +128,25 @@ impl ShaderLibrary {
     }
 
     #[must_use]
+    /// Library name as given at load time.
     pub fn name(&self) -> &str {
         &self.name
     }
 
     #[must_use]
+    /// All modules by path, as loaded.
     pub const fn modules(&self) -> &HashMap<String, String> {
         &self.modules
     }
 
     #[must_use]
+    /// Source of the module at `path`, if present.
     pub fn get_module(&self, path: &str) -> Option<&str> {
         self.modules.get(path).map(std::string::String::as_str)
     }
 
     #[must_use]
+    /// Whether a module exists at `path`.
     pub fn has_module(&self, path: &str) -> bool {
         self.modules.contains_key(path)
     }

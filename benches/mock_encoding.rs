@@ -2,10 +2,13 @@
 //! Run: `cargo bench --no-default-features --features mock --bench mock_encoding`
 //! (`NGPU_BENCH_QUICK=1` for a smoke run). See `benches/README.md`.
 
-use ngpu::api::{
-    Buffer, BufferDesc, BufferKindDesc, BufferUsage, BufferUse, CommandBuffer, ComputePipeline,
-    ComputePipelineDesc, Device, Maintain, MemoryPlacement, Queue, ResourceUse, ShaderDesc,
+use ngpu::api::device::{Device, Maintain, Queue, SlotPolicy};
+use ngpu::api::encoder::{
+    BufferUse, CommandBuffer, CommandEncoderDesc, ComputePassDesc, ResourceUse,
 };
+use ngpu::api::pipeline::{AnySignature, ComputePipeline, ComputePipelineDesc};
+use ngpu::api::resource::{Buffer, BufferDesc, BufferUsage, MemoryPlacement, ScatteredKind};
+use ngpu::api::shader::{ComputeStage, ShaderDesc};
 use std::hint::black_box;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
@@ -23,17 +26,20 @@ fn count_f64(count: usize) -> f64 {
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_buffer<'d>(device: &Device<'d>) -> Buffer<'d> {
+fn make_buffer<'d>(device: &Device<'d>) -> Buffer<'d, ScatteredKind> {
     device
-        .create_buffer(&BufferDesc {
-            label: Some("bench"),
-            size: ngpu::api::nonzero_u64::<64>(),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-                placement: MemoryPlacement::DeviceLocal,
+        .create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: Some("bench"),
+                size: ngpu::api::resource::nonzero_u64::<64>(),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
             },
-            usage: BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
-        })
+        )
         .expect("create bench buffer")
 }
 
@@ -41,19 +47,23 @@ fn make_buffer<'d>(device: &Device<'d>) -> Buffer<'d> {
     clippy::expect_used,
     reason = "benchmark setup failure is fatal: there is no measurement to report"
 )]
-fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
+fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d, AnySignature> {
     let shader = device
-        .create_compute_shader(&ShaderDesc {
+        .create_shader_as::<ComputeStage>(&ShaderDesc {
             label: Some("bench"),
             source: ngpu::api::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
         })
         .expect("create bench shader");
     device
-        .create_compute_pipeline(&ComputePipelineDesc {
-            label: Some("bench"),
-            shader: &shader,
-        })
+        .create_compute_pipeline(
+            (),
+            None,
+            &ComputePipelineDesc {
+                label: Some("bench"),
+                shader: &shader,
+            },
+        )
         .expect("create bench pipeline")
 }
 
@@ -64,25 +74,27 @@ fn make_pipeline<'d>(device: &Device<'d>) -> ComputePipeline<'d> {
 )]
 fn record_passes<'d>(
     device: &Device<'d>,
-    pipeline: &ComputePipeline<'d>,
-    buffer: &Buffer<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
+    buffer: &Buffer<'d, ScatteredKind>,
     passes: usize,
 ) {
-    let mut encoder = device.create_command_encoder(Some("bench"));
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("bench"),
+    });
     for i in 0..passes {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&[ResourceUse::buffer(
             buffer,
             BufferUse::COMPUTE_STORAGE_WRITE,
         )]);
-        pass.set_push_constants(ngpu::api::PushWords::new([
+        pass.set_push_constants(ngpu::api::encoder::PushWords::new([
             u32::try_from(i).unwrap_or(u32::MAX)
         ]));
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     let recorded = encoder.finish().expect("finish bench encoder");
@@ -95,7 +107,7 @@ fn median(samples: &mut [Duration]) -> Duration {
 }
 
 /// Workers spawn once and release through a barrier, excluding spawn cost.
-fn bench_parallel_encoding<'d>(device: &Device<'d>, pipeline: &ComputePipeline<'d>) {
+fn bench_parallel_encoding<'d>(device: &Device<'d>, pipeline: &ComputePipeline<'d, AnySignature>) {
     let total_passes: usize = if quick() { 4_096 } else { 16_384 };
     let batches: usize = if quick() { 3 } else { 10 };
     let rounds = 5;
@@ -105,7 +117,8 @@ fn bench_parallel_encoding<'d>(device: &Device<'d>, pipeline: &ComputePipeline<'
     println!("threads  median_ms  passes/s     ns/pass  speedup");
     let mut baseline: Option<Duration> = None;
     for threads in [1_usize, 2, 4, 8] {
-        let buffers: Vec<Buffer<'d>> = (0..threads).map(|_| make_buffer(device)).collect();
+        let buffers: Vec<Buffer<'d, ScatteredKind>> =
+            (0..threads).map(|_| make_buffer(device)).collect();
         let per_thread = total_passes / threads;
         let mut samples = Vec::with_capacity(rounds);
         for _ in 0..rounds {
@@ -148,23 +161,25 @@ fn bench_parallel_encoding<'d>(device: &Device<'d>, pipeline: &ComputePipeline<'
 )]
 fn record_declared<'d>(
     device: &Device<'d>,
-    pipeline: &ComputePipeline<'d>,
-    buffers: &[Buffer<'d>],
+    pipeline: &ComputePipeline<'d, AnySignature>,
+    buffers: &[Buffer<'d, ScatteredKind>],
     access: BufferUse,
 ) -> CommandBuffer<'d> {
-    let uses: Vec<ResourceUse<'_, 'd>> = buffers
+    let uses: Vec<ResourceUse<'d, '_, ScatteredKind>> = buffers
         .iter()
         .map(|buffer| ResourceUse::buffer(buffer, access))
         .collect();
-    let mut encoder = device.create_command_encoder(Some("bench"));
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("bench"),
+    });
     {
-        let pass = encoder.begin_compute_pass(None);
+        let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
         let mut pass = pass.set_pipeline(pipeline);
         pass.declare_uses(&uses);
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     encoder.finish().expect("finish bench encoder")
@@ -179,10 +194,11 @@ fn record_declared<'d>(
 fn bench_barrier_derivation<'d>(
     device: &Device<'d>,
     queue: &Queue<'d>,
-    pipeline: &ComputePipeline<'d>,
+    pipeline: &ComputePipeline<'d, AnySignature>,
 ) {
     let max_resources = 1_024_usize;
-    let buffers: Vec<Buffer<'d>> = (0..max_resources).map(|_| make_buffer(device)).collect();
+    let buffers: Vec<Buffer<'d, ScatteredKind>> =
+        (0..max_resources).map(|_| make_buffer(device)).collect();
     let rounds = 3;
     println!("\nbarrier derivation (submit path, alternating write/read):");
     println!("resources  submits  median_us/submit  ns/resource  incremental_ns/resource");

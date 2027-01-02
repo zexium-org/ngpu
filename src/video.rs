@@ -1,7 +1,7 @@
 //! Planar video frames (NV12/YUV420P/P010): upload and bindless ids.
 //!
 //! Planes are `Interpolated` textures. No backend sets
-//! [`RuntimeFeatures::YCBCR_SAMPLER`], so conversion is manual: sample the
+//! [RuntimeFeatures::YCBCR_SAMPLER](crate::api::device::RuntimeFeatures::YCBCR_SAMPLER), so conversion is manual: sample the
 //! planes and convert in shader via the `ngpu_sample_*` / `ngpu_yuv_*`
 //! helpers in `ngpu_std`. Uploaded P010 raw bytes are held as `Rg8Unorm`
 //! (Y) / `Rgba8Unorm` (UV) and must be sampled with a nearest filter,
@@ -9,20 +9,24 @@
 //! code. An imported P010 image instead exposes true `R16Unorm` /
 //! `Rg16Unorm` plane views (sample with `ngpu_sample_p010_unorm`).
 
-use crate::api::{
-    BindlessId, Device, ExternalTextureCap, FrameCommandEncoder, Queue, Result, Texture,
-    TextureDataLayout, TextureDesc,
+use crate::api::device::{Device, Queue, SlotPolicy};
+use crate::api::encoder::FrameCommandEncoder;
+use crate::api::error::Result;
+use crate::api::resource::{
+    BindlessId, ExternalTextureCap, InterpolatedKind, ReadAccess, Texture, TextureCategory,
+    TextureDataLayout, TextureDesc, TextureRegion,
 };
 use crate::error::NgpuError;
 use crate::runtime::RuntimeFeatures;
 use crate::types::{
     Extent2D, ExternalFence, ExternalHandle, ExternalPlane, ExternalTextureDesc, MipLevels,
-    PushWord, PushWords, ResourceAccess, SampledFormat, TextureFlags, TextureKindDesc,
+    PushWord, PushWords, SampledFormat, TextureFlags,
 };
 
 /// Push word for unused plane slots; 0 is reserved, never a valid id.
 pub const UNUSED_PLANE_WORD: u32 = 0;
 
+/// Maximum planes in a planar video frame.
 pub const MAX_PLANES: usize = 3;
 
 /// How a planar frame becomes RGB on a device.
@@ -127,6 +131,7 @@ impl VideoFormat {
     }
 
     #[must_use]
+    /// Number of planes in this format.
     pub const fn plane_count(self) -> usize {
         match self {
             Self::Nv12 | Self::P010 => 2,
@@ -141,7 +146,7 @@ pub struct PlanarVideoFrame<'d, const PLANES: usize> {
     format: VideoFormat,
     width: u32,
     height: u32,
-    planes: [Texture<'d>; PLANES],
+    planes: [Texture<'d, InterpolatedKind>; PLANES],
 }
 
 /// NV12 frame: Y + interleaved UV.
@@ -269,21 +274,24 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
             std::num::NonZeroU32::new(width).unwrap_or(std::num::NonZeroU32::MIN),
             std::num::NonZeroU32::new(height).unwrap_or(std::num::NonZeroU32::MIN),
         );
-        let planes: Vec<Texture<'d>> = layout(width_nz, height_nz)
+        let planes: Vec<Texture<'d, InterpolatedKind>> = layout(width_nz, height_nz)
             .into_iter()
             .map(|plane| {
-                device.create_texture(&TextureDesc {
-                    label: Some("planar_video_plane"),
-                    extent: Extent2D::new(plane.width, plane.height),
-                    kind: TextureKindDesc::Interpolated {
-                        format: plane.format,
+                device.create_texture(
+                    SlotPolicy::Wait,
+                    &TextureDesc {
+                        label: Some("planar_video_plane"),
+                        extent: Extent2D::new(plane.width, plane.height),
+                        kind: InterpolatedKind {
+                            format: plane.format,
+                        },
+                        flags: TextureFlags::COPY_DST,
+                        mip_levels: MipLevels::ONE,
                     },
-                    flags: TextureFlags::COPY_DST,
-                    mip_levels: MipLevels::ONE,
-                })
+                )
             })
             .collect::<Result<Vec<_>>>()?;
-        let planes: [Texture<'d>; PLANES] = planes
+        let planes: [Texture<'d, InterpolatedKind>; PLANES] = planes
             .try_into()
             .map_err(|_| NgpuError::Validation("plane layout count mismatch".to_owned()))?;
         Ok(Self {
@@ -317,6 +325,7 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
             format: plane.format.get(),
         });
         let planes = device.import_planes(
+            SlotPolicy::Wait,
             cap,
             &ExternalTextureDesc {
                 label: Some("planar_video_external"),
@@ -343,6 +352,7 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
     }
 
     #[must_use]
+    /// Pixel format of this frame.
     pub const fn format(&self) -> VideoFormat {
         self.format
     }
@@ -360,11 +370,12 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
     }
 
     #[must_use]
-    pub const fn planes(&self) -> &[Texture<'d>; PLANES] {
+    /// Plane textures in format order.
+    pub const fn planes(&self) -> &[Texture<'d, InterpolatedKind>; PLANES] {
         &self.planes
     }
 
-    fn plane_layout(texture: &Texture<'d>) -> TextureDataLayout {
+    fn plane_layout(texture: &Texture<'d, InterpolatedKind>) -> TextureDataLayout {
         TextureDataLayout {
             mip_level: 0,
             x: 0,
@@ -406,7 +417,8 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
     ) -> Result<()> {
         self.check_plane_lengths(planes)?;
         for (texture, data) in self.planes.iter().zip(planes) {
-            encoder.write_texture(texture, data, &Self::plane_layout(texture));
+            let region = TextureRegion::whole(texture)?;
+            encoder.write_texture(&region, std::sync::Arc::<[u8]>::from(*data));
         }
         Ok(())
     }
@@ -430,12 +442,12 @@ impl<'d, const PLANES: usize> PlanarVideoFrame<'d, PLANES> {
     ///
     /// # Errors
     /// A plane has no read descriptor.
-    pub fn bindless_ids(&self) -> Result<[BindlessId<'d>; PLANES]> {
-        let ids: Vec<BindlessId<'d>> = self
+    pub fn bindless_ids(&self) -> Result<[BindlessId<'d, TextureCategory, ReadAccess>; PLANES]> {
+        let ids: Vec<BindlessId<'d, TextureCategory, ReadAccess>> = self
             .planes
             .iter()
             .map(|plane| {
-                plane.bindless_id(ResourceAccess::Read, 0).ok_or_else(|| {
+                plane.read_id().ok_or_else(|| {
                     NgpuError::Validation("video plane has no read descriptor".to_owned())
                 })
             })
@@ -539,7 +551,7 @@ mod tests {
             };
             let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
                 &device,
-                device.require_external_texture().unwrap(),
+                device.capability_external_texture().unwrap(),
                 (4, 2),
                 (&handle, None),
             )?;
@@ -570,7 +582,7 @@ mod tests {
             };
             let frame = PlanarVideoFrame::<'_, 2>::from_external_nv12(
                 &device,
-                device.require_external_texture().unwrap(),
+                device.capability_external_texture().unwrap(),
                 (5, 3),
                 (&handle, None),
             )?;
@@ -600,7 +612,7 @@ mod tests {
             };
             let frame = PlanarVideoFrame::<'_, 2>::from_external_p010(
                 &device,
-                device.require_external_texture().unwrap(),
+                device.capability_external_texture().unwrap(),
                 (4, 2),
                 (&handle, None),
             )?;

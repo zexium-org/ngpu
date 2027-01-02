@@ -20,7 +20,7 @@ pub(in crate::backend::dx12) fn create(
     device_handle: DeviceHandle,
     window: &dyn raw_window_handle::HasWindowHandle,
     _display: &dyn raw_window_handle::HasDisplayHandle,
-    config: &crate::types::SurfaceConfig,
+    config: &crate::types::SurfaceDesc<'_>,
 ) -> Result<SurfaceHandle> {
     anyhow::ensure!(
         config.alpha_mode != crate::types::SurfaceAlphaMode::PreMultiplied,
@@ -179,6 +179,7 @@ pub(in crate::backend::dx12) fn create(
             pending_frame_compute: Vec::new(),
             pending_acquire_count: 0,
             pending_swapchain_returns: Vec::new(),
+            debug_name: None,
         },
     );
 

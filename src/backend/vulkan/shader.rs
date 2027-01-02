@@ -76,33 +76,27 @@ pub(super) fn destroy(
 }
 
 /// `remap_fp != 0` selects the slot-remapped module, `0` the plain stage module.
-/// Unsupported stage is `Err`; no cache entry is `Ok(None)`.
+/// No cache entry is `None`.
 fn cached_stage_module(
     shader: &ShaderState,
     stage: crate::slang::SlangStage,
     remap_fp: u64,
-) -> Result<Option<sys::ShaderModule>> {
+) -> Option<sys::ShaderModule> {
     use crate::slang::SlangStage as S;
     if remap_fp != 0 {
-        return Ok(shader
+        return shader
             .remapped_modules
             .get(&(stage as u32, remap_fp))
-            .copied());
+            .copied();
     }
-    Ok(match stage {
+    match stage {
         S::Vertex => shader.vertex_module,
         S::Fragment => shader.fragment_module,
         S::Compute => shader.compute_module,
-        S::RayGeneration
-        | S::Intersection
-        | S::AnyHit
-        | S::ClosestHit
-        | S::Miss
-        | S::Callable
-        | S::Mesh
-        | S::Amplification => shader.extra_modules.get(&stage).copied(),
-        other => anyhow::bail!("Unsupported shader stage: {other:?}"),
-    })
+        S::RayGeneration | S::ClosestHit | S::Miss | S::Mesh | S::Amplification => {
+            shader.extra_modules.get(&stage).copied()
+        }
+    }
 }
 
 fn store_stage_module(
@@ -122,17 +116,9 @@ fn store_stage_module(
         S::Vertex => shader.vertex_module = Some(module),
         S::Fragment => shader.fragment_module = Some(module),
         S::Compute => shader.compute_module = Some(module),
-        S::RayGeneration
-        | S::Intersection
-        | S::AnyHit
-        | S::ClosestHit
-        | S::Miss
-        | S::Callable
-        | S::Mesh
-        | S::Amplification => {
+        S::RayGeneration | S::ClosestHit | S::Miss | S::Mesh | S::Amplification => {
             shader.extra_modules.insert(stage, module);
         }
-        _ => {}
     }
 }
 
@@ -234,15 +220,14 @@ pub(super) fn ensure_stage_compiled(
             .context("Invalid shader handle")?;
         let remap = shader.stage_slot_remaps.get(&stage);
         let fp = remap.map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
-        if let Some(module) = cached_stage_module(shader, stage, fp)? {
+        if let Some(module) = cached_stage_module(shader, stage, fp) {
             return Ok(module);
         }
         drop(shaders_read);
         fp
     };
 
-    let entry_point_name = crate::slang::canonical_entry_point(stage)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
+    let entry_point_name = crate::slang::canonical_entry_point(stage);
 
     let ShaderCompileSnapshot {
         source: slang_source,

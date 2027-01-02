@@ -5,22 +5,22 @@ Slang-native bindless GPU API for Vulkan 1.4, DX12 Enhanced Barriers, and Metal 
 GPU foundation for contixion / Zexium, under development. The public API is not yet stable; breaking changes are possible.
 
 - Shaders: Slang to SPIR-V / DXIL / MSL
-- Resources: `BindlessId(u32)` passed via push constants
+- Resources: branded `BindlessId<'d, C, A>` (no raw slot number is exposed), bound via `set_bindings` or as a typed `PushWord` in push constants
 - Synchronization: explicit barriers, or declared uses (`declare_uses`) from which the queue derives barriers at submit
-- Public API: `ngpu::api` (specialized functionality under `ngpu::api::{readback, video, slang, shader_cache, shaders, instrumentation, tracy}`; macros only at the crate root)
-- Errors: `ngpu::api::Result<T>` / `ngpu::api::NgpuError`
+- Public API: `ngpu::api` — every public type has exactly one canonical path, one level below `api`, grouped by purpose: `ngpu::api::{device, resource, encoder, pipeline, shader, accel, surface, pool, reflection, error, signal}`, plus specialized functionality under `ngpu::api::{readback, video, shader_cache, shaders, instrumentation, tracy}`. Nothing is re-exported flat at `ngpu::api::...`; capability tokens live with the feature they unlock and Slang GPU-layout/reflection types are under `reflection` (the `brand` and `slang` modules are crate-internal); macros only at the crate root
+- Errors: `ngpu::api::error::Result<T>` / `ngpu::api::error::NgpuError`
 - Design: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Roadmap: [PLAN.md](PLAN.md)
 
 ## Quick Start
 
 ```rust
-use ngpu::api::{Device, Instance, RequestAdapterOptions, RuntimeDescriptor};
+use ngpu::api::device::{Device, Instance, AdapterRequestDesc, RuntimeDesc};
 
-fn main() -> ngpu::api::Result<()> {
+fn main() -> ngpu::api::error::Result<()> {
     let instance = Instance::new()?;
-    let adapter = instance.request_adapter(&RequestAdapterOptions::default())?;
-    let runtime = adapter.request_runtime(&RuntimeDescriptor::default())?;
+    let adapter = instance.request_adapter(&AdapterRequestDesc::default())?;
+    let runtime = adapter.request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         let _ = (device, queue);
     })?;

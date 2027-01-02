@@ -16,18 +16,22 @@ impl NativeHandle {
     }
 
     #[must_use]
+    /// The raw nonzero handle value, for the owning API's calls.
     pub const fn get(self) -> usize {
         self.0.get()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One dma-buf memory plane: which fd, and where the plane sits in it.
 pub struct DmaBufPlane {
     /// Index into `ExternalHandle::DmaBuf::fds`. Unless every plane
     /// shares one index, binding is disjoint: each plane gets its own
     /// memory, even planes sharing an index with each other.
     pub fd_index: usize,
+    /// Byte offset of the plane within its fd's allocation.
     pub offset: u64,
+    /// Bytes between consecutive rows in the fd allocation.
     pub row_pitch: u64,
 }
 
@@ -42,6 +46,7 @@ pub enum ExternalHandle {
     DmaBuf {
         /// Fds backing the whole image.
         fds: Vec<std::os::fd::OwnedFd>,
+        /// DRM format modifier describing the tiling/compression layout.
         modifier: u64,
         /// Memory-plane layout in format plane order, plus any aux
         /// planes the DRM modifier requires after them.
@@ -73,6 +78,7 @@ pub enum ExternalFenceHandle {
 /// already synchronized.
 #[derive(Debug)]
 pub struct ExternalFence {
+    /// Synchronization object the producer signals.
     pub handle: ExternalFenceHandle,
     /// Timeline value to wait for.
     pub value: u64,
@@ -93,9 +99,11 @@ pub struct ExternalPlane {
 /// `planes[0]` sets image dimensions.
 #[derive(Debug)]
 pub struct ExternalTextureDesc<'a, const PLANES: usize> {
+    /// Optional debug label; applied to the imported image where the backend supports naming (Vulkan).
     pub label: Option<&'a str>,
     /// Planes (1 to 3 for a video frame, 1 for a single texture).
     pub planes: &'a [ExternalPlane; PLANES],
+    /// Native handle of the external image; ownership stays with the caller.
     pub handle: &'a ExternalHandle,
     /// Producer completion; `None` means already synchronized. When
     /// set, import waits unboundedly for the producer to signal it.

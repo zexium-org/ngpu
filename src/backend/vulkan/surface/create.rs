@@ -7,7 +7,7 @@
 use super::super::types::{self, FrameSync, SharedTextureTable, SurfaceState};
 use super::super::{DeviceHandle, SurfaceHandle, TextureHandle};
 use crate::backend::vulkan::sys;
-use crate::types::SurfaceConfig;
+use crate::types::SurfaceDesc;
 use anyhow::{Context, Result};
 
 use std::collections::HashMap;
@@ -121,7 +121,7 @@ fn query_swapchain_config(
     instance: &sys::Instance,
     physical_device: sys::PhysicalDevice,
     surface: sys::Surface,
-    config: &SurfaceConfig,
+    config: &SurfaceDesc<'_>,
 ) -> Result<SwapchainConfig> {
     let capabilities =
         unsafe { instance.get_physical_device_surface_capabilities(physical_device, surface) }
@@ -253,7 +253,7 @@ pub(in crate::backend::vulkan) fn create(
     device_handle: DeviceHandle,
     window: &dyn raw_window_handle::HasWindowHandle,
     display: &dyn raw_window_handle::HasDisplayHandle,
-    config: &SurfaceConfig,
+    config: &SurfaceDesc<'_>,
 ) -> Result<SurfaceHandle> {
     let depth_format = config.depth_format;
     let frames_in_flight = config.resolved_frames_in_flight();
@@ -347,6 +347,7 @@ pub(in crate::backend::vulkan) fn create(
         frame_pending_gpu_commands: Vec::new(),
         pending_acquire_count: 0,
         pending_swapchain_returns: Vec::new(),
+        debug_name: None,
     };
     partial.armed = false;
     surfaces.insert(handle, surface_state);

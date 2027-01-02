@@ -192,7 +192,7 @@ impl SlangCompiler {
         &self,
         reflection_ptr: *mut SlangReflection,
     ) -> Vec<crate::slang::graphics_link::StageInterface> {
-        use crate::slang::ffi::{SlangParameterCategory, SlangTypeKind};
+        use crate::slang::ffi::SlangParameterCategory;
         use crate::slang::graphics_link::StageInterface;
 
         let mut out = Vec::new();
@@ -282,7 +282,6 @@ impl SlangCompiler {
                 }
             }
 
-            let _ = SlangTypeKind::None;
             out.push(iface);
         }
         out

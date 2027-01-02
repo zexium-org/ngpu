@@ -98,18 +98,11 @@ pub(in crate::backend::vulkan) fn set_debug_name(
     let Some(ld) = devices.get(&device_handle) else {
         return;
     };
-    let Ok(debug_utils) = sys::ext::DebugUtils::new(instance, Some(&ld.device)) else {
-        return;
-    };
-    let Ok(name_cstr) = std::ffi::CString::new(name) else {
-        return;
-    };
-    let name_info = sys::vk_struct!(sys::VkDebugUtilsObjectNameInfoEXT {
-        objectType: sys::VkObjectType::OBJECT_TYPE_IMAGE,
-        objectHandle: image.raw(),
-        pObjectName: name_cstr.as_ptr()
-    });
-    unsafe {
-        let _ = debug_utils.set_debug_utils_object_name(&name_info);
-    }
+    super::super::debug_utils::set_object_name(
+        instance,
+        ld,
+        sys::VkObjectType::OBJECT_TYPE_IMAGE,
+        image.raw(),
+        name,
+    );
 }

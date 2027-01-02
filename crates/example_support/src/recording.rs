@@ -1,4 +1,4 @@
-use ngpu::api::TextureFormat;
+use ngpu::api::resource::TextureFormat;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -48,9 +48,9 @@ pub struct CaptureDump {
 impl CaptureDump {
     /// # Errors
     /// `NGPU_EXAMPLE_CAPTURE` unset, or its file cannot be created.
-    pub fn from_env() -> ngpu::api::Result<Self> {
+    pub fn from_env() -> ngpu::api::error::Result<Self> {
         let Some(path) = capture_path() else {
-            return Err(ngpu::api::NgpuError::Validation(format!(
+            return Err(ngpu::api::error::NgpuError::Validation(format!(
                 "{CAPTURE_ENV} is not set"
             )));
         };
@@ -95,12 +95,12 @@ impl CaptureDump {
 
     /// # Errors
     /// `pixels` size mismatch, or the write fails.
-    pub fn write_rgba(&mut self, pixels: &[u8]) -> ngpu::api::Result<()> {
+    pub fn write_rgba(&mut self, pixels: &[u8]) -> ngpu::api::error::Result<()> {
         let expected = (self.width as usize)
             .saturating_mul(self.height as usize)
             .saturating_mul(BYTES_PER_PIXEL);
         if pixels.len() != expected {
-            return Err(ngpu::api::NgpuError::Validation(format!(
+            return Err(ngpu::api::error::NgpuError::Validation(format!(
                 "capture frame is {} bytes, expected {expected} ({}x{} rgba)",
                 pixels.len(),
                 self.width,

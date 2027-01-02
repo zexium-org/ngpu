@@ -5,13 +5,16 @@ use super::super::virtual_main::{
 use super::parse::{fields_for_type, parse_semantic, parse_value_shape};
 use super::payload::{link_payload_fields, validate_vertex_layout};
 use super::resources::{merge_named_resources, named_resources_of};
+#[cfg(test)]
+use super::types::PipelineResourceContract;
 use super::types::{
     GraphicsPipelineInterface, InterpolationMode, LinkedMeshPipeline, LinkedRasterPipeline,
-    PipelineResourceContract, StageInterface, StageIoField,
+    StageInterface, StageIoField,
 };
 use crate::error::Result;
 use crate::types::VertexBufferLayout;
 use anyhow::Context;
+#[cfg(test)]
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------------------
@@ -279,6 +282,7 @@ pub fn refine_payload_link(
 }
 
 /// Names in the merged contract that a pass-level named binding set is missing.
+#[cfg(test)]
 #[must_use]
 pub fn missing_required_bindings<S: std::hash::BuildHasher>(
     contract: &PipelineResourceContract,

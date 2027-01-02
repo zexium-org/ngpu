@@ -452,7 +452,7 @@ impl Context {
     /// Block until all submissions retire.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Waiting fails or the device is lost before submissions retire.
     pub fn wait_until_idle(&self) -> Result<(), NgpuError> {
         let hw = self.high_water_timeline();
         if hw == 0 {

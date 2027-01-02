@@ -345,7 +345,7 @@ impl DeviceLimits {
 
 impl DeviceLimits {
     /// Effective per-category bindless capacity for `requested`
-    /// (`RuntimeDescriptor::bindless_capacity`): the largest count every
+    /// (`RuntimeDesc::bindless_capacity`): the largest count every
     /// update-after-bind ceiling admits for the bindless set (five
     /// bindings, six with acceleration structures) — each category's
     /// set limit, each per-stage limit, the per-stage resource total

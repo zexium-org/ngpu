@@ -1,23 +1,32 @@
-//! Pipeline binding signatures (stage 8).
+//! Pipeline binding signatures.
 //!
 //! A signature is a tuple of typed [`BindlessId`]s, e.g.
 //! `(BindlessId<'d, ScatteredCategory, ReadWriteAccess>,
 //! BindlessId<'d, BroadcastCategory, ReadAccess>)`. Creation checks the
 //! signature once against the shader's declared slots and bakes the
-//! proof into [`ComputePipeline<'d, Sig>`](super::ComputePipeline);
-//! typed `set_bindings` then records without category/access
-//! branches. Device identity is proven by the brand `'d`, and
-//! surface ids carry their frame borrow in the type. `AnySignature` is the
-//! erased form: slots are validated at record time as before.
+//! proof into the pipeline type (`ComputePipeline<'d, Sig>`,
+//! `RenderPipeline<'d, N, Sig>`, ...); `set_bindings` then records
+//! without category/access branches on every pass kind. Device
+//! identity is proven by the brand `'d`, and surface ids carry their
+//! frame borrow in the type. `AnySignature` is the explicit erased
+//! form: slots are validated at record time as before.
+//!
+//! One `set_bindings` entry serves both forms: its argument type is
+//! `Sig::Bindings`, a tuple of typed ids for a proven signature and
+//! a slice of erased ids for `AnySignature`.
 
-use super::resource::{AccessMarker, BindlessId, CategoryMarker};
+use super::resource::{
+    AccessMarker, AnyAccess, AnyCategory, BindlessId, CategoryMarker, FrameBindlessId,
+};
 use crate::types::{ResourceAccess, ResourceCategory};
+use std::borrow::Cow;
 
 mod sealed {
     pub trait Sealed {}
 }
 
-/// Erased signature: no compile-time slot proof.
+/// Erased signature: no compile-time slot proof. Always written
+/// explicitly; there is no default signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AnySignature;
 impl sealed::Sealed for AnySignature {}
@@ -29,18 +38,30 @@ pub trait PipelineSignature<'d>: sealed::Sealed {
     /// Declared `(category, access)` per slot; `None` only for the
     /// erased signature, which cannot be proven at creation.
     const SLOTS: &'static [Option<(ResourceCategory, ResourceAccess)>];
-    /// The binding tuple accepted by typed `set_bindings`.
-    type Bindings;
-    /// Erase a binding tuple for recording.
-    fn erase_kind(bindings: Self::Bindings) -> Vec<BindlessId<'d>>;
+    /// The binding argument accepted by `set_bindings`: `'a` is the
+    /// argument borrow, `'f` the frame borrow of the ids.
+    type Bindings<'a, 'f>
+    where
+        'd: 'a,
+        'f: 'a;
+    /// Erase a binding argument for recording.
+    fn erase_kind<'a, 'f>(
+        bindings: Self::Bindings<'a, 'f>,
+    ) -> Cow<'a, [FrameBindlessId<'d, 'f, AnyCategory, AnyAccess>]>;
 }
 
 impl<'d> PipelineSignature<'d> for AnySignature {
     const PROVEN: bool = false;
     const SLOTS: &'static [Option<(ResourceCategory, ResourceAccess)>] = &[];
-    type Bindings = Vec<BindlessId<'d>>;
-    fn erase_kind(bindings: Self::Bindings) -> Vec<BindlessId<'d>> {
-        bindings
+    type Bindings<'a, 'f>
+        = &'a [FrameBindlessId<'d, 'f, AnyCategory, AnyAccess>]
+    where
+        'd: 'a,
+        'f: 'a;
+    fn erase_kind<'a, 'f>(
+        bindings: Self::Bindings<'a, 'f>,
+    ) -> Cow<'a, [FrameBindlessId<'d, 'f, AnyCategory, AnyAccess>]> {
+        Cow::Borrowed(bindings)
     }
 }
 
@@ -52,16 +73,21 @@ macro_rules! signature_tuple {
             for ($(BindlessId<'d, $c, $a>,)+)
         {
             const PROVEN: bool = true;
-    const SLOTS: &'static [Option<(ResourceCategory, ResourceAccess)>] = &[
+            const SLOTS: &'static [Option<(ResourceCategory, ResourceAccess)>] = &[
                 $(match ($c::CATEGORY, $a::ACCESS) {
                     (Some(category), Some(access)) => Some((category, access)),
                     _ => None,
                 }),+
             ];
-            type Bindings = Self;
-            fn erase_kind(bindings: Self::Bindings) -> Vec<BindlessId<'d>> {
+            type Bindings<'x, 'f> = ($(FrameBindlessId<'d, 'f, $c, $a>,)+)
+            where
+                'd: 'x,
+                'f: 'x;
+            fn erase_kind<'x, 'f>(
+                bindings: Self::Bindings<'x, 'f>,
+            ) -> Cow<'x, [FrameBindlessId<'d, 'f, AnyCategory, AnyAccess>]> {
                 let ($($v,)+) = bindings;
-                vec![$($v.erase_kind()),+]
+                Cow::Owned(vec![$($v.erase_kind()),+])
             }
         }
     };

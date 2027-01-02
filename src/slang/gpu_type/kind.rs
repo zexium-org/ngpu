@@ -15,8 +15,8 @@ mod sealed {
 /// struct Lying(f32);
 /// unsafe impl ngpu::__private::Zeroable for Lying {}
 /// unsafe impl ngpu::__private::Pod for Lying {}
-/// impl ngpu::api::GpuFieldKind for Lying {
-///     const FIELD_TYPE: ngpu::api::GpuFieldType = ngpu::api::GpuFieldType::F32x4;
+/// impl ngpu::api::reflection::GpuFieldKind for Lying {
+///     const FIELD_TYPE: ngpu::api::reflection::GpuFieldType = ngpu::api::reflection::GpuFieldType::F32x4;
 /// }
 /// ```
 pub trait GpuFieldKind: bytemuck::Pod + sealed::Sealed {
@@ -40,21 +40,3 @@ impl_gpu_field_kind!(
     [i32; 2] => I32x2, [i32; 3] => I32x3, [i32; 4] => I32x4,
     [[f32; 2]; 2] => F32x2x2, [[f32; 3]; 3] => F32x3x3, [[f32; 4]; 4] => F32x4x4,
 );
-
-/// Whether `name` uses the prefix reserved for generated Slang padding.
-#[doc(hidden)]
-#[must_use]
-pub const fn has_reserved_field_prefix(name: &str) -> bool {
-    const PREFIX: &[u8] = b"__ngpu_pad";
-    let (mut bytes, mut prefix) = (name.as_bytes(), PREFIX);
-    while let [expected, prefix_tail @ ..] = prefix {
-        match bytes {
-            [byte, bytes_tail @ ..] if *byte == *expected => {
-                bytes = bytes_tail;
-                prefix = prefix_tail;
-            }
-            _ => return false,
-        }
-    }
-    true
-}

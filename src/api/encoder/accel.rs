@@ -1,96 +1,98 @@
 //! Acceleration-structure build recording.
+//!
+//! One entry per build kind, over build-state-proven types:
+//! `build_blas` consumes `Blas<'d, Unbuilt>` and returns
+//! `Blas<'d, AccelRecorded>`, the only form a TLAS instance
+//! accepts. There is no erased build entry; erase state only for
+//! storage, and narrow back with `try_from_erased`.
 
-use super::FrameCommandEncoder;
-use crate::accel::{
-    AccelInstance, AccelKind, AccelerationStructure, Blas, Recorded, Tlas, TypedAccelInstance,
-    Unbuilt,
-};
-use crate::api::Buffer;
+use super::super::encoder::FrameCommandEncoder;
+use crate::accel::{AccelInstance, AccelRecorded, Blas, Tlas, Unbuilt};
+use crate::api::resource::{Buffer, BufferKindMarker};
 use crate::backend::{AccelBuildCommand, AccelInstanceRecord, GpuCommand};
 use std::sync::Arc;
 
-pub enum AccelBuild<'a, 'd> {
-    /// Build a BLAS from triangle geometry.
-    Blas {
-        dest: &'a AccelerationStructure<'d>,
-        vertex_buffer: &'a Buffer<'d>,
-        /// Byte offset in the vertex buffer.
-        vertex_offset: u64,
-        vertex_count: u32,
-        /// Vertex stride in bytes.
-        vertex_stride: u32,
-        /// `None` for non-indexed geometry.
-        index_buffer: Option<&'a Buffer<'d>>,
-        /// Byte offset in the index buffer.
-        index_offset: u64,
-        index_count: u32,
-    },
-    /// Build a TLAS from BLAS instances.
-    Tlas {
-        dest: &'a AccelerationStructure<'d>,
-        /// Instances (at least one).
-        instances: &'a [AccelInstance<'a, 'd>],
-    },
-}
-
-/// Triangle geometry for [`FrameCommandEncoder::record_blas_build`].
-pub struct BlasGeometry<'a, 'd> {
-    pub vertex_buffer: &'a Buffer<'d>,
+/// Triangle geometry for [`FrameCommandEncoder::build_blas`].
+/// Buffer kind proofs are generic: any kind may hold geometry.
+pub struct BlasGeometry<'d, 'a, K: BufferKindMarker, L: BufferKindMarker> {
+    /// Vertex positions.
+    pub vertex_buffer: &'a Buffer<'d, K>,
     /// Byte offset in the vertex buffer.
     pub vertex_offset: u64,
+    /// Vertex count.
     pub vertex_count: u32,
     /// Vertex stride in bytes.
     pub vertex_stride: u32,
     /// `None` for non-indexed geometry.
-    pub index_buffer: Option<&'a Buffer<'d>>,
+    pub index_buffer: Option<&'a Buffer<'d, L>>,
     /// Byte offset in the index buffer.
     pub index_offset: u64,
+    /// Index count; 0 when `index_buffer` is `None`.
     pub index_count: u32,
 }
 
 impl<'d> FrameCommandEncoder<'d, '_> {
-    /// Record a BLAS build, consuming the unbuilt proof. On success
-    /// the returned `Blas<'static, Recorded>` is the only form a TLAS instance
-    /// accepts; on validation failure the unbuilt BLAS is returned
-    /// and the error is kept for [`Self::finish`].
+    /// Record a BLAS build, consuming the unbuilt proof. On
+    /// success the returned `Blas<'d, AccelRecorded>` is the only
+    /// form a TLAS instance accepts; on validation failure the
+    /// unbuilt BLAS is returned and the error is kept for
+    /// [`Self::finish`].
     ///
     /// # Errors
     /// Returns `dest` unchanged when recording was rejected.
-    pub fn record_blas_build(
+    pub fn build_blas<K: BufferKindMarker, L: BufferKindMarker>(
         &mut self,
         dest: Blas<'d, Unbuilt>,
-        geometry: &BlasGeometry<'_, 'd>,
-    ) -> Result<Blas<'d, Recorded>, Blas<'d, Unbuilt>> {
-        self.build_acceleration_structure(&AccelBuild::Blas {
-            dest: dest.as_erased(),
-            vertex_buffer: geometry.vertex_buffer,
-            vertex_offset: geometry.vertex_offset,
-            vertex_count: geometry.vertex_count,
-            vertex_stride: geometry.vertex_stride,
-            index_buffer: geometry.index_buffer,
-            index_offset: geometry.index_offset,
-            index_count: geometry.index_count,
-        });
-        // The erased path sets the built flag only after every check
-        // passes, so it is the success witness for the proof.
-        if dest.as_erased().is_gpu_built() {
-            Ok(dest.into_recorded())
-        } else {
-            Err(dest)
+        geometry: &BlasGeometry<'d, '_, K, L>,
+    ) -> Result<Blas<'d, AccelRecorded>, Blas<'d, Unbuilt>> {
+        let erased = dest.as_erased();
+        if !self.validate_blas_geometry(
+            geometry.vertex_buffer,
+            geometry.vertex_offset,
+            geometry.vertex_count,
+            geometry.vertex_stride,
+            geometry.index_buffer,
+            geometry.index_offset,
+            geometry.index_count,
+        ) {
+            return Err(dest);
         }
+        self.check_buffer(geometry.vertex_buffer);
+        if let Some(index) = geometry.index_buffer {
+            self.check_buffer(index);
+        }
+        self.hold(erased.keepalive());
+        self.hold(geometry.vertex_buffer.keepalive());
+        if let Some(index) = geometry.index_buffer {
+            self.hold(index.keepalive());
+        }
+        erased.mark_gpu_built();
+        self.push(GpuCommand::BuildAccelerationStructure(
+            AccelBuildCommand::BlasTriangles {
+                dest: erased.handle,
+                vertex_buffer: geometry.vertex_buffer.raw(),
+                vertex_offset: geometry.vertex_offset,
+                vertex_count: geometry.vertex_count,
+                vertex_stride: geometry.vertex_stride,
+                index_buffer: geometry.index_buffer.map(Buffer::raw),
+                index_offset: geometry.index_offset,
+                index_count: geometry.index_count,
+            },
+        ));
+        Ok(dest.into_recorded())
     }
 
-    /// Record a TLAS build from build-proven BLAS instances; kind and
-    /// built checks do not exist on this path. Empty `instances` or a
-    /// foreign-device instance returns `dest` unchanged.
+    /// Record a TLAS build from build-proven BLAS instances; kind
+    /// and built checks do not exist on this path. Empty
+    /// `instances` returns `dest` unchanged.
     ///
     /// # Errors
     /// Returns `dest` unchanged when recording was rejected.
-    pub fn record_tlas_build(
+    pub fn build_tlas(
         &mut self,
         dest: Tlas<'d, Unbuilt>,
-        instances: &[TypedAccelInstance<'_, 'd>],
-    ) -> Result<Tlas<'d, Recorded>, Tlas<'d, Unbuilt>> {
+        instances: &[AccelInstance<'d, '_>],
+    ) -> Result<Tlas<'d, AccelRecorded>, Tlas<'d, Unbuilt>> {
         let erased = dest.as_erased();
         if instances.is_empty() {
             self.fail_validation("TLAS build requires at least one instance");
@@ -105,7 +107,7 @@ impl<'d> FrameCommandEncoder<'d, '_> {
                 custom_index: instance.custom_index.get(),
             })
             .collect();
-        let held: Vec<AccelerationStructure<'d>> = instances
+        let held: Vec<_> = instances
             .iter()
             .map(|instance| instance.blas.as_erased().clone())
             .collect();
@@ -124,65 +126,14 @@ impl<'d> FrameCommandEncoder<'d, '_> {
         Ok(dest.into_recorded())
     }
 
-    /// Record an acceleration-structure build.
-    pub fn build_acceleration_structure(&mut self, build: &AccelBuild<'_, 'd>) {
-        match build {
-            AccelBuild::Blas {
-                dest,
-                vertex_buffer,
-                vertex_offset,
-                vertex_count,
-                vertex_stride,
-                index_buffer,
-                index_offset,
-                index_count,
-            } => {
-                if dest.kind != AccelKind::Blas {
-                    self.fail_validation("BLAS build requires a BLAS destination");
-                    return;
-                }
-                if !self.validate_blas_geometry(
-                    vertex_buffer,
-                    *vertex_offset,
-                    *vertex_count,
-                    *vertex_stride,
-                    *index_buffer,
-                    *index_offset,
-                    *index_count,
-                ) {
-                    return;
-                }
-                self.hold(dest.keepalive());
-                self.hold(vertex_buffer.keepalive());
-                if let Some(index) = index_buffer {
-                    self.hold(index.keepalive());
-                }
-                dest.mark_gpu_built();
-                self.push(GpuCommand::BuildAccelerationStructure(
-                    AccelBuildCommand::BlasTriangles {
-                        dest: dest.handle,
-                        vertex_buffer: vertex_buffer.raw(),
-                        vertex_offset: *vertex_offset,
-                        vertex_count: *vertex_count,
-                        vertex_stride: *vertex_stride,
-                        index_buffer: index_buffer.map(Buffer::<'d>::raw),
-                        index_offset: *index_offset,
-                        index_count: *index_count,
-                    },
-                ));
-            }
-            AccelBuild::Tlas { dest, instances } => self.build_tlas(dest, instances),
-        }
-    }
-
     #[expect(clippy::too_many_arguments)]
-    fn validate_blas_geometry(
+    fn validate_blas_geometry<K: BufferKindMarker, L: BufferKindMarker>(
         &mut self,
-        vertex_buffer: &Buffer<'d>,
+        vertex_buffer: &Buffer<'d, K>,
         vertex_offset: u64,
         vertex_count: u32,
         vertex_stride: u32,
-        index_buffer: Option<&Buffer<'d>>,
+        index_buffer: Option<&Buffer<'d, L>>,
         index_offset: u64,
         index_count: u32,
     ) -> bool {
@@ -212,55 +163,5 @@ impl<'d> FrameCommandEncoder<'d, '_> {
             self.fail_validation("BLAS geometry is out of range, misaligned, or inconsistent");
         }
         valid
-    }
-
-    fn build_tlas(
-        &mut self,
-        dest: &AccelerationStructure<'d>,
-        instances: &[AccelInstance<'_, 'd>],
-    ) {
-        if dest.kind != AccelKind::Tlas {
-            self.fail_validation("TLAS build requires a TLAS destination");
-            return;
-        }
-        if instances.is_empty() {
-            self.fail_validation("TLAS build requires at least one instance");
-            return;
-        }
-        if instances
-            .iter()
-            .any(|instance| instance.blas.kind != AccelKind::Blas)
-        {
-            self.fail_validation("TLAS instances must reference BLAS structures");
-            return;
-        }
-        if instances
-            .iter()
-            .any(|instance| !instance.blas.is_gpu_built())
-        {
-            self.fail_validation("TLAS instances must reference built BLAS structures");
-            return;
-        }
-        let records: Arc<[AccelInstanceRecord]> = instances
-            .iter()
-            .map(|instance| AccelInstanceRecord {
-                blas: instance.blas.handle,
-                transform: instance.transform,
-                mask: instance.mask,
-                custom_index: instance.custom_index.get(),
-            })
-            .collect();
-        dest.retain_blases(instances);
-        dest.mark_gpu_built();
-        self.hold(dest.keepalive());
-        for instance in instances {
-            self.hold(instance.blas.keepalive());
-        }
-        self.push(GpuCommand::BuildAccelerationStructure(
-            AccelBuildCommand::Tlas {
-                dest: dest.handle,
-                instances: records,
-            },
-        ));
     }
 }

@@ -4,13 +4,17 @@
 mod common;
 
 use common::{Gpu, with_gpu};
-use ngpu::api::ResourceAccess;
-use ngpu::api::{
-    AccelBuild, BindlessId, Buffer, BufferInitDesc, BufferKindDesc, BufferUsage,
-    ComputePipelineDesc, Device, Maintain, MemoryPlacement, ShaderDesc,
+use ngpu::api::accel::{AccelInstance, AccelRecorded, Blas, BlasDesc, Tlas, TlasDesc};
+use ngpu::api::device::{Device, Maintain, SlotPolicy};
+use ngpu::api::encoder::{BlasGeometry, CommandEncoderDesc, ComputePassDesc, RayTracingPassDesc};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{ComputePipelineDesc, RayTracingPipelineDesc};
+use ngpu::api::resource::ResourceAccess;
+use ngpu::api::resource::{
+    AnyAccess, AnyCategory, BindlessId, Buffer, BufferInitDesc, BufferUsage, MemoryPlacement,
+    ScatteredKind,
 };
-use ngpu::api::{AccelInstance, AccelerationStructure, RayTracingPipelineDesc};
-use ngpu::api::{NgpuError, Result};
+use ngpu::api::shader::{ComputeStage, ShaderDesc, Unstaged};
 
 const RAY_COUNT: u32 = 8;
 const OPEN_MASK: u8 = 0xFF;
@@ -69,15 +73,15 @@ fn ray_query_source(ray_mask: u32) -> String {
 }
 
 struct Scene<'d> {
-    _blas: AccelerationStructure<'d>,
-    tlas: AccelerationStructure<'d>,
+    _blas: Blas<'d, AccelRecorded>,
+    tlas: Tlas<'d, AccelRecorded>,
 }
 
 impl<'d> Scene<'d> {
-    fn tlas_binding(&self) -> Result<BindlessId<'d>> {
+    fn tlas_binding(&self) -> Result<BindlessId<'d, AnyCategory, AnyAccess>> {
         self.tlas
             .bindless_id()
-            .map(ngpu::api::BindlessId::erase_kind)
+            .map(ngpu::api::resource::BindlessId::erase_kind)
             .ok_or_else(|| NgpuError::Validation("TLAS has no binding".to_string()))
     }
 }
@@ -98,56 +102,80 @@ fn build_scene<'d>(gpu: &Gpu<'d>, instance_mask: u8) -> Result<Scene<'d>> {
     let device = &gpu.device;
     stage("vertex buffer create");
     let positions: [[f32; 3]; 3] = [[0.0, 0.5, 0.0], [-0.7, -0.5, 0.0], [0.7, -0.5, 0.0]];
-    let vertices = device.create_buffer_init_sync(&BufferInitDesc {
-        label: Some("triangle_positions"),
-        contents: bytemuck::cast_slice(&positions),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(ngpu::api::nonzero_u32::<12>()),
-            placement: MemoryPlacement::DeviceLocal,
+    let vertices = device.create_buffer_init_sync(
+        SlotPolicy::Wait,
+        &BufferInitDesc {
+            label: Some("triangle_positions"),
+            contents: bytemuck::cast_slice(&positions),
+            kind: ScatteredKind {
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<12>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::ACCEL_INPUT,
         },
-        usage: BufferUsage::ACCEL_INPUT,
-    })?;
+    )?;
     stage("BLAS create");
     let accel = device
-        .require_accel()
-        .ok_or_else(|| ngpu::api::NgpuError::Validation("accel unsupported".to_owned()))?;
+        .capability_accel()
+        .ok_or_else(|| ngpu::api::error::NgpuError::Validation("accel unsupported".to_owned()))?;
     let blas = device.create_blas(
+        SlotPolicy::Wait,
         accel,
-        ngpu::api::nonzero_u32::<1>(),
-        ngpu::api::nonzero_u32::<3>(),
-        12,
+        &BlasDesc {
+            label: Some("triangle_blas"),
+            max_triangles: ngpu::api::resource::nonzero_u32::<1>(),
+            max_vertices: ngpu::api::resource::nonzero_u32::<3>(),
+            vertex_stride: 12,
+        },
     )?;
     stage("TLAS create");
-    let tlas = device.create_tlas(accel, ngpu::api::nonzero_u32::<1>())?;
+    let tlas = device.create_tlas(
+        SlotPolicy::Wait,
+        accel,
+        &TlasDesc {
+            label: Some("triangle_tlas"),
+            max_instances: ngpu::api::resource::nonzero_u32::<1>(),
+        },
+    )?;
 
     stage("BLAS build record");
-    let mut encoder = device.create_command_encoder(Some("build_blas"));
-    encoder.build_acceleration_structure(&AccelBuild::Blas {
-        dest: &blas,
-        vertex_buffer: &vertices,
-        vertex_offset: 0,
-        vertex_count: 3,
-        vertex_stride: 12,
-        index_buffer: None,
-        index_offset: 0,
-        index_count: 0,
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("build_blas"),
     });
+    let blas = encoder
+        .build_blas(
+            blas,
+            &BlasGeometry {
+                vertex_buffer: &vertices,
+                vertex_offset: 0,
+                vertex_count: 3,
+                vertex_stride: 12,
+                index_buffer: None::<&Buffer<'_, ScatteredKind>>,
+                index_offset: 0,
+                index_count: 0,
+            },
+        )
+        .map_err(|_| NgpuError::Validation("BLAS build rejected".to_string()))?;
     stage("BLAS build submit");
     let built = gpu.queue.submit([encoder.finish()?])?;
     stage("BLAS build wait");
     gpu.queue.poll(Maintain::WaitForSubmission(built))?;
 
     stage("TLAS build record");
-    let mut encoder = device.create_command_encoder(Some("build_tlas"));
-    encoder.build_acceleration_structure(&AccelBuild::Tlas {
-        dest: &tlas,
-        instances: &[AccelInstance {
-            blas: &blas,
-            transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            mask: instance_mask,
-            custom_index: ngpu::api::InstanceCustomIndex::ZERO,
-        }],
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("build_tlas"),
     });
+    let tlas = encoder
+        .build_tlas(
+            tlas,
+            &[AccelInstance {
+                blas: &blas,
+                transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                mask: instance_mask,
+                custom_index: ngpu::api::accel::InstanceCustomIndex::ZERO,
+            }],
+        )
+        .map_err(|_| NgpuError::Validation("TLAS build rejected".to_string()))?;
     stage("TLAS build submit");
     let built = gpu.queue.submit([encoder.finish()?])?;
     stage("TLAS build wait");
@@ -156,24 +184,29 @@ fn build_scene<'d>(gpu: &Gpu<'d>, instance_mask: u8) -> Result<Scene<'d>> {
     Ok(Scene { _blas: blas, tlas })
 }
 
-fn hit_buffer<'d>(device: &Device<'d>) -> Result<Buffer<'d>> {
-    device.create_buffer_init_sync(&BufferInitDesc {
-        label: Some("hits"),
-        contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(ngpu::api::nonzero_u32::<4>()),
-            placement: MemoryPlacement::DeviceLocal,
+fn hit_buffer<'d>(device: &Device<'d>) -> Result<Buffer<'d, ScatteredKind>> {
+    device.create_buffer_init_sync(
+        SlotPolicy::Wait,
+        &BufferInitDesc {
+            label: Some("hits"),
+            contents: bytemuck::cast_slice(&[u32::MAX; RAY_COUNT as usize]),
+            kind: ScatteredKind {
+                element_stride: Some(ngpu::api::resource::nonzero_u32::<4>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::COPY_SRC,
         },
-        usage: BufferUsage::COPY_SRC,
-    })
+    )
 }
 
-fn hit_binding<'d>(hits: &Buffer<'d>) -> Result<BindlessId<'d>> {
+fn hit_binding<'d>(
+    hits: &Buffer<'d, ScatteredKind>,
+) -> Result<BindlessId<'d, AnyCategory, AnyAccess>> {
     hits.bindless_id(ResourceAccess::ReadWrite)
         .ok_or_else(|| NgpuError::Validation("hit buffer has no UAV binding".to_string()))
 }
 
-fn read_hits<'d>(gpu: &Gpu<'d>, hits: &Buffer<'d>) -> Result<Vec<u32>> {
+fn read_hits<'d>(gpu: &Gpu<'d>, hits: &Buffer<'d, ScatteredKind>) -> Result<Vec<u32>> {
     let mut words = vec![u32::MAX; RAY_COUNT as usize];
     gpu.queue
         .read_buffer(hits, 0, bytemuck::cast_slice_mut(&mut words))?;
@@ -191,40 +224,47 @@ fn trace_with_ray_query(
         .runtime()
         .capabilities()
         .features
-        .contains(ngpu::api::RuntimeFeatures::RAY_QUERY)
+        .contains(ngpu::api::device::RuntimeFeatures::RAY_QUERY)
     {
         return Ok(None);
     }
     let scene = build_scene(gpu, instance_mask)?;
-    let shader = gpu.device.create_compute_shader(&ShaderDesc {
+    let shader = gpu.device.create_shader_as::<ComputeStage>(&ShaderDesc {
         label: Some("ray_query_hits"),
         source: &ray_query_source(ray_mask),
         gpu_types: &[],
     })?;
-    let Some(cap) = gpu.device.require_ray_query() else {
+    let Some(cap) = gpu.device.capability_ray_query() else {
         return Ok(None);
     };
-    let pipeline = gpu.device.create_ray_query_compute_pipeline(
-        cap,
-        &ComputePipelineDesc {
-            label: Some("ray_query_hits"),
-            shader: &shader,
-        },
-    )?;
+    let pipeline = gpu
+        .device
+        .create_compute_pipeline::<ngpu::api::pipeline::AnySignature, _>(
+            cap,
+            None,
+            &ComputePipelineDesc {
+                label: Some("ray_query_hits"),
+                shader: &shader,
+            },
+        )?;
     let hits = hit_buffer(&gpu.device)?;
 
-    let mut encoder = gpu.device.create_command_encoder(Some("ray_query"));
+    let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("ray_query"),
+    });
     {
-        let pass = encoder.begin_compute_pass(Some("rays"));
+        let pass = encoder.begin_compute_pass(&ComputePassDesc {
+            label: Some("rays"),
+        });
         let mut pass = pass.set_pipeline(&pipeline);
         pass.set_bindings(
             &[scene.tlas_binding()?, hit_binding(&hits)?],
-            ngpu::api::PushWords::EMPTY,
+            ngpu::api::encoder::PushWords::EMPTY,
         );
         pass.dispatch_workgroups(
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
-            ngpu::api::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
+            ngpu::api::encoder::WorkgroupCount::ONE,
         );
     }
     stage("ray query dispatch submit");
@@ -285,36 +325,47 @@ fn ray_tracing_pipeline_reports_hit_and_miss() -> Result<()> {
             .runtime()
             .capabilities()
             .features
-            .contains(ngpu::api::RuntimeFeatures::RAY_TRACING_PIPELINES)
+            .contains(ngpu::api::device::RuntimeFeatures::RAY_TRACING_PIPELINES)
         {
             return Ok(());
         }
         let scene = build_scene(&gpu, OPEN_MASK)?;
-        let shader = gpu.device.create_shader(&ShaderDesc {
+        let shader = gpu.device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("rt_hits"),
             source: RAY_TRACING_PIPELINE_SOURCE,
             gpu_types: &[],
         })?;
-        let cap = gpu.device.require_ray_tracing_pipelines().ok_or_else(|| {
-            ngpu::api::NgpuError::Validation("rt pipelines unsupported".to_owned())
-        })?;
-        let pipeline = gpu.device.create_ray_tracing_pipeline(
-            cap,
-            &RayTracingPipelineDesc {
-                raygen: &shader.view()?,
-                miss: &shader.view()?,
-                closest_hit: &shader.view()?,
-            },
-        )?;
+        let cap = gpu
+            .device
+            .capability_ray_tracing_pipelines()
+            .ok_or_else(|| {
+                ngpu::api::error::NgpuError::Validation("rt pipelines unsupported".to_owned())
+            })?;
+        let pipeline = gpu
+            .device
+            .create_ray_tracing_pipeline::<ngpu::api::pipeline::AnySignature>(
+                cap,
+                None,
+                &RayTracingPipelineDesc {
+                    label: Some("trace_rays"),
+                    raygen: &shader.stage()?,
+                    miss: &shader.stage()?,
+                    closest_hit: &shader.stage()?,
+                },
+            )?;
         let hits = hit_buffer(&gpu.device)?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("trace_rays"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("trace_rays"),
+        });
         {
-            let pass = encoder.begin_ray_tracing_pass(Some("rays"));
+            let pass = encoder.begin_ray_tracing_pass(&RayTracingPassDesc {
+                label: Some("rays"),
+            });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.set_bindings(
                 &[scene.tlas_binding()?, hit_binding(&hits)?],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.trace_rays(RAY_COUNT, 1, 1);
         }

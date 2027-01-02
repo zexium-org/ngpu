@@ -110,6 +110,9 @@ pub struct GraphicsPipelineCreateDesc<'a> {
     pub vertex_shader: ShaderHandle,
     pub fragment_shader: ShaderHandle,
     pub raster: &'a PipelineDesc<'a>,
+    /// Caller label for the pipeline debug name; `None` derives
+    /// one from the shader handles.
+    pub debug_name: Option<&'a str>,
 }
 
 pub fn shader_source_with_stage_remap<'a>(
@@ -120,9 +123,7 @@ pub fn shader_source_with_stage_remap<'a>(
     let Some(remap) = remap.filter(|m| !m.is_empty()) else {
         return std::borrow::Cow::Borrowed(original);
     };
-    let Some(vm_stage) = crate::slang::slang_stage_to_virtual_main(stage) else {
-        return std::borrow::Cow::Borrowed(original);
-    };
+    let vm_stage = crate::slang::slang_stage_to_virtual_main(stage);
     let mut maps = std::collections::HashMap::new();
     maps.insert(vm_stage, remap.clone());
     std::borrow::Cow::Owned(

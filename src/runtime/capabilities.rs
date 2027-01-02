@@ -4,6 +4,7 @@ use bitflags::bitflags;
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    /// Optional device features; capability tokens prove individual features.
     pub struct RuntimeFeatures: u16 {
         /// CPU-readable scattered buffers readable without GPU copy (Vulkan/Metal).
         const ZERO_COPY_STORAGE_READBACK = 1 << 0;
@@ -20,7 +21,7 @@ bitflags! {
         const RAY_TRACING_PIPELINES = 1 << 5;
         /// Mesh shaders and mesh dispatch.
         const MESH_SHADERS = 1 << 6;
-        /// Amplification shaders; [`crate::api::MeshPipelineDesc::amplification`] may be set.
+        /// Amplification shaders; [`crate::api::pipeline::MeshPipelineDesc::amplification`] may be set.
         const AMPLIFICATION_SHADERS = 1 << 7;
         /// External image import without copying.
         const EXTERNAL_TEXTURE = 1 << 8;
@@ -42,6 +43,7 @@ bitflags! {
 }
 
 #[derive(Debug, Clone)]
+/// Adapter-reported limits, formats, and optional features.
 pub struct RuntimeCapabilities {
     /// Preferred swapchain format.
     pub preferred_surface_format: TextureFormat,
@@ -49,10 +51,13 @@ pub struct RuntimeCapabilities {
     /// Preferred offscreen format.
     pub preferred_render_target_format: TextureFormat,
 
+    /// Formats usable for surface presentation.
     pub supported_surface_formats: Vec<TextureFormat>,
 
+    /// Formats usable as render-target attachments.
     pub supported_render_target_formats: Vec<TextureFormat>,
 
+    /// Optional features supported by the adapter.
     pub features: RuntimeFeatures,
 
     /// How costly in-place buffer resize (`resize_to`) is on this device.
@@ -79,7 +84,7 @@ pub struct RuntimeCapabilities {
     /// Alignment a storage-binding window offset must satisfy
     /// (Vulkan `minStorageBufferOffsetAlignment`); 1 where window
     /// offsets are unconstrained (DX12/Metal/mock). A requested
-    /// [`super::RuntimeDescriptor::storage_binding_range`] must be a
+    /// [`super::RuntimeDesc::storage_binding_range`] must be a
     /// multiple of twice this, so half-range window steps stay aligned.
     pub storage_binding_alignment: u64,
 

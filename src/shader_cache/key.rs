@@ -44,19 +44,12 @@ pub(super) fn hash_string(h: u64, s: &str) -> u64 {
 
 pub(super) const fn stage_tag(s: SlangStage) -> u8 {
     match s {
-        SlangStage::None => 0,
         SlangStage::Vertex => 1,
-        SlangStage::Hull => 2,
-        SlangStage::Domain => 3,
-        SlangStage::Geometry => 4,
         SlangStage::Fragment => 5,
         SlangStage::Compute => 6,
         SlangStage::RayGeneration => 7,
-        SlangStage::Intersection => 8,
-        SlangStage::AnyHit => 9,
         SlangStage::ClosestHit => 10,
         SlangStage::Miss => 11,
-        SlangStage::Callable => 12,
         SlangStage::Mesh => 13,
         SlangStage::Amplification => 14,
     }

@@ -1,6 +1,6 @@
 //! Barrier derivation and submission resource collection.
 
-use super::super::Result;
+use super::super::error::Result;
 use crate::backend::{
     AccelBuildCommand, BarrierResource, GpuCommand, GraphCommand, RenderCommand, ResourceBarrier,
     coalesce_barriers,

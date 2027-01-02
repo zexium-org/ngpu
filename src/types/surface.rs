@@ -2,6 +2,7 @@ use super::{DepthFormat, TextureFormat};
 
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Swapchain presentation timing: vsync, mailbox, or immediate.
 pub enum PresentMode {
     /// Vsync (Metal displaySync, Vulkan FIFO, DX12 `Present(1)`).
     Fifo,
@@ -34,10 +35,12 @@ pub enum SurfaceFormatPreference {
 
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// How the compositor blends the surface with what is behind it.
 pub enum SurfaceAlphaMode {
     /// Opaque if supported, else first supported.
     #[default]
     Auto,
+    /// Surface is opaque; alpha is ignored.
     Opaque,
     /// Premultiplied by alpha.
     PreMultiplied,
@@ -45,6 +48,7 @@ pub enum SurfaceAlphaMode {
 
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Formats and modes a surface supports, as queried from the platform.
 pub struct SurfaceCapabilities {
     /// Supported formats, deduplicated.
     pub formats: Vec<TextureFormat>,
@@ -56,10 +60,18 @@ pub struct SurfaceCapabilities {
 
 #[cfg(feature = "graphics")]
 #[derive(Debug, Clone, Default)]
-pub struct SurfaceConfig {
+/// Surface creation descriptor: present mode, format/alpha preference, depth, and frame-ring depth.
+pub struct SurfaceDesc<'a> {
+    /// Optional debug label for the swapchain: Vulkan names the
+    /// surface and swapchain objects (reapplied on recreation),
+    /// DX12 sets the swapchain debug name, Metal names the
+    /// `CAMetalLayer`. Diagnostic only; never affects presentation.
+    pub label: Option<&'a str>,
+    /// Presentation timing requested at creation.
     pub present_mode: PresentMode,
     /// Optional depth buffer.
     pub depth_format: Option<DepthFormat>,
+    /// Swapchain format preference; falls back when unavailable.
     pub format_preference: SurfaceFormatPreference,
     /// Unsupported explicit mode fails creation.
     pub alpha_mode: SurfaceAlphaMode,
@@ -80,7 +92,7 @@ pub struct SurfaceConfig {
 }
 
 #[cfg(feature = "graphics")]
-impl SurfaceConfig {
+impl SurfaceDesc<'_> {
     /// Effective frame-ring depth: the explicit `frames_in_flight`
     /// when set, else derived from `present_mode`.
     #[must_use]

@@ -13,6 +13,7 @@ impl GpuBackendGraphicsMut for MetalBackend {
         vertex_shader: ShaderHandle,
         fragment_shader: ShaderHandle,
         raster: &crate::backend::shared::PipelineDesc<'_>,
+        debug_name: Option<&str>,
     ) -> Result<PipelineHandle> {
         let mut state = self.shared.write();
         let desc = crate::backend::shared::GraphicsPipelineCreateDesc {
@@ -20,6 +21,7 @@ impl GpuBackendGraphicsMut for MetalBackend {
             vertex_shader,
             fragment_shader,
             raster,
+            debug_name,
         };
         pipeline::create_with_depth(&mut state, &desc)
     }
@@ -59,10 +61,14 @@ impl GpuBackendGraphicsMut for MetalBackend {
         device: DeviceHandle,
         window: &dyn raw_window_handle::HasWindowHandle,
         display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle> {
         let mut state = self.shared.write();
         surface::create(&mut state, device, window, display, config)
+    }
+    fn set_surface_debug_name(&mut self, surface: SurfaceHandle, name: &str) {
+        let state = self.shared.read();
+        surface::set_debug_name(&state, surface, name);
     }
     fn destroy_surface(&mut self, surface: SurfaceHandle) {
         let mut state = self.shared.write();

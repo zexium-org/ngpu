@@ -1,14 +1,15 @@
 //! CPU-projected cube, painter's algorithm; vertices/indices rewritten each frame.
 //! Run: `cargo run --example solid_cube --features examples`
 
-use ngpu::api::{
-    Buffer, BufferDesc, BufferKindDesc, BufferUsage, ColorAttachment, Device, MemoryPlacement,
-    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
-};
-use ngpu::api::{
-    Color, ColorTargetState, IndexFormat, Instance, LoadOp, PrimitiveTopology,
-    RequestAdapterOptions, RuntimeDescriptor, StoreOp, Vertex2D, builtins,
-};
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Queue, SlotPolicy};
+use ngpu::api::encoder::{Color, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, CommandEncoderDesc, RenderPassDesc};
+use ngpu::api::pipeline::{AnySignature, RenderPipeline, RenderPipelineDesc};
+use ngpu::api::pipeline::{ColorTargetState, IndexFormat, PrimitiveTopology, Vertex2D};
+use ngpu::api::resource::{Buffer, BufferDesc, BufferUsage, MemoryPlacement, ScatteredKind};
+use ngpu::api::shader::{ShaderDesc, Unstaged};
+use ngpu::api::shaders;
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -138,7 +139,7 @@ fn project_face(face: &Face, time: f32) -> ProjectedFace {
     }
 }
 
-fn build_frame(cube: &[Face], time: f32) -> ngpu::api::Result<(Vec<Vertex2D>, Vec<u16>)> {
+fn build_frame(cube: &[Face], time: f32) -> ngpu::api::error::Result<(Vec<Vertex2D>, Vec<u16>)> {
     let mut faces: Vec<ProjectedFace> = cube.iter().map(|face| project_face(face, time)).collect();
     faces.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 
@@ -155,10 +156,10 @@ fn build_frame(cube: &[Face], time: f32) -> ngpu::api::Result<(Vec<Vertex2D>, Ve
 struct Gpu<'d> {
     device: Device<'d>,
     queue: Queue<'d>,
-    output: Output<'static, 'd>,
-    pipeline: RenderPipeline<'d>,
-    vertex_buffer: Buffer<'d>,
-    index_buffer: Buffer<'d>,
+    output: Output<'d, 'static>,
+    pipeline: RenderPipeline<'d, 1, AnySignature>,
+    vertex_buffer: Buffer<'d, ScatteredKind>,
+    index_buffer: Buffer<'d, ScatteredKind>,
 }
 
 struct App<'d> {
@@ -186,7 +187,7 @@ impl<'d> App<'d> {
         }
     }
 
-    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
+    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::error::Result<()> {
         let device = self.device.clone();
         let queue = self.queue.clone();
         let output = match window {
@@ -194,43 +195,56 @@ impl<'d> App<'d> {
             None => Output::capture(&device, &queue)?,
         };
 
-        let shader = device.create_shader(&ShaderDesc {
+        let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("vertex_color_2d"),
-            source: builtins::VERTEX_COLOR_2D,
+            source: shaders::VERTEX_COLOR_2D,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader.view()?,
-            fragment: &shader.view()?,
-            vertex_layout: Vertex2D::layout(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: output.format(),
-                ..Default::default()
-            }],
-            depth_stencil: None,
-            sample_count: ngpu::api::SampleCount::X1,
-        })?;
+        let pipeline = device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &shader.stage()?,
+                fragment: &shader.stage()?,
+                vertex_layout: Vertex2D::layout(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: output.format(),
+                    ..Default::default()
+                }],
+                depth_stencil: None,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
+            },
+        )?;
 
-        let vertex_buffer = device.create_buffer(&BufferDesc {
-            label: Some("solid_cube_vertices"),
-            size: ngpu::api::nonzero_u64::<{ (MAX_CUBE_VERTICES * size_of::<Vertex2D>()) as u64 }>(
-            ),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-                placement: MemoryPlacement::DeviceLocal,
+        let vertex_buffer = device.create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: Some("solid_cube_vertices"),
+                size: ngpu::api::resource::nonzero_u64::<
+                    { (MAX_CUBE_VERTICES * size_of::<Vertex2D>()) as u64 },
+                >(),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::resource::stride_of::<Vertex2D>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })?;
-        let index_buffer = device.create_buffer(&BufferDesc {
-            label: Some("solid_cube_indices"),
-            size: ngpu::api::nonzero_u64::<{ (MAX_CUBE_INDICES * size_of::<u16>()) as u64 }>(),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::stride_of::<u16>()),
-                placement: MemoryPlacement::DeviceLocal,
+        )?;
+        let index_buffer = device.create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: Some("solid_cube_indices"),
+                size: ngpu::api::resource::nonzero_u64::<
+                    { (MAX_CUBE_INDICES * size_of::<u16>()) as u64 },
+                >(),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::resource::stride_of::<u16>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })?;
+        )?;
 
         self.gpu = Some(Gpu {
             device,
@@ -243,7 +257,7 @@ impl<'d> App<'d> {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> ngpu::api::Result<()> {
+    fn render_frame(&mut self) -> ngpu::api::error::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -264,7 +278,9 @@ impl<'d> App<'d> {
         gpu.queue
             .write_buffer_sync(&gpu.index_buffer, 0, bytemuck::cast_slice(&indices))?;
 
-        let mut encoder = gpu.device.create_command_encoder(Some("solid_cube"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("solid_cube"),
+        });
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("solid_cube"),
@@ -275,14 +291,15 @@ impl<'d> App<'d> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: None,
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.set_index_buffer(&gpu.index_buffer, 0, IndexFormat::Uint16);
             pass.draw_indexed(
-                ngpu::api::DrawRange::count(u32::try_from(indices.len())?),
+                ngpu::api::encoder::DrawRange::count(u32::try_from(indices.len())?),
                 0,
-                ngpu::api::DrawRange::count(1),
+                ngpu::api::encoder::DrawRange::count(1),
             );
         }
         let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;
@@ -366,13 +383,13 @@ impl ApplicationHandler for App<'_> {
     }
 }
 
-fn main() -> ngpu::api::Result<()> {
+fn main() -> ngpu::api::error::Result<()> {
     init_tracing();
 
     let instance = Instance::new()?;
     let runtime = instance
-        .request_adapter(&RequestAdapterOptions::default())?
-        .request_runtime(&RuntimeDescriptor::default())?;
+        .request_adapter(&AdapterRequestDesc::default())?
+        .request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         let mut app = App::new(instance, device, queue);
         if capture_requested() {

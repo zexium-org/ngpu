@@ -1,8 +1,8 @@
 /// Declare a `#[repr(C)]` host struct with GPU metadata.
 ///
 /// Supplies `repr(C)`, `Clone`, `Copy`, `Pod`, `Zeroable`, `Self::GPU_TYPE`, and
-/// [`StructuredBufferElement`](crate::api::StructuredBufferElement). Fields use the types of
-/// [`GpuFieldKind`](crate::api::GpuFieldKind); the host layout must have no padding.
+/// [`StructuredBufferElement`](crate::api::resource::StructuredBufferElement). Fields use the types of
+/// [`GpuFieldKind`](crate::api::reflection::GpuFieldKind); the host layout must have no padding.
 ///
 /// ```rust,ignore
 /// ngpu::gpu_struct! {
@@ -34,7 +34,10 @@ macro_rules! gpu_struct {
                 "gpu_struct host layout has padding; use only 4-byte-aligned fields"
             );
             $(::core::assert!(
-                !$crate::api::slang::has_reserved_field_prefix(::core::stringify!($field)),
+                !matches!(
+                    ::core::stringify!($field).as_bytes(),
+                    [b'_', b'_', b'n', b'g', b'p', b'u', b'_', b'p', b'a', b'd', ..]
+                ),
                 "field names beginning with `__ngpu_pad` are reserved"
             );)*
         };
@@ -44,21 +47,21 @@ macro_rules! gpu_struct {
 
         impl $name {
             /// Rust-authored GPU type descriptor used to generate the matching Slang struct.
-            pub const GPU_TYPE: $crate::api::GpuType<'static> = $crate::api::GpuType {
+            pub const GPU_TYPE: $crate::api::reflection::GpuType<'static> = $crate::api::reflection::GpuType {
                 type_name: ::core::stringify!($name),
                 rust_size: ::core::mem::size_of::<$name>(),
-                fields: &[$($crate::api::GpuField {
+                fields: &[$($crate::api::reflection::GpuField {
                     name: ::core::stringify!($field),
                     offset: ::core::mem::offset_of!($name, $field),
                     size: ::core::mem::size_of::<$ty>(),
-                    ty: <$ty as $crate::api::GpuFieldKind>::FIELD_TYPE,
+                    ty: <$ty as $crate::api::reflection::GpuFieldKind>::FIELD_TYPE,
                 }),*],
             };
         }
 
         // SAFETY: stride and encoding derive from the generated
         // GpuType descriptor for this struct.
-        unsafe impl $crate::api::StructuredBufferElement for $name {
+        unsafe impl $crate::api::resource::StructuredBufferElement for $name {
             fn gpu_element_stride() -> usize {
                 $name::GPU_TYPE.storage_stride().expect("GpuType storage stride")
             }
@@ -86,7 +89,7 @@ macro_rules! layout_check {
     ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
         impl $name {
             /// Struct layout descriptor for Slang reflection validation.
-            pub const LAYOUT_CHECK: $crate::api::LayoutCheck<'static> = $crate::api::LayoutCheck {
+            pub const LAYOUT_CHECK: $crate::api::reflection::LayoutCheck<'static> = $crate::api::reflection::LayoutCheck {
                 type_name: ::core::stringify!($name),
                 rust_size: ::core::mem::size_of::<$name>(),
                 rust_fields: &[$((

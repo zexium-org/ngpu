@@ -192,45 +192,40 @@ fn slot_remap_fingerprint_of(shader: &ShaderState, stage: SlangStage) -> u64 {
         .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint)
 }
 
-fn identity_library_missing(shader: &ShaderState, stage: SlangStage) -> Result<bool> {
-    Ok(match stage {
+fn identity_library_missing(shader: &ShaderState, stage: SlangStage) -> bool {
+    match stage {
         SlangStage::Vertex => shader.vertex_library.is_none(),
         SlangStage::Fragment => shader.fragment_library.is_none(),
         SlangStage::Compute => shader.compute_library.is_none(),
         SlangStage::RayGeneration
-        | SlangStage::Intersection
-        | SlangStage::AnyHit
         | SlangStage::ClosestHit
         | SlangStage::Miss
-        | SlangStage::Callable
         | SlangStage::Mesh
         | SlangStage::Amplification => !shader.extra_libraries.contains_key(&stage),
-        other => anyhow::bail!("Unsupported shader stage: {other:?}"),
-    })
+    }
 }
 
 /// `None` when the stage library is already cached.
-fn compile_scratch(shader: &ShaderState, stage: SlangStage) -> Result<Option<CompileScratch>> {
+fn compile_scratch(shader: &ShaderState, stage: SlangStage) -> Option<CompileScratch> {
     let fingerprint = slot_remap_fingerprint_of(shader, stage);
     if fingerprint != 0 {
         if shader
             .remapped_libraries
             .contains_key(&(stage as u32, fingerprint))
         {
-            return Ok(None);
+            return None;
         }
-    } else if !identity_library_missing(shader, stage)? {
-        return Ok(None);
+    } else if !identity_library_missing(shader, stage) {
+        return None;
     }
-    let entry_point = crate::slang::canonical_entry_point(stage)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {stage:?}"))?;
+    let entry_point = crate::slang::canonical_entry_point(stage);
     let slang_source = crate::backend::shared::shader_source_with_stage_remap(
         &shader.slang_source,
         stage,
         shader.stage_slot_remaps.get(&stage),
     )
     .into_owned();
-    Ok(Some(CompileScratch {
+    Some(CompileScratch {
         device_handle: shader.device_handle,
         slang_source,
         search_paths: shader.search_paths.clone(),
@@ -238,7 +233,7 @@ fn compile_scratch(shader: &ShaderState, stage: SlangStage) -> Result<Option<Com
         defines: shader.defines.clone(),
         layout_checks: shader.layout_checks.clone(),
         entry_point,
-    }))
+    })
 }
 
 fn compile_scratch_library(
@@ -300,7 +295,7 @@ pub(in crate::backend::metal) fn ensure_stage_compiled(
             .shaders
             .get(&shader_handle)
             .context("Invalid shader handle")?;
-        compile_scratch(shader, shader_stage)?
+        compile_scratch(shader, shader_stage)
     };
     let Some(scratch) = scratch else {
         return Ok(());
@@ -345,16 +340,12 @@ fn install_metal_stage_library(shader: &mut ShaderState, stage: SlangStage, libr
         SlangStage::Fragment => shader.fragment_library = Some(library),
         SlangStage::Compute => shader.compute_library = Some(library),
         SlangStage::RayGeneration
-        | SlangStage::Intersection
-        | SlangStage::AnyHit
         | SlangStage::ClosestHit
         | SlangStage::Miss
-        | SlangStage::Callable
         | SlangStage::Mesh
         | SlangStage::Amplification => {
             shader.extra_libraries.insert(stage, library);
         }
-        _ => {}
     }
 }
 

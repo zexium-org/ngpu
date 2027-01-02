@@ -1,9 +1,19 @@
 use super::entry_transform::{is_mesh_io_type, ngpu_callee_name, scalar_specialization_macro};
 use super::params::resource_init_expr;
 use super::types::{EntryDef, Param, ParamItem, ParamKind, Stage};
-use super::webgpu::{write_numthreads_attribute, write_stage_attribute};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+
+pub(super) fn write_stage_attribute(out: &mut String, entry: &EntryDef) {
+    out.push_str(entry.stage.shader_attr());
+    out.push('\n');
+}
+
+pub(super) fn write_numthreads_attribute(out: &mut String, entry: &EntryDef) {
+    if let Some((x, y, z)) = entry.numthreads {
+        let _ = writeln!(out, "[numthreads({x}, {y}, {z})]");
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Wrapper builder (accumulates sig / body / call for emit_wrapper)

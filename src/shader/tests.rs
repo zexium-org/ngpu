@@ -1,4 +1,4 @@
-use super::module::ShaderModule;
+use super::module::{ShaderModule, Unstaged};
 use super::provenance::{PRECISE_MATH_DEFINE, SUBGROUP_WIDTH_DEFINE};
 use crate::backend::mock::MockBackend;
 use crate::compute::ComputePipeline;
@@ -64,7 +64,7 @@ fn precise_arithmetic_marker_survives_variants() {
         .expect("precise shader");
     let relaxed = ShaderModule::from_slang_with_arithmetic(&device, "void main() {}", false)
         .expect("relaxed shader");
-    let marked = |module: &ShaderModule| {
+    let marked = |module: &ShaderModule<'_, Unstaged>| {
         module
             .defines()
             .iter()
@@ -130,8 +130,8 @@ fn compute_pipeline_new_on_mock_does_not_need_slang_target() {
     let device = mock_runtime();
     let shader = ShaderModule::from_slang(&device, "[ngpu_compute] void cs_main() {}")
         .expect("shader")
-        .view::<super::module::ComputeStage>()
-        .expect("compute view");
+        .stage::<super::module::ComputeStage>()
+        .expect("compute stage");
     assert!(device.inner.backend.compute_shader_target().is_none());
     ComputePipeline::new_with_label(&device, &shader, None).expect("mock compute pipeline");
 }

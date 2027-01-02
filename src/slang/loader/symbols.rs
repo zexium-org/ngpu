@@ -3,32 +3,28 @@ use anyhow::Context;
 use libloading::Library;
 
 use super::super::ffi::{
-    FnSlangCreateGlobalSession2, FnSpAddCodeGenTarget, FnSpAddEntryPoint,
-    FnSpAddPreprocessorDefine, FnSpAddSearchPath, FnSpAddTranslationUnit,
-    FnSpAddTranslationUnitSourceString, FnSpCompile, FnSpCreateCompileRequest, FnSpCreateSession,
-    FnSpDestroyCompileRequest, FnSpDestroySession, FnSpFindProfile, FnSpGetContainerCode,
-    FnSpGetDiagnosticOutput, FnSpGetEntryPointCodeBlob, FnSpGetReflection, FnSpGetTargetCodeBlob,
-    FnSpProcessCommandLineArguments, FnSpReflectionEntryPointGetName,
-    FnSpReflectionEntryPointGetParameterByIndex, FnSpReflectionEntryPointGetParameterCount,
-    FnSpReflectionEntryPointGetResultVarLayout, FnSpReflectionEntryPointGetStage,
-    FnSpReflectionFindTypeByName, FnSpReflectionGetEntryPointByIndex,
-    FnSpReflectionGetEntryPointCount, FnSpReflectionGetParameterByIndex,
-    FnSpReflectionGetParameterCount, FnSpReflectionGetTypeLayout,
-    FnSpReflectionParameterGetBindingIndex, FnSpReflectionParameterGetBindingSpace,
-    FnSpReflectionParameterGetTypeLayout, FnSpReflectionTypeGetColumnCount,
-    FnSpReflectionTypeGetElementType, FnSpReflectionTypeGetFieldByIndex,
-    FnSpReflectionTypeGetFieldCount, FnSpReflectionTypeGetKind, FnSpReflectionTypeGetName,
-    FnSpReflectionTypeGetScalarType, FnSpReflectionTypeLayoutGetAlignment,
-    FnSpReflectionTypeLayoutGetBindingType, FnSpReflectionTypeLayoutGetCategory,
-    FnSpReflectionTypeLayoutGetElementTypeLayout, FnSpReflectionTypeLayoutGetFieldByIndex,
-    FnSpReflectionTypeLayoutGetFieldCount, FnSpReflectionTypeLayoutGetSize,
-    FnSpReflectionTypeLayoutGetStride, FnSpReflectionTypeLayoutGetType,
+    FnSlangCreateGlobalSession2, FnSpAddCodeGenTarget, FnSpAddEntryPoint, FnSpAddTranslationUnit,
+    FnSpAddTranslationUnitSourceString, FnSpCompile, FnSpDestroyCompileRequest,
+    FnSpGetDiagnosticOutput, FnSpGetEntryPointCodeBlob, FnSpGetReflection,
+    FnSpReflectionEntryPointGetName, FnSpReflectionEntryPointGetParameterByIndex,
+    FnSpReflectionEntryPointGetParameterCount, FnSpReflectionEntryPointGetResultVarLayout,
+    FnSpReflectionEntryPointGetStage, FnSpReflectionFindTypeByName,
+    FnSpReflectionGetEntryPointByIndex, FnSpReflectionGetEntryPointCount,
+    FnSpReflectionGetParameterByIndex, FnSpReflectionGetParameterCount,
+    FnSpReflectionGetTypeLayout, FnSpReflectionParameterGetBindingIndex,
+    FnSpReflectionParameterGetBindingSpace, FnSpReflectionParameterGetTypeLayout,
+    FnSpReflectionTypeGetColumnCount, FnSpReflectionTypeGetElementType,
+    FnSpReflectionTypeGetFieldByIndex, FnSpReflectionTypeGetFieldCount, FnSpReflectionTypeGetKind,
+    FnSpReflectionTypeGetName, FnSpReflectionTypeGetScalarType,
+    FnSpReflectionTypeLayoutGetAlignment, FnSpReflectionTypeLayoutGetBindingType,
+    FnSpReflectionTypeLayoutGetCategory, FnSpReflectionTypeLayoutGetElementTypeLayout,
+    FnSpReflectionTypeLayoutGetFieldByIndex, FnSpReflectionTypeLayoutGetFieldCount,
+    FnSpReflectionTypeLayoutGetSize, FnSpReflectionTypeLayoutGetType,
     FnSpReflectionVariableGetName, FnSpReflectionVariableGetType,
     FnSpReflectionVariableLayoutGetOffset, FnSpReflectionVariableLayoutGetSemanticIndex,
     FnSpReflectionVariableLayoutGetSemanticName, FnSpReflectionVariableLayoutGetTypeLayout,
     FnSpReflectionVariableLayoutGetVariable, FnSpSetOptimizationLevel,
-    FnSpSetOutputContainerFormat, FnSpSetTargetFlags, FnSpSetTargetFloatingPointMode,
-    FnSpSetTargetProfile,
+    FnSpSetTargetFloatingPointMode, FnSpSetTargetProfile,
 };
 
 /// Declares [`SlangSymbols`] and its loader from one table that pairs each field with the
@@ -62,36 +58,24 @@ macro_rules! slang_symbols {
 }
 
 slang_symbols! {
-    // Core session management (deprecated C API)
-    create_session: FnSpCreateSession = "spCreateSession",
-    destroy_session: FnSpDestroySession = "spDestroySession",
     // New COM-style API for session-level preprocessor macros
     create_global_session: FnSlangCreateGlobalSession2 = "slang_createGlobalSession2",
     // Compile request management
-    create_compile_request: FnSpCreateCompileRequest = "spCreateCompileRequest",
     destroy_compile_request: FnSpDestroyCompileRequest = "spDestroyCompileRequest",
     // Target configuration
     add_code_gen_target: FnSpAddCodeGenTarget = "spAddCodeGenTarget",
     set_target_profile: FnSpSetTargetProfile = "spSetTargetProfile",
-    set_target_flags: FnSpSetTargetFlags = "spSetTargetFlags",
     set_target_floating_point_mode: FnSpSetTargetFloatingPointMode = "spSetTargetFloatingPointMode",
-    find_profile: FnSpFindProfile = "spFindProfile",
     // Source input
     add_translation_unit: FnSpAddTranslationUnit = "spAddTranslationUnit",
     add_translation_unit_source_string: FnSpAddTranslationUnitSourceString = "spAddTranslationUnitSourceString",
     add_entry_point: FnSpAddEntryPoint = "spAddEntryPoint",
-    add_search_path: FnSpAddSearchPath = "spAddSearchPath",
-    add_preprocessor_define: FnSpAddPreprocessorDefine = "spAddPreprocessorDefine",
     // Compilation
     set_optimization_level: FnSpSetOptimizationLevel = "spSetOptimizationLevel",
     compile: FnSpCompile = "spCompile",
     get_diagnostic_output: FnSpGetDiagnosticOutput = "spGetDiagnosticOutput",
     // Output
     get_entry_point_code_blob: FnSpGetEntryPointCodeBlob = "spGetEntryPointCodeBlob",
-    get_target_code_blob: FnSpGetTargetCodeBlob = "spGetTargetCodeBlob",
-    set_output_container_format: FnSpSetOutputContainerFormat = "spSetOutputContainerFormat",
-    get_container_code: FnSpGetContainerCode = "spGetContainerCode",
-    process_command_line_arguments: FnSpProcessCommandLineArguments = "spProcessCommandLineArguments",
     // Reflection API
     get_reflection: FnSpGetReflection = "spGetReflection",
     reflection_find_type_by_name: FnSpReflectionFindTypeByName = "spReflection_FindTypeByName",
@@ -104,7 +88,6 @@ slang_symbols! {
     reflection_parameter_get_binding_index: FnSpReflectionParameterGetBindingIndex = "spReflectionParameter_GetBindingIndex",
     reflection_parameter_get_binding_space: FnSpReflectionParameterGetBindingSpace = "spReflectionParameter_GetBindingSpace",
     reflection_type_layout_get_size: FnSpReflectionTypeLayoutGetSize = "spReflectionTypeLayout_GetSize",
-    reflection_type_layout_get_stride: FnSpReflectionTypeLayoutGetStride = "spReflectionTypeLayout_GetStride",
     reflection_type_layout_get_alignment: FnSpReflectionTypeLayoutGetAlignment = "spReflectionTypeLayout_getAlignment",
     reflection_type_layout_get_field_count: FnSpReflectionTypeLayoutGetFieldCount = "spReflectionTypeLayout_GetFieldCount",
     reflection_type_layout_get_field_by_index: FnSpReflectionTypeLayoutGetFieldByIndex = "spReflectionTypeLayout_GetFieldByIndex",

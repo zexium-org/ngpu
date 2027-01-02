@@ -69,36 +69,7 @@ impl SlangCompiler {
             .flush_to_disk_best_effort();
     }
 
-    /// Compile with reflection data.
-    ///
-    /// Returns both the compiled shader and reflection information about
-    /// `ParameterBlocks`, which is needed to properly set up argument buffers.
-    ///
-    /// Target-specific preprocessor defines (`__SPIRV__`, `__DX12__`, `__METAL__`) are applied
-    /// automatically (same as [`Self::compile_bindless_with_reflection_and_defines`] with no
-    /// extra defines).
-    ///
-    /// # Errors
-    /// Returns an error if the operation fails.
-    pub fn compile_bindless_with_reflection(
-        &self,
-        source: &str,
-        target: ShaderTarget,
-        entry_points: &[(&str, SlangStage)],
-        search_paths: &[&str],
-    ) -> Result<CompiledShaderWithReflection> {
-        self.compile_bindless_with_reflection_and_defines(
-            source,
-            target,
-            entry_points,
-            search_paths,
-            &[],
-            &[],
-            OptimizationLevel::Default,
-        )
-    }
-
-    /// Like [`Self::compile_bindless_with_reflection`] but with extra preprocessor defines.
+    /// Compile with reflection data and extra preprocessor defines.
     ///
     /// Extra defines are merged with target-specific defines (e.g. `__SPIRV__`, `__DX12__`).
     /// Use for shader variants like `msaa`, `msaa8`, `msaa16`.

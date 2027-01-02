@@ -1,14 +1,15 @@
 //! Offscreen render pass copied to the window (or capture) output.
 //! Run: `cargo run --example triangle --features examples`
 
-use ngpu::api::{
-    Buffer, BufferInitDesc, BufferKindDesc, BufferUsage, ColorAttachment, Device, MemoryPlacement,
-    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ShaderDesc,
-};
-use ngpu::api::{
-    Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, Vertex2D, builtins,
-};
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Queue, SlotPolicy};
+use ngpu::api::encoder::{Color, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, CommandEncoderDesc, RenderPassDesc};
+use ngpu::api::pipeline::{AnySignature, RenderPipeline, RenderPipelineDesc};
+use ngpu::api::pipeline::{ColorTargetState, PrimitiveTopology, Vertex2D};
+use ngpu::api::resource::{Buffer, BufferInitDesc, BufferUsage, MemoryPlacement, ScatteredKind};
+use ngpu::api::shader::{ShaderDesc, Unstaged};
+use ngpu::api::shaders;
 use ngpu_example_support::{
     FpsWindow, Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing,
     leak_window, reveal_window, run_limit_secs,
@@ -33,9 +34,9 @@ const BACKGROUND: Color = Color {
 struct Gpu<'d> {
     device: Device<'d>,
     queue: Queue<'d>,
-    output: Output<'static, 'd>,
-    vertex_buffer: Buffer<'d>,
-    pipeline: RenderPipeline<'d>,
+    output: Output<'d, 'static>,
+    vertex_buffer: Buffer<'d, ScatteredKind>,
+    pipeline: RenderPipeline<'d, 1, AnySignature>,
 }
 
 struct App<'d> {
@@ -73,7 +74,7 @@ impl<'d> App<'d> {
         run_limit_secs().unwrap_or(60.0)
     }
 
-    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::Result<()> {
+    fn init_gpu(&mut self, window: Option<Arc<Window>>) -> ngpu::api::error::Result<()> {
         let device = self.device.clone();
         let queue = self.queue.clone();
         let output = match window {
@@ -86,33 +87,40 @@ impl<'d> App<'d> {
             Vertex2D::new(-0.5, 0.5, Color::GREEN),
             Vertex2D::new(0.5, 0.5, Color::BLUE),
         ];
-        let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
-            label: Some("triangle_vertices"),
-            contents: bytemuck::cast_slice(&vertices),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-                placement: MemoryPlacement::DeviceLocal,
+        let vertex_buffer = device.create_buffer_init_sync(
+            SlotPolicy::Wait,
+            &BufferInitDesc {
+                label: Some("triangle_vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::resource::stride_of::<Vertex2D>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })?;
+        )?;
 
-        let shader = device.create_shader(&ShaderDesc {
+        let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("vertex_color_2d"),
-            source: builtins::VERTEX_COLOR_2D,
+            source: shaders::VERTEX_COLOR_2D,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader.view()?,
-            fragment: &shader.view()?,
-            vertex_layout: Vertex2D::layout(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: output.format(),
-                ..Default::default()
-            }],
-            depth_stencil: None,
-            sample_count: ngpu::api::SampleCount::X1,
-        })?;
+        let pipeline = device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &shader.stage()?,
+                fragment: &shader.stage()?,
+                vertex_layout: Vertex2D::layout(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: output.format(),
+                    ..Default::default()
+                }],
+                depth_stencil: None,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
+            },
+        )?;
 
         self.gpu = Some(Gpu {
             device,
@@ -125,7 +133,7 @@ impl<'d> App<'d> {
         Ok(())
     }
 
-    fn render_frame(&mut self) -> ngpu::api::Result<()> {
+    fn render_frame(&mut self) -> ngpu::api::error::Result<()> {
         if let Some(window) = self.window.as_ref() {
             let size = window.inner_size();
             if size.width == 0 || size.height == 0 {
@@ -136,7 +144,9 @@ impl<'d> App<'d> {
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(());
         };
-        let mut encoder = gpu.device.create_command_encoder(Some("triangle"));
+        let mut encoder = gpu.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("triangle"),
+        });
         {
             let pass = encoder.begin_render_pass(&RenderPassDesc {
                 label: Some("triangle"),
@@ -147,12 +157,13 @@ impl<'d> App<'d> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: None,
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&gpu.pipeline);
             pass.set_vertex_buffer(&gpu.vertex_buffer, 0);
             pass.draw(
-                ngpu::api::DrawRange::count(3),
-                ngpu::api::DrawRange::count(1),
+                ngpu::api::encoder::DrawRange::count(3),
+                ngpu::api::encoder::DrawRange::count(1),
             );
         }
         let _ = gpu.output.present(&gpu.device, &gpu.queue, encoder)?;
@@ -254,13 +265,13 @@ impl ApplicationHandler for App<'_> {
     }
 }
 
-fn main() -> ngpu::api::Result<()> {
+fn main() -> ngpu::api::error::Result<()> {
     init_tracing();
 
     let instance = Instance::new()?;
     let runtime = instance
-        .request_adapter(&RequestAdapterOptions::default())?
-        .request_runtime(&RuntimeDescriptor::default())?;
+        .request_adapter(&AdapterRequestDesc::default())?
+        .request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         let mut app = App::new(instance, device, queue);
         if capture_requested() {

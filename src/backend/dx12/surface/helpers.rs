@@ -1,4 +1,36 @@
-use super::{DeviceHandle, Dx12State, ID3D12Fence, LogicalDevice, Result};
+use super::{
+    DeviceHandle, Dx12State, ID3D12Fence, ID3D12Resource, LogicalDevice, Result, SurfaceHandle,
+};
+
+/// Name backbuffers `label[index]` for GPU debuggers.
+pub(super) fn name_backbuffers(backbuffers: &[ID3D12Resource], label: &str) {
+    for (index, buffer) in backbuffers.iter().enumerate() {
+        let name: windows::core::HSTRING = format!("{label}[{index}]").into();
+        let _ = unsafe { buffer.SetName(&name) };
+    }
+}
+
+/// Store `label` on the surface and apply it to the swapchain
+/// (DXGI debug object name) and its current backbuffers.
+pub(in crate::backend::dx12) fn set_debug_name(
+    state: &mut Dx12State,
+    surface_handle: SurfaceHandle,
+    name: &str,
+) {
+    let Some(surface) = state.resources.surfaces.get_mut(&surface_handle) else {
+        return;
+    };
+    surface.debug_name = Some(name.to_owned());
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = u32::try_from(wide.len() * 2).unwrap_or(u32::MAX);
+    let debug_name_guid = windows::Win32::Graphics::Direct3D::WKPDID_D3DDebugObjectNameW;
+    let _ = unsafe {
+        surface
+            .swapchain
+            .SetPrivateData(&raw const debug_name_guid, bytes, wide.as_ptr().cast())
+    };
+    name_backbuffers(&surface.render_targets, name);
+}
 
 pub(super) fn wait_for_fence(fence: &ID3D12Fence, value: u64) -> Result<()> {
     super::super::utils::wait_for_fence(fence, value)

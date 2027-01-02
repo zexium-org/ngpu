@@ -1,45 +1,15 @@
-//! Slang shader compiler integration.
+//! Slang shader compiler integration (crate-internal).
 //!
-//! This module provides Rust bindings to the [Slang](https://shader-slang.org/) shader compiler.
-//! Slang is Ngpu's sole shader language, supporting compilation to:
-//! - SPIR-V (Vulkan)
-//! - DXIL (DirectX 12)
-//! - MSL (Metal)
-//! - CUDA PTX / CUDA C++ (`NGPU_DUMP_SHADERS`)
+//! Compilation, FFI, dynamic loading, virtual-main lowering, and
+//! graphics linking are implementation details: this module and its
+//! submodules are `pub(crate)`, so no `api::slang::...` path exists.
+//! The only user-facing Slang types are the GPU-layout and reflection
+//! types (`GpuType`, `LayoutCheck`, `GraphicsPipelineInterface`, ...),
+//! whose canonical and sole public path is `ngpu::api` itself; they
+//! are re-exported there from this module.
 //!
-//! # Example
-//!
-//! ```rust,no_run
-//! use ngpu::api::slang::{SlangCompiler, ShaderTarget, SlangStage};
-//! use ngpu::api::OptimizationLevel;
-//!
-//! let compiler = SlangCompiler::new().unwrap();
-//!
-//! let source = r#"
-//!     [shader("vertex")]
-//!     float4 vs_main(float2 pos : POSITION) : SV_Position {
-//!         return float4(pos, 0, 1);
-//!     }
-//!
-//!     [shader("fragment")]
-//!     float4 fs_main() : SV_Target {
-//!         return float4(1, 0, 0, 1);
-//!     }
-//! "#;
-//!
-//! let out = compiler
-//!     .compile_bindless_with_reflection_and_defines(
-//!         source,
-//!         ShaderTarget::Spirv,
-//!         &[("vs_main", SlangStage::Vertex)],
-//!         &[],
-//!         &[],
-//!         &[],
-//!         OptimizationLevel::Default,
-//!     )
-//!     .unwrap();
-//! println!("Compiled {} bytes of SPIR-V", out.shader.data.len());
-//! ```
+//! Slang is ngpu's sole shader language, compiled to SPIR-V (Vulkan),
+//! DXIL (DX12), and MSL (Metal).
 
 pub mod compiler;
 pub mod ffi;
@@ -48,14 +18,17 @@ pub mod graphics_link;
 pub mod loader;
 pub mod virtual_main;
 
+#[cfg(test)]
+pub use compiler::CompiledShader;
 pub use compiler::{
-    CompiledShader, CompiledShaderWithReflection, FieldLayout, LayoutCheck, OwnedLayoutCheck,
-    ParameterBlockLayout, ResourceKind, ShaderReflection, ShaderTarget, SlangCompiler,
-    StructFieldLayout, StructLayout,
+    CompiledShaderWithReflection, OwnedLayoutCheck, ParameterBlockLayout, ShaderReflection,
+    ShaderTarget, SlangCompiler,
 };
 pub use ffi::SlangStage;
-#[doc(hidden)]
-pub use gpu_type::has_reserved_field_prefix;
+// The canonical public types: `pub` here only so `api` can re-export
+// them at `api::...`; this module itself is `pub(crate)`, so these
+// names have no `api::slang::...` path.
+pub use compiler::{LayoutCheck, StructFieldLayout, StructLayout};
 pub use gpu_type::{
     GpuField, GpuFieldKind, GpuFieldType, GpuType, PackedGpuField, PackedGpuLayout,
 };
@@ -63,39 +36,31 @@ pub use graphics_link::{
     GraphicsPipelineInterface, InterpolationMode, PipelineResource, PipelineResourceContract,
     StageInterface, StageIoField,
 };
-pub use virtual_main::transform_virtual_main;
 
 #[must_use]
-pub const fn canonical_entry_point(stage: SlangStage) -> Option<&'static str> {
+pub const fn canonical_entry_point(stage: SlangStage) -> &'static str {
     match stage {
-        SlangStage::Vertex => Some("vs_main"),
-        SlangStage::Fragment => Some("fs_main"),
-        SlangStage::Compute => Some("cs_main"),
-        SlangStage::RayGeneration => Some("rgen_main"),
-        SlangStage::Intersection => Some("rint_main"),
-        SlangStage::AnyHit => Some("rahit_main"),
-        SlangStage::ClosestHit => Some("rchit_main"),
-        SlangStage::Miss => Some("rmiss_main"),
-        SlangStage::Callable => Some("rcall_main"),
-        SlangStage::Mesh => Some("mesh_main"),
-        SlangStage::Amplification => Some("amp_main"),
-        SlangStage::None | SlangStage::Hull | SlangStage::Domain | SlangStage::Geometry => None,
+        SlangStage::Vertex => "vs_main",
+        SlangStage::Fragment => "fs_main",
+        SlangStage::Compute => "cs_main",
+        SlangStage::RayGeneration => "rgen_main",
+        SlangStage::ClosestHit => "rchit_main",
+        SlangStage::Miss => "rmiss_main",
+        SlangStage::Mesh => "mesh_main",
+        SlangStage::Amplification => "amp_main",
     }
 }
 
-pub(crate) const fn slang_stage_to_virtual_main(stage: SlangStage) -> Option<virtual_main::Stage> {
+pub const fn slang_stage_to_virtual_main(stage: SlangStage) -> virtual_main::Stage {
     match stage {
-        SlangStage::Vertex => Some(virtual_main::Stage::Vertex),
-        SlangStage::Fragment => Some(virtual_main::Stage::Fragment),
-        SlangStage::Compute => Some(virtual_main::Stage::Compute),
-        SlangStage::RayGeneration => Some(virtual_main::Stage::RayGeneration),
-        SlangStage::Intersection => Some(virtual_main::Stage::Intersection),
-        SlangStage::AnyHit => Some(virtual_main::Stage::AnyHit),
-        SlangStage::ClosestHit => Some(virtual_main::Stage::ClosestHit),
-        SlangStage::Miss => Some(virtual_main::Stage::Miss),
-        SlangStage::Mesh => Some(virtual_main::Stage::Mesh),
-        SlangStage::Amplification => Some(virtual_main::Stage::Amplification),
-        _ => None,
+        SlangStage::Vertex => virtual_main::Stage::Vertex,
+        SlangStage::Fragment => virtual_main::Stage::Fragment,
+        SlangStage::Compute => virtual_main::Stage::Compute,
+        SlangStage::RayGeneration => virtual_main::Stage::RayGeneration,
+        SlangStage::ClosestHit => virtual_main::Stage::ClosestHit,
+        SlangStage::Miss => virtual_main::Stage::Miss,
+        SlangStage::Mesh => virtual_main::Stage::Mesh,
+        SlangStage::Amplification => virtual_main::Stage::Amplification,
     }
 }
 
@@ -135,38 +100,16 @@ mod canonical_entry_point_tests {
 
     #[test]
     fn maps_graphics_compute_rt_and_mesh() {
-        assert_eq!(canonical_entry_point(SlangStage::Vertex), Some("vs_main"));
-        assert_eq!(canonical_entry_point(SlangStage::Fragment), Some("fs_main"));
-        assert_eq!(canonical_entry_point(SlangStage::Compute), Some("cs_main"));
+        assert_eq!(canonical_entry_point(SlangStage::Vertex), "vs_main");
+        assert_eq!(canonical_entry_point(SlangStage::Fragment), "fs_main");
+        assert_eq!(canonical_entry_point(SlangStage::Compute), "cs_main");
         assert_eq!(
             canonical_entry_point(SlangStage::RayGeneration),
-            Some("rgen_main")
+            "rgen_main"
         );
-        assert_eq!(
-            canonical_entry_point(SlangStage::Intersection),
-            Some("rint_main")
-        );
-        assert_eq!(
-            canonical_entry_point(SlangStage::AnyHit),
-            Some("rahit_main")
-        );
-        assert_eq!(
-            canonical_entry_point(SlangStage::ClosestHit),
-            Some("rchit_main")
-        );
-        assert_eq!(canonical_entry_point(SlangStage::Miss), Some("rmiss_main"));
-        assert_eq!(
-            canonical_entry_point(SlangStage::Callable),
-            Some("rcall_main")
-        );
-        assert_eq!(canonical_entry_point(SlangStage::Mesh), Some("mesh_main"));
-        assert_eq!(
-            canonical_entry_point(SlangStage::Amplification),
-            Some("amp_main")
-        );
-        assert_eq!(canonical_entry_point(SlangStage::Hull), None);
-        assert_eq!(canonical_entry_point(SlangStage::Domain), None);
-        assert_eq!(canonical_entry_point(SlangStage::Geometry), None);
-        assert_eq!(canonical_entry_point(SlangStage::None), None);
+        assert_eq!(canonical_entry_point(SlangStage::ClosestHit), "rchit_main");
+        assert_eq!(canonical_entry_point(SlangStage::Miss), "rmiss_main");
+        assert_eq!(canonical_entry_point(SlangStage::Mesh), "mesh_main");
+        assert_eq!(canonical_entry_point(SlangStage::Amplification), "amp_main");
     }
 }

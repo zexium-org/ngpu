@@ -143,10 +143,10 @@ fn test_filter_mode_default() {
 #[test]
 fn test_surface_frames_in_flight_resolution() {
     let resolved = |present_mode, frames_in_flight| {
-        SurfaceConfig {
+        SurfaceDesc {
             present_mode,
             frames_in_flight,
-            ..SurfaceConfig::default()
+            ..SurfaceDesc::default()
         }
         .resolved_frames_in_flight()
         .get()

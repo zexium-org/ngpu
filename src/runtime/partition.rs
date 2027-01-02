@@ -8,7 +8,9 @@ pub enum ComputePartitionSplit {
     /// Commit a short head early; chunks grow by `growth`x from `head` nodes.
     /// Remainder under `head` joins the last chunk; under `2*head` stays whole.
     EncodeOverlap {
+        /// Nodes in the first (head) chunk, committed early.
         head: std::num::NonZeroU32,
+        /// Each following chunk is this many times the previous size.
         growth: std::num::NonZeroU32,
     },
 }

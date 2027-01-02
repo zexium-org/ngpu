@@ -1,10 +1,14 @@
-use super::super::super::{ResourceUse, TextureUse, Usage};
+use super::super::super::super::encoder::{ResourceUse, TextureUse};
+use super::super::super::Usage;
 use super::super::*;
 use super::with_fixture;
-use crate::api::{
-    Device, Extent2D, Queue, RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc,
-    Result, ShaderDesc,
-};
+use crate::api::device::{Device, Queue, SlotPolicy};
+use crate::api::encoder::CommandEncoderDesc;
+use crate::api::error::Result;
+use crate::api::pipeline::AnySignature;
+use crate::api::pipeline::{RenderPipeline, RenderPipelineDesc, RenderTarget, RenderTargetDesc};
+use crate::api::resource::Extent2D;
+use crate::api::shader::{ShaderDesc, Unstaged};
 use crate::backend::{BarrierResource, GraphCommand};
 use crate::types::{
     Color, ColorTargetState, DepthFormat, DepthStencilState, DepthWrite, LoadOp, PrimitiveTopology,
@@ -17,9 +21,9 @@ fn with_depth_fixture<R>(
     f: impl for<'d> FnOnce(
         Device<'d>,
         Queue<'d>,
-        RenderTarget<'d>,
-        RenderPipeline<'d>,
-        RenderPipeline<'d>,
+        RenderTarget<'d, 1>,
+        RenderPipeline<'d, 1, AnySignature>,
+        RenderPipeline<'d, 1, AnySignature>,
     ) -> R,
 ) -> R {
     crate::test_support::with_mock_device(|device, queue| {
@@ -30,38 +34,50 @@ fn with_depth_fixture<R>(
 
 fn build_depth_fixture<'d>(
     device: &Device<'d>,
-) -> Result<(RenderTarget<'d>, RenderPipeline<'d>, RenderPipeline<'d>)> {
-    let target = device.create_render_target(&RenderTargetDesc {
-        extent: Extent2D::new(
-            crate::types::nonzero_u32::<8>(),
-            crate::types::nonzero_u32::<8>(),
-        ),
-        color_formats: vec![RenderFormat::Rgba8Unorm],
-        depth: Some(DepthFormat::Depth32Float),
-        sample_count: SampleCount::X1,
-    })?;
-    let shader = device.create_shader(&ShaderDesc {
+) -> Result<(
+    RenderTarget<'d, 1>,
+    RenderPipeline<'d, 1, AnySignature>,
+    RenderPipeline<'d, 1, AnySignature>,
+)> {
+    let target = device.create_render_target(
+        SlotPolicy::Wait,
+        &RenderTargetDesc {
+            label: None,
+            extent: Extent2D::new(
+                crate::types::nonzero_u32::<8>(),
+                crate::types::nonzero_u32::<8>(),
+            ),
+            color_formats: [RenderFormat::Rgba8Unorm],
+            depth: Some(DepthFormat::Depth32Float),
+            sample_count: SampleCount::X1,
+        },
+    )?;
+    let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
         label: None,
         source: crate::shaders::TRIANGLE,
         gpu_types: &[],
     })?;
     let pipeline = |depth_write: DepthWrite| {
-        device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &shader.view()?,
-            fragment: &shader.view()?,
-            vertex_layout: VertexBufferLayout::empty(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: RenderFormat::Rgba8Unorm,
-                ..Default::default()
-            }],
-            depth_stencil: Some(DepthStencilState {
-                format: DepthFormat::Depth32Float,
-                depth_write,
-                ..Default::default()
-            }),
-            sample_count: SampleCount::X1,
-        })
+        device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &shader.stage()?,
+                fragment: &shader.stage()?,
+                vertex_layout: VertexBufferLayout::empty(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: RenderFormat::Rgba8Unorm,
+                    ..Default::default()
+                }],
+                depth_stencil: Some(DepthStencilState {
+                    format: DepthFormat::Depth32Float,
+                    depth_write,
+                    ..Default::default()
+                }),
+                sample_count: SampleCount::X1,
+            },
+        )
     };
     let writing = pipeline(DepthWrite::Enabled)?;
     let read_only = pipeline(DepthWrite::Disabled)?;
@@ -70,8 +86,8 @@ fn build_depth_fixture<'d>(
 
 fn record_depth_pass<'d>(
     device: &Device<'d>,
-    target: &RenderTarget<'d>,
-    pipeline: &RenderPipeline<'d>,
+    target: &RenderTarget<'d, 1>,
+    pipeline: &RenderPipeline<'d, 1, AnySignature>,
     depth_clear: Option<f32>,
 ) -> Result<Option<Usage>> {
     let colors = [ColorAttachment {
@@ -84,8 +100,9 @@ fn record_depth_pass<'d>(
         label: None,
         colors: &colors,
         depth_clear,
+        proof: None,
     };
-    let mut encoder = device.create_command_encoder(None);
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
     {
         let pass = encoder.begin_render_pass(&desc);
         let mut pass = pass.set_pipeline(pipeline);
@@ -157,8 +174,9 @@ fn submit_depth_pass_tracks_and_forgets_on_target_drop() -> Result<()> {
             label: None,
             colors: &colors,
             depth_clear: Some(1.0),
+            proof: None,
         };
-        let mut encoder = device.create_command_encoder(None);
+        let mut encoder = device.create_command_encoder(&CommandEncoderDesc { label: None });
         {
             let pass = encoder.begin_render_pass(&desc);
             let mut pass = pass.set_pipeline(&writing);
@@ -196,8 +214,11 @@ fn declare_own_color_attachment_sampled_is_feedback_loop() -> Result<()> {
             label: None,
             colors: &colors,
             depth_clear: None,
+            proof: None,
         };
-        let mut encoder = fixture.device.create_command_encoder(None);
+        let mut encoder = fixture
+            .device
+            .create_command_encoder(&CommandEncoderDesc { label: None });
         {
             let pass = encoder.begin_render_pass(&desc);
             let mut pass = pass.set_pipeline(&fixture.render_pipeline);

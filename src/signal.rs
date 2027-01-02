@@ -1,4 +1,4 @@
-//! Backend signals for [`crate::api::Queue::poll_signals`]: async signals
+//! Backend signals for [`crate::api::device::Queue::poll_signals`]: async signals
 //! queue per-device from callback threads; synchronous ones accumulate
 //! on the calling thread and merge at drain.
 //!
@@ -22,23 +22,33 @@ use std::sync::Mutex;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OversubscribedReason {
+    /// The buffer heap grew past its retained-memory budget.
     BufferHeap,
+    /// The texture heap grew past its retained-memory budget.
     TextureHeap,
     /// Reserved, not yet emitted; slot exhaustion currently panics.
     BindlessSlots,
 }
 
 /// Non-blocking backend notification. `BoundaryCrossed` is serviced in
-/// [`crate::api::Queue::poll_signals`], not returned to clients.
+/// [`crate::api::device::Queue::poll_signals`], not returned to clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     /// A swapchain drawable was handed to the client (`Surface::begin` / acquire).
-    SwapchainAcquired { image_index: u32 },
+    SwapchainAcquired {
+        /// Index of the acquired swapchain image.
+        image_index: u32,
+    },
     /// Compositor / WSI released a drawable back to the swapchain pool.
-    SwapchainReturned { image_index: u32 },
+    SwapchainReturned {
+        /// Index of the returned swapchain image.
+        image_index: u32,
+    },
     /// An internal pool/heap could not satisfy an allocation without growing past budget.
     Oversubscribed {
+        /// Which pool or heap is oversubscribed.
         reason: OversubscribedReason,
+        /// Bytes the allocation needed beyond budget (latest report per reason).
         size_hint: u64,
     },
 }
@@ -184,6 +194,7 @@ pub struct SignalQueue {
 
 impl SignalQueue {
     #[must_use]
+    /// Empty signal queue.
     pub fn new() -> Self {
         Self::default()
     }
@@ -194,6 +205,7 @@ impl SignalQueue {
         }
     }
 
+    /// Enqueue a signal, coalescing by reason.
     pub fn push(&self, signal: Signal) {
         self.push_queued(QueuedSignal::Client(signal));
     }
@@ -221,6 +233,7 @@ impl SignalQueue {
         self.inner.lock().map_or_default(|mut q| q.drain_queued())
     }
 
+    /// Remove and return all queued signals.
     pub fn drain(&self) -> Vec<Signal> {
         self.drain_queued()
             .into_iter()

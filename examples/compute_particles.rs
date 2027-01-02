@@ -1,18 +1,24 @@
 //! Compute dispatch, offscreen render, copy to output.
 //! Run: `cargo run --example compute_particles --features examples`
 
-use ngpu::api::ResourceAccess;
-use ngpu::api::{
-    BindlessId, Buffer, BufferDesc, BufferInitDesc, BufferKindDesc, BufferUsage, BufferUse,
-    ColorAttachment, ComputePipeline, ComputePipelineDesc, Device, Maintain, MemoryPlacement,
-    Queue, RenderPassDesc, RenderPipeline, RenderPipelineDesc, ResourceBarrier, ShaderDesc,
-    SubmissionIndex,
+use ngpu::api::device::{AdapterRequestDesc, Instance, RuntimeDesc};
+use ngpu::api::device::{Device, Maintain, Queue, SlotPolicy, SubmissionIndex};
+use ngpu::api::encoder::{
+    BufferUse, ColorAttachment, CommandEncoderDesc, ComputePassDesc, RenderPassDesc,
+    ResourceBarrier,
 };
-use ngpu::api::{
-    Color, ColorTargetState, Instance, LoadOp, PrimitiveTopology, RequestAdapterOptions,
-    RuntimeDescriptor, StoreOp, VertexBufferLayout,
+use ngpu::api::encoder::{Color, LoadOp, StoreOp};
+use ngpu::api::error::{NgpuError, Result};
+use ngpu::api::pipeline::{
+    AnySignature, ComputePipeline, ComputePipelineDesc, RenderPipeline, RenderPipelineDesc,
 };
-use ngpu::api::{NgpuError, Result};
+use ngpu::api::pipeline::{ColorTargetState, PrimitiveTopology, VertexBufferLayout};
+use ngpu::api::resource::ResourceAccess;
+use ngpu::api::resource::{
+    AnyAccess, AnyCategory, BindlessId, BroadcastKind, BroadcastPlacement, Buffer, BufferDesc,
+    BufferInitDesc, BufferUsage, MemoryPlacement, ScatteredKind,
+};
+use ngpu::api::shader::{ComputeStage, ShaderDesc, Unstaged};
 use ngpu_example_support::{
     Output, capture_requested, create_hidden_window, exit_if_timed_out, init_tracing, leak_window,
     report_average_fps, reveal_window,
@@ -41,7 +47,10 @@ ngpu::gpu_struct! {
     }
 }
 
-fn binding<'d>(buffer: &Buffer<'d>, access: ResourceAccess) -> Result<BindlessId<'d>> {
+fn binding<'d, K: ngpu::api::resource::BufferKindMarker>(
+    buffer: &Buffer<'d, K>,
+    access: ResourceAccess,
+) -> Result<BindlessId<'d, AnyCategory, AnyAccess>> {
     buffer
         .bindless_id(access)
         .ok_or_else(|| NgpuError::Validation(format!("buffer has no {access:?} binding")))
@@ -76,8 +85,8 @@ fn main() -> Result<()> {
 
     let instance = Instance::new()?;
     let runtime = instance
-        .request_adapter(&RequestAdapterOptions::default())?
-        .request_runtime(&RuntimeDescriptor::default())?;
+        .request_adapter(&AdapterRequestDesc::default())?
+        .request_runtime(&RuntimeDesc::default())?;
     Device::with(runtime, |device, queue| {
         if capture_requested() {
             let mut state = RenderState::new(&device, &queue, None)?;
@@ -118,11 +127,11 @@ struct RenderState<'d> {
     window: Option<Arc<Window>>,
     device: Device<'d>,
     queue: Queue<'d>,
-    output: Output<'static, 'd>,
-    compute_pipeline: ComputePipeline<'d>,
-    render_pipeline: RenderPipeline<'d>,
-    particle_buffer: Buffer<'d>,
-    params_buffer: Buffer<'d>,
+    output: Output<'d, 'static>,
+    compute_pipeline: ComputePipeline<'d, AnySignature>,
+    render_pipeline: RenderPipeline<'d, 1, AnySignature>,
+    particle_buffer: Buffer<'d, ScatteredKind>,
+    params_buffer: Buffer<'d, BroadcastKind>,
     last_submission: Option<SubmissionIndex<'d>>,
     frame_count: u32,
     start_time: std::time::Instant,
@@ -143,49 +152,65 @@ impl<'d> RenderState<'d> {
             None => Output::capture(&device, &queue)?,
         };
 
-        let compute_shader = device.create_compute_shader(&ShaderDesc {
+        let compute_shader = device.create_shader_as::<ComputeStage>(&ShaderDesc {
             label: Some("particle_update"),
             source: include_str!("../shaders/particle_update.slang"),
             gpu_types: &[Particle::GPU_TYPE, SimParams::GPU_TYPE],
         })?;
-        let render_shader = device.create_shader(&ShaderDesc {
+        let render_shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
             label: Some("particle_render"),
             source: include_str!("../shaders/particle_render.slang"),
             gpu_types: &[Particle::GPU_TYPE],
         })?;
 
-        let particle_buffer = device.create_buffer_init_sync(&BufferInitDesc {
-            label: Some("particles"),
-            contents: bytemuck::cast_slice(&initial_particles()),
-            kind: BufferKindDesc::Scattered {
-                element_stride: Some(ngpu::api::stride_of::<Particle>()),
-                placement: MemoryPlacement::DeviceLocal,
+        let particle_buffer = device.create_buffer_init_sync(
+            SlotPolicy::Wait,
+            &BufferInitDesc {
+                label: Some("particles"),
+                contents: bytemuck::cast_slice(&initial_particles()),
+                kind: ScatteredKind {
+                    element_stride: Some(ngpu::api::resource::stride_of::<Particle>()),
+                    placement: MemoryPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
             },
-            usage: BufferUsage::empty(),
-        })?;
-        let params_buffer = device.create_buffer(&BufferDesc {
-            label: Some("sim_params"),
-            size: ngpu::api::nonzero_u64::<{ size_of::<SimParams>() as u64 }>(),
-            kind: BufferKindDesc::BROADCAST,
-            usage: BufferUsage::empty(),
-        })?;
+        )?;
+        let params_buffer = device.create_buffer(
+            SlotPolicy::Wait,
+            &BufferDesc {
+                label: Some("sim_params"),
+                size: ngpu::api::resource::nonzero_u64::<{ size_of::<SimParams>() as u64 }>(),
+                kind: BroadcastKind {
+                    placement: BroadcastPlacement::DeviceLocal,
+                },
+                usage: BufferUsage::empty(),
+            },
+        )?;
 
-        let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDesc {
-            label: Some("particle_update"),
-            shader: &compute_shader,
-        })?;
-        let render_pipeline = device.create_render_pipeline(&RenderPipelineDesc {
-            vertex: &render_shader.view()?,
-            fragment: &render_shader.view()?,
-            vertex_layout: VertexBufferLayout::empty(),
-            topology: PrimitiveTopology::TriangleList,
-            targets: &[ColorTargetState {
-                format: output.format(),
-                ..Default::default()
-            }],
-            depth_stencil: None,
-            sample_count: ngpu::api::SampleCount::X1,
-        })?;
+        let compute_pipeline = device.create_compute_pipeline(
+            (),
+            None,
+            &ComputePipelineDesc {
+                label: Some("particle_update"),
+                shader: &compute_shader,
+            },
+        )?;
+        let render_pipeline = device.create_render_pipeline(
+            None,
+            &RenderPipelineDesc {
+                label: None,
+                vertex: &render_shader.stage()?,
+                fragment: &render_shader.stage()?,
+                vertex_layout: VertexBufferLayout::empty(),
+                topology: PrimitiveTopology::TriangleList,
+                targets: [ColorTargetState {
+                    format: output.format(),
+                    ..Default::default()
+                }],
+                depth_stencil: None,
+                sample_count: ngpu::api::pipeline::SampleCount::X1,
+            },
+        )?;
 
         println!("Created compute particles example with {NUM_PARTICLES} particles");
 
@@ -218,31 +243,36 @@ impl<'d> RenderState<'d> {
         Ok(())
     }
 
-    fn record(&self) -> Result<ngpu::api::CommandEncoder<'d>> {
+    fn record(&self) -> Result<ngpu::api::encoder::CommandEncoder<'d>> {
         let particles = &self.particle_buffer;
-        let mut encoder = self.device.create_command_encoder(Some("particles"));
-        encoder.barrier(&[ResourceBarrier::Buffer {
+        let mut encoder = self.device.create_command_encoder(&CommandEncoderDesc {
+            label: Some("particles"),
+        });
+        encoder.barrier::<_, ngpu::api::resource::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: particles,
             before: BufferUse::VERTEX_STORAGE_READ,
             after: BufferUse::COMPUTE_STORAGE_WRITE,
         }]);
         {
-            let pass = encoder.begin_compute_pass(Some("update_particles"));
+            let pass = encoder.begin_compute_pass(&ComputePassDesc {
+                label: Some("update_particles"),
+            });
             let mut pass = pass.set_pipeline(&self.compute_pipeline);
             pass.set_bindings(
                 &[
                     binding(particles, ResourceAccess::ReadWrite)?,
                     binding(&self.params_buffer, ResourceAccess::Read)?,
                 ],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.dispatch_workgroups(
-                ngpu::api::WorkgroupCount::new::<{ (NUM_PARTICLES as u32).div_ceil(64) }>(),
-                ngpu::api::WorkgroupCount::ONE,
-                ngpu::api::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::new::<{ (NUM_PARTICLES as u32).div_ceil(64) }>(
+                ),
+                ngpu::api::encoder::WorkgroupCount::ONE,
+                ngpu::api::encoder::WorkgroupCount::ONE,
             );
         }
-        encoder.barrier(&[ResourceBarrier::Buffer {
+        encoder.barrier::<_, ngpu::api::resource::AnyTextureKind>(&[ResourceBarrier::Buffer {
             buffer: particles,
             before: BufferUse::COMPUTE_STORAGE_WRITE,
             after: BufferUse::VERTEX_STORAGE_READ,
@@ -262,15 +292,16 @@ impl<'d> RenderState<'d> {
                     store: StoreOp::Store,
                 }],
                 depth_clear: None,
+                proof: None,
             });
             let mut pass = pass.set_pipeline(&self.render_pipeline);
             pass.set_bindings(
                 &[binding(particles, ResourceAccess::Read)?],
-                ngpu::api::PushWords::EMPTY,
+                ngpu::api::encoder::PushWords::EMPTY,
             );
             pass.draw(
-                ngpu::api::DrawRange::count(6),
-                ngpu::api::DrawRange::count(u32::from(NUM_PARTICLES)),
+                ngpu::api::encoder::DrawRange::count(6),
+                ngpu::api::encoder::DrawRange::count(u32::from(NUM_PARTICLES)),
             );
         }
         Ok(encoder)

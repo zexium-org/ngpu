@@ -93,21 +93,25 @@ pub fn run_with_slot_policy<T>(
 
 impl Runtime {
     #[must_use]
+    /// Adapter this runtime was created on.
     pub fn adapter(&self) -> &Adapter {
         &self.inner.adapter
     }
 
     #[must_use]
+    /// Identifier of the adapter this runtime was created on.
     pub fn adapter_id(&self) -> u32 {
         self.inner.adapter.id()
     }
 
     #[must_use]
+    /// Device class of the adapter this runtime was created on.
     pub fn device_type(&self) -> DeviceType {
         self.inner.adapter.device_type()
     }
 
     #[must_use]
+    /// Graphics backend serving this runtime.
     pub fn backend_type(&self) -> BackendType {
         self.inner.backend.backend_type()
     }
@@ -119,11 +123,12 @@ impl Runtime {
     }
 
     #[must_use]
+    /// Whether the runtime remains usable (not device-lost).
     pub fn is_valid(&self) -> bool {
         self.inner.backend.is_device_valid(self.inner.handle)
     }
 
-    /// Create the submission context owned by an [`api::Queue`](crate::api::Queue).
+    /// Create the submission context owned by an [`api::device::Queue`](crate::api::device::Queue).
     pub(crate) fn create_context(&self) -> Result<crate::context::Context> {
         crate::context::Context::new(self.clone())
     }
@@ -414,6 +419,7 @@ impl Runtime {
 
     #[doc(hidden)]
     #[must_use]
+    /// Deferred deletions still awaiting GPU retirement.
     pub fn device_deferred_deletion_pending_count(&self) -> usize {
         let backend = &self.inner.backend;
         backend.device_deferred_deletion_pending_count(self.inner.handle)
@@ -507,7 +513,7 @@ impl Runtime {
     /// Upload row-pitch/staging layout (DX12 pads rows to 256 bytes).
     ///
     /// # Errors
-    /// Operation fails.
+    /// The extent or format has no valid copy footprint on this backend.
     pub fn texture_copy_footprint(
         &self,
         width: u32,
@@ -531,7 +537,7 @@ impl Runtime {
     /// declare `vs_main`.
     ///
     /// # Errors
-    /// Operation fails.
+    /// Search-path lookup, Slang compilation, or struct reflection fails.
     pub fn reflect_struct(&self, shader_source: &str, type_name: &str) -> Result<StructLayout> {
         let paths = self.get_shader_search_paths()?;
         let path_strings: Vec<String> = paths

@@ -10,7 +10,6 @@ mod symbols;
 mod tests;
 
 pub use library::SlangLibrary;
-pub use symbols::SlangSymbols;
 
 // Include the generated embedded module from build.rs
 include!(concat!(env!("OUT_DIR"), "/slang_embedded.rs"));

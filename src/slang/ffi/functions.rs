@@ -1,28 +1,19 @@
 use super::{
-    IGlobalSession, ISlangBlob, SlangCompileRequest, SlangGlobalSessionDesc, SlangProfileID,
-    SlangReflection, SlangReflectionEntryPoint, SlangReflectionParameter, SlangReflectionType,
-    SlangReflectionTypeLayout, SlangReflectionVariableLayout, SlangResult, SlangSession,
+    IGlobalSession, ISlangBlob, SlangCompileRequest, SlangGlobalSessionDesc, SlangReflection,
+    SlangReflectionEntryPoint, SlangReflectionParameter, SlangReflectionType,
+    SlangReflectionTypeLayout, SlangReflectionVariableLayout, SlangResult,
 };
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_int};
 
 /// Function pointer types for dynamic loading
-pub type FnSpCreateSession = unsafe extern "C" fn(deprecated: *const c_char) -> *mut SlangSession;
-pub type FnSpDestroySession = unsafe extern "C" fn(session: *mut SlangSession);
-pub type FnSpCreateCompileRequest =
-    unsafe extern "C" fn(session: *mut SlangSession) -> *mut SlangCompileRequest;
 pub type FnSpDestroyCompileRequest = unsafe extern "C" fn(request: *mut SlangCompileRequest);
-pub type FnSpSetCodeGenTarget =
-    unsafe extern "C" fn(request: *mut SlangCompileRequest, target: c_int);
 pub type FnSpAddCodeGenTarget =
     unsafe extern "C" fn(request: *mut SlangCompileRequest, target: c_int) -> c_int;
-pub type FnSpSetTargetProfile =
-    unsafe extern "C" fn(request: *mut SlangCompileRequest, target_index: c_int, profile: c_int);
 pub type FnSpSetTargetFloatingPointMode =
     unsafe extern "C" fn(request: *mut SlangCompileRequest, target_index: c_int, mode: c_int);
-/// Find a profile by name (e.g., "`sm_6_6`") - uses the global session
-pub type FnSpFindProfile =
-    unsafe extern "C" fn(session: *mut SlangSession, name: *const c_char) -> SlangProfileID;
+pub type FnSpSetTargetProfile =
+    unsafe extern "C" fn(request: *mut SlangCompileRequest, target_index: c_int, profile: c_int);
 pub type FnSpAddTranslationUnit = unsafe extern "C" fn(
     request: *mut SlangCompileRequest,
     language: c_int,
@@ -33,13 +24,6 @@ pub type FnSpAddTranslationUnitSourceString = unsafe extern "C" fn(
     translation_unit_index: c_int,
     path: *const c_char,
     source: *const c_char,
-);
-pub type FnSpAddSearchPath =
-    unsafe extern "C" fn(request: *mut SlangCompileRequest, path: *const c_char);
-pub type FnSpAddPreprocessorDefine = unsafe extern "C" fn(
-    request: *mut SlangCompileRequest,
-    key: *const c_char,
-    value: *const c_char,
 );
 pub type FnSpAddEntryPoint = unsafe extern "C" fn(
     request: *mut SlangCompileRequest,
@@ -58,30 +42,6 @@ pub type FnSpGetEntryPointCodeBlob = unsafe extern "C" fn(
     target_index: c_int,
     out_blob: *mut *mut ISlangBlob,
 ) -> SlangResult;
-pub type FnSpGetTargetCodeBlob = unsafe extern "C" fn(
-    request: *mut SlangCompileRequest,
-    target_index: c_int,
-    out_blob: *mut *mut ISlangBlob,
-) -> SlangResult;
-/// Container formats for `spSetOutputContainerFormat` (matches `SlangContainerFormat`).
-pub const SLANG_CONTAINER_FORMAT_NONE: c_int = 0;
-pub const SLANG_CONTAINER_FORMAT_SLANG_MODULE: c_int = 1;
-pub type FnSpSetOutputContainerFormat =
-    unsafe extern "C" fn(request: *mut SlangCompileRequest, format: c_int);
-/// The serialized `.slang-module` container (front-end IR + debug info) after `spCompile`.
-pub type FnSpGetContainerCode = unsafe extern "C" fn(
-    request: *mut SlangCompileRequest,
-    out_blob: *mut *mut ISlangBlob,
-) -> SlangResult;
-/// Apply `slangc`-style options to a request. Even an empty argument list matters: the
-/// option parser's finalization enables IR emission when the request has no code-gen target.
-pub type FnSpProcessCommandLineArguments = unsafe extern "C" fn(
-    request: *mut SlangCompileRequest,
-    args: *const *const c_char,
-    arg_count: c_int,
-) -> SlangResult;
-pub type FnSpSetTargetFlags =
-    unsafe extern "C" fn(request: *mut SlangCompileRequest, target_index: c_int, flags: u32);
 // New COM-style API function pointers
 pub type FnSlangCreateGlobalSession2 = unsafe extern "C" fn(
     desc: *const SlangGlobalSessionDesc,
@@ -101,7 +61,6 @@ pub type FnSpGetReflection =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlangLayoutRules {
     Default = 0,
-    MetalArgumentBufferTier2 = 1,
 }
 
 /// Find a named type in the compiled program's reflection.
@@ -159,10 +118,6 @@ pub type FnSpReflectionParameterGetBindingSpace =
 pub type FnSpReflectionTypeLayoutGetSize =
     unsafe extern "C" fn(type_layout: *mut SlangReflectionTypeLayout, category: c_int) -> usize;
 
-/// Get the stride of a type layout (for arrays/buffers)
-pub type FnSpReflectionTypeLayoutGetStride =
-    unsafe extern "C" fn(type_layout: *mut SlangReflectionTypeLayout, category: c_int) -> usize;
-
 /// Get the alignment of a type layout
 pub type FnSpReflectionTypeLayoutGetAlignment =
     unsafe extern "C" fn(type_layout: *mut SlangReflectionTypeLayout, category: c_int) -> usize;
@@ -217,13 +172,9 @@ pub type FnSpReflectionTypeLayoutGetCategory =
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlangScalarType {
-    None = 0,
-    Void = 1,
     Bool = 2,
     Int32 = 3,
     Uint32 = 4,
-    Int64 = 5,
-    Uint64 = 6,
     Float16 = 7,
     Float32 = 8,
     Float64 = 9,

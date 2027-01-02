@@ -2,18 +2,24 @@ mod common;
 
 use bytemuck::cast_slice;
 use common::{Gpu, with_gpu};
-use ngpu::api::Result;
-use ngpu::api::builtins;
+use ngpu::api::device::Maintain;
+use ngpu::api::device::{Device, SlotPolicy};
+use ngpu::api::encoder::{Color, CommandEncoderDesc, LoadOp, StoreOp};
+use ngpu::api::encoder::{ColorAttachment, RenderPassDesc};
+use ngpu::api::error::Result;
+use ngpu::api::pipeline::{
+    AnySignature, Blend, BlendState, ColorTargetState, PrimitiveTopology, SampleCount, Vertex2D,
+};
+use ngpu::api::pipeline::{RenderPipeline, RenderPipelineDesc, RenderTargetDesc};
 use ngpu::api::readback::ReadbackRing;
-use ngpu::api::{
-    Blend, BlendState, BufferKindDesc, BufferUsage, Color, ColorTargetState, Extent2D, LoadOp,
-    MemoryPlacement, MipLevels, PrimitiveTopology, RenderFormat, SampleCount, StorageFormat,
-    StoreOp, TextureFlags, TextureFormat, TextureKindDesc, Vertex2D,
+use ngpu::api::resource::{BufferInitDesc, TextureDesc};
+use ngpu::api::resource::{
+    BufferUsage, DirectKind, Extent2D, MemoryPlacement, MipLevels, RenderFormat, ScatteredKind,
+    StorageFormat, TextureFlags, TextureFormat,
 };
-use ngpu::api::{
-    BufferInitDesc, ColorAttachment, Maintain, RenderPassDesc, RenderPipeline, RenderPipelineDesc,
-    RenderTargetDesc, ShaderDesc, TextureDesc,
-};
+use ngpu::api::shader::Unstaged;
+use ngpu::api::shader::{ShaderDesc, ShaderModule};
+use ngpu::api::shaders;
 
 const SIZE: u32 = 4;
 const CHANNELS: usize = 4;
@@ -94,61 +100,87 @@ fn expected_columns(blend: fn(Rgba, Rgba) -> Rgba) -> [Rgba; SIZE as usize] {
     [a_over_background, both, both, blend(b, background)]
 }
 
-fn render_and_read<'d>(gpu: &Gpu<'d>, blend: BlendState, samples: SampleCount) -> Result<Vec<u8>> {
+fn create_blend_pipeline<'d>(
+    device: &Device<'d>,
+    blend: BlendState,
+    samples: SampleCount,
+) -> Result<(
+    ShaderModule<'d, Unstaged>,
+    RenderPipeline<'d, 1, AnySignature>,
+)> {
+    let shader = device.create_shader_as::<Unstaged>(&ShaderDesc {
+        label: Some("render_blend"),
+        source: shaders::VERTEX_COLOR_2D,
+        gpu_types: &[],
+    })?;
+    let pipeline: RenderPipeline<'d, 1, AnySignature> = device.create_render_pipeline(
+        None,
+        &RenderPipelineDesc {
+            label: None,
+            vertex: &shader.stage()?,
+            fragment: &shader.stage()?,
+            vertex_layout: Vertex2D::layout(),
+            topology: PrimitiveTopology::TriangleList,
+            targets: [ColorTargetState {
+                format: RenderFormat::Rgba8Unorm,
+                blend: Blend::State(blend),
+                ..Default::default()
+            }],
+            depth_stencil: None,
+            sample_count: samples,
+        },
+    )?;
+    Ok((shader, pipeline))
+}
+
+fn render_and_read(gpu: &Gpu<'_>, blend: BlendState, samples: SampleCount) -> Result<Vec<u8>> {
     let device = &gpu.device;
     let queue = &gpu.queue;
 
-    let shader = device.create_shader(&ShaderDesc {
-        label: Some("render_blend"),
-        source: builtins::VERTEX_COLOR_2D,
-        gpu_types: &[],
-    })?;
-    let pipeline: RenderPipeline<'d> = device.create_render_pipeline(&RenderPipelineDesc {
-        vertex: &shader.view()?,
-        fragment: &shader.view()?,
-        vertex_layout: Vertex2D::layout(),
-        topology: PrimitiveTopology::TriangleList,
-        targets: &[ColorTargetState {
-            format: RenderFormat::Rgba8Unorm,
-            blend: Blend::State(blend),
-            ..Default::default()
-        }],
-        depth_stencil: None,
-        sample_count: samples,
-    })?;
+    let (_shader, pipeline) = create_blend_pipeline(device, blend, samples)?;
 
     let vertices: Vec<Vertex2D> = [rect(-1.0, 0.5, RECT_A), rect(-0.5, 1.0, RECT_B)].concat();
-    let vertex_buffer = device.create_buffer_init_sync(&BufferInitDesc {
-        label: Some("render_blend_vertices"),
-        contents: cast_slice(&vertices),
-        kind: BufferKindDesc::Scattered {
-            element_stride: Some(ngpu::api::stride_of::<Vertex2D>()),
-            placement: MemoryPlacement::DeviceLocal,
+    let vertex_buffer = device.create_buffer_init_sync(
+        SlotPolicy::Wait,
+        &BufferInitDesc {
+            label: Some("render_blend_vertices"),
+            contents: cast_slice(&vertices),
+            kind: ScatteredKind {
+                element_stride: Some(ngpu::api::resource::stride_of::<Vertex2D>()),
+                placement: MemoryPlacement::DeviceLocal,
+            },
+            usage: BufferUsage::empty(),
         },
-        usage: BufferUsage::empty(),
-    })?;
+    )?;
 
-    let target = device.create_render_target(&RenderTargetDesc {
-        extent: Extent2D::new(
-            ngpu::api::nonzero_u32::<SIZE>(),
-            ngpu::api::nonzero_u32::<SIZE>(),
-        ),
-        color_formats: vec![RenderFormat::Rgba8Unorm],
-        depth: None,
-        sample_count: samples,
-    })?;
-    let readable = device.create_texture(&TextureDesc {
-        label: Some("render_blend_readable"),
-        extent: Extent2D::new(
-            ngpu::api::nonzero_u32::<SIZE>(),
-            ngpu::api::nonzero_u32::<SIZE>(),
-        ),
-        kind: TextureKindDesc::Direct {
-            format: StorageFormat::Rgba8Unorm,
+    let target = device.create_render_target(
+        SlotPolicy::Wait,
+        &RenderTargetDesc {
+            label: None,
+            extent: Extent2D::new(
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+            ),
+            color_formats: [RenderFormat::Rgba8Unorm],
+            depth: None,
+            sample_count: samples,
         },
-        flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
-        mip_levels: MipLevels::ONE,
-    })?;
+    )?;
+    let readable = device.create_texture(
+        SlotPolicy::Wait,
+        &TextureDesc {
+            label: Some("render_blend_readable"),
+            extent: Extent2D::new(
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+                ngpu::api::resource::nonzero_u32::<SIZE>(),
+            ),
+            kind: DirectKind {
+                format: StorageFormat::Rgba8Unorm,
+            },
+            flags: TextureFlags::COPY_SRC | TextureFlags::COPY_DST,
+            mip_levels: MipLevels::ONE,
+        },
+    )?;
     let mut ring = ReadbackRing::new(
         device,
         queue,
@@ -158,7 +190,9 @@ fn render_and_read<'d>(gpu: &Gpu<'d>, blend: BlendState, samples: SampleCount) -
         std::num::NonZeroUsize::new(3).expect("non-zero"),
     )?;
 
-    let mut encoder = device.create_command_encoder(Some("render_blend"));
+    let mut encoder = device.create_command_encoder(&CommandEncoderDesc {
+        label: Some("render_blend"),
+    });
     {
         let pass = encoder.begin_render_pass(&RenderPassDesc {
             label: Some("render_blend"),
@@ -169,20 +203,21 @@ fn render_and_read<'d>(gpu: &Gpu<'d>, blend: BlendState, samples: SampleCount) -
                 store: StoreOp::Store,
             }],
             depth_clear: None,
+            proof: None,
         });
         let mut pass = pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(&vertex_buffer, 0);
         pass.draw(
-            ngpu::api::DrawRange::count(6),
-            ngpu::api::DrawRange::count(1),
+            ngpu::api::encoder::DrawRange::count(6),
+            ngpu::api::encoder::DrawRange::count(1),
         );
         pass.draw(
-            ngpu::api::DrawRange::new(6, 6),
-            ngpu::api::DrawRange::count(1),
+            ngpu::api::encoder::DrawRange::new(6, 6),
+            ngpu::api::encoder::DrawRange::count(1),
         );
     }
     encoder.copy_render_target_to_texture(&target, &readable);
-    let ticket = ring.record_copy(&mut encoder, &readable)?;
+    let ticket = ring.record_copy(&mut encoder, &readable.clone().erase_kind())?;
     let index = queue.submit([encoder.finish()?])?;
     let ticket = ring.commit(ticket, index)?;
     queue.poll(Maintain::WaitForSubmission(index))?;
@@ -192,7 +227,7 @@ fn render_and_read<'d>(gpu: &Gpu<'d>, blend: BlendState, samples: SampleCount) -
         ring.try_read(ticket, &mut pixels)?,
         ngpu::api::readback::ReadbackOutcome::Pending(_)
     ) {
-        return Err(ngpu::api::NgpuError::Validation(
+        return Err(ngpu::api::error::NgpuError::Validation(
             "readback not ready".to_string(),
         ));
     }
@@ -205,7 +240,7 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
         let columns = expected_columns(reference);
         let row_bytes = SIZE as usize * CHANNELS;
         if pixels.len() != row_bytes * SIZE as usize {
-            return Err(ngpu::api::NgpuError::Validation(format!(
+            return Err(ngpu::api::error::NgpuError::Validation(format!(
                 "unexpected readback size {}",
                 pixels.len()
             )));
@@ -220,7 +255,7 @@ fn assert_matches_reference(blend: BlendState, reference: fn(Rgba, Rgba) -> Rgba
                         (f32::from(got) - want).abs().partial_cmp(&TOLERANCE),
                         Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
                     ) {
-                        return Err(ngpu::api::NgpuError::Validation(format!(
+                        return Err(ngpu::api::error::NgpuError::Validation(format!(
                             "pixel ({x}, {y}) channel {channel}: got {got}, expected {want:.1}"
                         )));
                     }
@@ -249,7 +284,7 @@ fn msaa_resolve_matches_single_sample() -> Result<()> {
         let single = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X1)?;
         let resolved = render_and_read(&gpu, BlendState::ALPHA, SampleCount::X4)?;
         if single != resolved {
-            return Err(ngpu::api::NgpuError::Validation(
+            return Err(ngpu::api::error::NgpuError::Validation(
                 "4x resolve differs from single sample".to_string(),
             ));
         }

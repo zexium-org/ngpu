@@ -8,11 +8,17 @@ use anyhow::Context;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
+/// Adapter identity, vendor, backend, and device class.
 pub struct AdapterInfo {
+    /// Stable adapter identifier within this instance.
     pub id: u32,
+    /// Adapter display name.
     pub name: String,
+    /// Adapter vendor name.
     pub vendor: String,
+    /// Graphics backend serving this adapter.
     pub backend: BackendType,
+    /// Adapter device class.
     pub device_type: DeviceType,
 }
 
@@ -38,6 +44,7 @@ pub struct BufferHeapStats {
     pub overflow_count: usize,
     /// Peak heap bytes since reset.
     pub high_water_bytes: u64,
+    /// Primary device-local heap size in bytes.
     pub primary_heap_bytes: u64,
 }
 
@@ -50,6 +57,7 @@ pub struct TextureHeapStats {
     pub overflow_count: usize,
 }
 
+/// Backend instance used to enumerate adapters and create runtimes.
 pub struct Instance {
     backend: SharedBackend,
 }
@@ -58,7 +66,7 @@ impl Instance {
     /// Create a new Ngpu instance, validating as [`Validation::from_env`] requests.
     ///
     /// # Errors
-    /// Operation fails.
+    /// No usable backend can be created for this platform.
     pub fn new() -> Result<Self> {
         Self::with_validation(Validation::from_env())
     }
@@ -67,7 +75,7 @@ impl Instance {
     /// `MTL_SHADER_VALIDATION` before its first device).
     ///
     /// # Errors
-    /// Operation fails.
+    /// No usable backend can be created, or `validation` cannot be applied.
     pub fn with_validation(validation: Validation) -> Result<Self> {
         let backend = backend::create_shared_backend(validation)
             .map_err(crate::error::NgpuError::from_backend)?;
@@ -87,6 +95,7 @@ impl Instance {
         }
     }
 
+    /// All adapters visible to this instance.
     pub fn enumerate_adapters(&self) -> Vec<Adapter> {
         let infos = self.backend.enumerate_adapters();
         let adapters: Vec<Adapter> = infos
@@ -109,8 +118,8 @@ impl Instance {
     /// Request an adapter matching the given options (wgpu-style).
     ///
     /// # Errors
-    /// Operation fails.
-    pub fn request_adapter(&self, opts: &RequestAdapterOptions) -> Result<Adapter> {
+    /// No adapter matches `opts`, or adapter enumeration fails.
+    pub fn request_adapter(&self, opts: &AdapterRequestDesc) -> Result<Adapter> {
         #[cfg(all(feature = "dx12", target_os = "windows"))]
         {
             if self.backend_type() == BackendType::Dx12
@@ -177,19 +186,22 @@ impl Instance {
     }
 
     #[must_use]
+    /// Graphics backend used by this instance.
     pub fn backend_type(&self) -> BackendType {
         self.backend.backend_type()
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct RequestAdapterOptions {
+/// Adapter selection request: power preference and selection policy.
+pub struct AdapterRequestDesc {
     /// Prefer a high-performance or low-power adapter when multiple are available.
     pub power_preference: PowerPreference,
+    /// Adapter selection policy.
     pub adapter_selection: AdapterSelection,
 }
 
-impl Default for RequestAdapterOptions {
+impl Default for AdapterRequestDesc {
     fn default() -> Self {
         #[cfg(all(feature = "dx12", target_os = "windows"))]
         let adapter_selection = if crate::backend::dx12::env_force_warp() {
@@ -217,6 +229,7 @@ pub enum AdapterSelection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which GPU class to prefer when several adapters are present.
 pub enum PowerPreference {
     /// First enumerated adapter.
     None,
@@ -227,7 +240,7 @@ pub enum PowerPreference {
 }
 
 /// Portable bindless capacity used when
-/// [`RuntimeDescriptor::bindless_capacity`] is `None`.
+/// [`RuntimeDesc::bindless_capacity`] is `None`.
 ///
 /// This is the single definition of the default; backends lower it to a queried
 /// device limit where one exists (Vulkan) and callers may request a
@@ -236,7 +249,9 @@ pub const DEFAULT_BINDLESS_CAPACITY: std::num::NonZeroU32 =
     std::num::NonZeroU32::new(16_384).expect("non-zero");
 
 #[derive(Debug, Clone, Default)]
-pub struct RuntimeDescriptor {
+/// Runtime/device creation descriptor: capacities, budgets, and policy overrides.
+pub struct RuntimeDesc {
+    /// Optional logical-device debug label.
     pub label: Option<String>,
 
     /// Pure-compute partition subdivision. `None` is the backend default;

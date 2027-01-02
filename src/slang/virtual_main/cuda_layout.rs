@@ -31,14 +31,6 @@ pub enum CudaLaunchArgKind {
     Scalar,
 }
 
-impl CudaLaunchArgKind {
-    /// True when this kind consumes one entry from `BindResourcesRaw.indices`.
-    #[must_use]
-    pub const fn consumes_registry_index(&self) -> bool {
-        !matches!(self, Self::Scalar)
-    }
-}
-
 /// Per-`DirectSpatial` CUDA specialization for typed-UAV format conversion.
 ///
 /// Indexed in author order among `DirectSpatial<*>` parameters only (not all
@@ -86,65 +78,6 @@ impl CudaStorageTextureSpec {
             )),
         }
     }
-
-    /// True when this specialization packs logical float4 through an rgba8 surface.
-    #[must_use]
-    pub const fn packs_float4_as_rgba8(self) -> bool {
-        matches!(self, Self::Float4Rgba8Unorm)
-    }
-
-    /// WGSL storage texel format to rewrite from Slang's identity `rgba32float`, if any.
-    #[must_use]
-    pub const fn wgsl_storage_texel_format(self) -> Option<&'static str> {
-        match self {
-            Self::Identity => None,
-            Self::Float4Rgba8Unorm => Some("rgba8unorm"),
-            Self::Float4Bgra8Unorm => Some("bgra8unorm"),
-        }
-    }
-}
-
-/// Build per-`DirectSpatial` specs for a launch layout given bound storage-texture formats
-/// in launch-layout order among `StorageTexture` slots only.
-///
-/// # Errors
-/// Returns an error if the operation fails.
-pub fn derive_cuda_storage_texture_specs(
-    layout: &[CudaLaunchArgKind],
-    storage_formats: &[crate::types::TextureFormat],
-) -> crate::error::Result<Vec<CudaStorageTextureSpec>> {
-    derive_cuda_storage_texture_specs_inner(layout, storage_formats).map_err(NgpuError::Validation)
-}
-
-pub(super) fn derive_cuda_storage_texture_specs_inner(
-    layout: &[CudaLaunchArgKind],
-    storage_formats: &[crate::types::TextureFormat],
-) -> Result<Vec<CudaStorageTextureSpec>, String> {
-    let mut specs = Vec::new();
-    let mut format_i = 0usize;
-    for kind in layout {
-        let CudaLaunchArgKind::StorageTexture { element } = kind else {
-            continue;
-        };
-        let format = storage_formats.get(format_i).copied().ok_or_else(|| {
-            format!(
-                "CUDA: missing texture format for DirectSpatial slot {format_i} (have {} formats)",
-                storage_formats.len()
-            )
-        })?;
-        format_i += 1;
-        specs.push(CudaStorageTextureSpec::from_element_and_format(
-            element, format,
-        )?);
-    }
-    if format_i != storage_formats.len() {
-        return Err(format!(
-            "CUDA: expected {} storage texture formats, got {}",
-            format_i,
-            storage_formats.len()
-        ));
-    }
-    Ok(specs)
 }
 
 pub(super) fn cuda_texture_element(ty: &str, prefix: &str) -> Result<String, String> {

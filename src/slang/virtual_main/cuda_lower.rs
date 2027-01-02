@@ -8,9 +8,9 @@ use super::native::StageRemaps;
 use super::types::{EntryDef, Param, ParamKind, Stage, find_all_entries};
 use super::webgpu::{
     WebgpuGraphicsLowering, WrapperParts, cuda_resource_param_ty, lower_webgpu_compute_entry,
-    write_numthreads_attribute, write_stage_attribute, write_webgpu_compute_entry,
-    write_wrapper_function,
+    write_webgpu_compute_entry, write_wrapper_function,
 };
+use super::wrapper::{write_numthreads_attribute, write_stage_attribute};
 use crate::error::NgpuError;
 use std::fmt::Write as _;
 

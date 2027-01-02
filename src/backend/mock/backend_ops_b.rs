@@ -159,7 +159,7 @@ impl MockBackend {
         device: DeviceHandle,
         _window: &dyn raw_window_handle::HasWindowHandle,
         _display: &dyn raw_window_handle::HasDisplayHandle,
-        config: &crate::types::SurfaceConfig,
+        config: &crate::types::SurfaceDesc<'_>,
     ) -> Result<SurfaceHandle> {
         if !self.tables_mut().devices.contains_key(&device) {
             anyhow::bail!("Invalid device handle");
@@ -184,6 +184,7 @@ impl MockBackend {
                 current_image: None,
                 current_texture_handle: None,
                 pending_frame_compute: Vec::new(),
+                debug_name: None,
             },
         );
         self.tables_mut().surface_pending_acquire.insert(handle, 0);

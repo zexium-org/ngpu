@@ -1,9 +1,10 @@
-use super::super::Result;
-use super::Surface;
-use crate::api::TextureUse;
+use super::super::error::Result;
+use super::super::surface::Surface;
+use crate::api::encoder::{ComputePassDesc, TextureUse};
+use crate::api::shader::ComputeStage;
 use crate::backend::BarrierResource;
 use crate::error::{NgpuError, SurfaceError};
-use crate::types::{PresentMode, SurfaceConfig};
+use crate::types::{PresentMode, SurfaceDesc};
 use crate::types::{ResourceAccess, ResourceCategory};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -37,13 +38,13 @@ impl HasDisplayHandle for MockWindow {
 
 /// Explicit initial extent: no backend invents a size, so a default
 /// config starts occluded at (0, 0) until the first resize.
-fn surface_config() -> SurfaceConfig {
-    SurfaceConfig {
+fn surface_config() -> SurfaceDesc<'static> {
+    SurfaceDesc {
         initial_extent: Some((
             std::num::NonZeroU32::new(800).expect("non-zero"),
             std::num::NonZeroU32::new(600).expect("non-zero"),
         )),
-        ..SurfaceConfig::default()
+        ..SurfaceDesc::default()
     }
 }
 
@@ -90,7 +91,7 @@ fn zero_area_resize_reports_occluded_until_restored() -> Result<()> {
 fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
     crate::test_support::with_mock_device(|device, queue| {
         let window = MockWindow;
-        let mut surface = Surface::new(&device, &queue, &window, &SurfaceConfig::default())?;
+        let mut surface = Surface::new(&device, &queue, &window, &SurfaceDesc::default())?;
         assert_eq!(surface.size()?, (0, 0));
         assert!(matches!(
             surface.begin_frame(),
@@ -104,7 +105,7 @@ fn unspecified_initial_extent_starts_occluded_until_resize() -> Result<()> {
 }
 
 /// Frame-borrowed recording: surface work records only into an
-/// encoder from `frame.create_encoder`, submits, then presents.
+/// encoder from `frame.encoder`, submits, then presents.
 /// Recording into an ordinary encoder, or presenting before
 /// submitting a frame recording, does not compile (the frame
 /// borrow is live in the encoder/buffer/id types); there is no
@@ -121,7 +122,7 @@ fn frame_encoder_records_submits_and_presents() -> Result<()> {
             .expect("surface bindless id");
         assert_eq!(id.category(), ResourceCategory::StorageImage);
 
-        let mut encoder = frame.create_encoder(&device);
+        let mut encoder = frame.encoder(&device);
         encoder.barrier_surface(
             frame.texture(),
             TextureUse::COMPUTE_STORAGE_WRITE,
@@ -148,15 +149,19 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
     crate::test_support::with_mock_device(|device, queue| {
         let window = MockWindow;
         let mut surface = Surface::new(&device, &queue, &window, &surface_config())?;
-        let shader = device.create_compute_shader(&crate::api::ShaderDesc {
+        let shader = device.create_shader_as::<ComputeStage>(&crate::api::shader::ShaderDesc {
             label: None,
             source: crate::shaders::GENERATE_MIPMAP,
             gpu_types: &[],
         })?;
-        let pipeline = device.create_compute_pipeline(&crate::api::ComputePipelineDesc {
-            label: None,
-            shader: &shader,
-        })?;
+        let pipeline = device.create_compute_pipeline::<crate::api::pipeline::AnySignature, _>(
+            (),
+            None,
+            &crate::api::pipeline::ComputePipelineDesc {
+                label: None,
+                shader: &shader,
+            },
+        )?;
         let tracked = |raw: crate::handles::TextureHandle| {
             queue
                 .context()
@@ -167,8 +172,8 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
         let frame = surface.begin_frame()?;
         let raw = frame.texture().raw();
         {
-            let mut encoder = frame.create_encoder(&device);
-            let pass = encoder.begin_compute_pass(None);
+            let mut encoder = frame.encoder(&device);
+            let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.declare_surface_use(frame.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
             pass.dispatch_workgroups(
@@ -186,8 +191,8 @@ fn present_and_resize_forget_frame_texture() -> Result<()> {
         let frame = surface.begin_frame()?;
         let raw = frame.texture().raw();
         {
-            let mut encoder = frame.create_encoder(&device);
-            let pass = encoder.begin_compute_pass(None);
+            let mut encoder = frame.encoder(&device);
+            let pass = encoder.begin_compute_pass(&ComputePassDesc { label: None });
             let mut pass = pass.set_pipeline(&pipeline);
             pass.declare_surface_use(frame.texture(), TextureUse::COMPUTE_STORAGE_WRITE);
             pass.dispatch_workgroups(

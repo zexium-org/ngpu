@@ -1,4 +1,4 @@
-use super::super::resource::backend_of;
+use super::super::resource_impl::backend_of;
 use crate::backend::BarrierResource;
 use crate::context::Context;
 use crate::handles::{SurfaceHandle, TextureHandle};

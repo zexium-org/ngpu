@@ -119,7 +119,7 @@ pub(super) fn io_type_shape(
     kind: i32,
     type_name: &str,
 ) -> (String, u32) {
-    use crate::slang::ffi::{SlangScalarType, SlangTypeKind};
+    use crate::slang::ffi::SlangTypeKind;
     use crate::slang::graphics_link::parse_value_shape;
 
     if kind == SlangTypeKind::Vector as i32 {
@@ -138,7 +138,6 @@ pub(super) fn io_type_shape(
             1,
         );
     }
-    let _ = SlangScalarType::None;
     parse_value_shape(type_name)
 }
 

@@ -83,8 +83,7 @@ pub(super) fn ensure_stage_compiled(
         CachedStage::Miss { remap_fp } => remap_fp,
     };
 
-    let entry_point_name = crate::slang::canonical_entry_point(shader_stage)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported shader stage: {shader_stage:?}"))?;
+    let entry_point_name = crate::slang::canonical_entry_point(shader_stage);
     let inputs = snapshot_compile_inputs(state, shader_handle, shader_stage)?;
 
     let search_path_refs: Vec<&str> = inputs
@@ -156,7 +155,7 @@ fn lookup_cached_stage(
         .get(&shader_stage)
         .map_or(0, crate::slang::graphics_link::slot_remap_fingerprint);
     let cached = if remap_fp == 0 {
-        plain_cached_bytecode(shader, shader_stage)?
+        plain_cached_bytecode(shader, shader_stage)
     } else {
         shader
             .remapped_bytecode
@@ -170,22 +169,18 @@ fn lookup_cached_stage(
 fn plain_cached_bytecode(
     shader: &ShaderState,
     shader_stage: crate::slang::SlangStage,
-) -> Result<Option<Vec<u8>>> {
+) -> Option<Vec<u8>> {
     use crate::slang::SlangStage as Stage;
-    Ok(match shader_stage {
+    match shader_stage {
         Stage::Vertex => shader.vertex_bytecode.clone(),
         Stage::Fragment => shader.fragment_bytecode.clone(),
         Stage::Compute => shader.compute_bytecode.clone(),
         Stage::RayGeneration
-        | Stage::Intersection
-        | Stage::AnyHit
         | Stage::ClosestHit
         | Stage::Miss
-        | Stage::Callable
         | Stage::Mesh
         | Stage::Amplification => shader.extra_bytecode.get(&shader_stage).cloned(),
-        other => anyhow::bail!("Unsupported shader stage: {other:?}"),
-    })
+    }
 }
 
 fn snapshot_compile_inputs(
@@ -313,18 +308,14 @@ fn cache_bytecode(
         Stage::Fragment => shader.fragment_bytecode = Some(bytecode.to_vec()),
         Stage::Compute => shader.compute_bytecode = Some(bytecode.to_vec()),
         Stage::RayGeneration
-        | Stage::Intersection
-        | Stage::AnyHit
         | Stage::ClosestHit
         | Stage::Miss
-        | Stage::Callable
         | Stage::Mesh
         | Stage::Amplification => {
             shader
                 .extra_bytecode
                 .insert(shader_stage, bytecode.to_vec());
         }
-        _ => {}
     }
 }
 

@@ -329,6 +329,12 @@ impl GpuBackendMut for VulkanBackend {
     fn set_texture_debug_name(&mut self, handle: TextureHandle, name: &str) {
         self.set_texture_debug_name_impl(handle, name);
     }
+    fn set_buffer_debug_name(&mut self, handle: super::super::BufferHandle, name: &str) {
+        self.set_buffer_debug_name_impl(handle, name);
+    }
+    fn set_sampler_debug_name(&mut self, handle: SamplerHandle, name: &str) {
+        self.set_sampler_debug_name_impl(handle, name);
+    }
     fn texture_bindless_index(&self, texture_handle: TextureHandle, mip_level: u32) -> Option<u32> {
         self.texture_bindless_index_impl(texture_handle, mip_level)
     }
@@ -338,7 +344,7 @@ impl GpuBackendMut for VulkanBackend {
     fn create_sampler(
         &mut self,
         device_handle: DeviceHandle,
-        desc: &crate::types::SamplerDesc,
+        desc: &crate::types::SamplerDesc<'_>,
     ) -> Result<SamplerHandle> {
         self.create_sampler_impl(device_handle, desc)
     }

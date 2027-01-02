@@ -49,6 +49,8 @@ mod json_subscriber;
 #[cfg(feature = "instrumentation")]
 pub use json_subscriber::JsonFileLayer;
 
+pub use crate::shader_timing::{dump_totals, reset_totals};
+
 /// Target name for all Ngpu instrumentation (enables filtering).
 pub const TARGET: &str = "ngpu";
 
